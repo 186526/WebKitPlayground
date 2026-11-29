@@ -37,7 +37,7 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
  #if PLATFORM(MAC)
  #import "CodeSigning.h"
  #endif
-@@ -235,8 +247,167 @@
+@@ -235,8 +247,171 @@
  }
  #endif
 
@@ -71,8 +71,12 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +
 +    char launchMode[] = "WK_HELPER_LAUNCH_MODE=registered-port";
 +    char registeredSlot[] = "WK_HELPER_REGISTERED_SLOT=0";
-+    // JSC would otherwise allocate a MAP_JIT pool that this kernel refuses to remap; the
-+    // interpreter path is the only working route on iOS 16.1.
++    // VM::canUseAssembler() reads JavaScriptCoreUseJIT through enableAssembler() and returns
++    // false before ExecutableAllocator::initializeUnderlyingAllocator() runs, so JSC never
++    // creates a MAP_JIT pool. Verified on the payload jsc binary at iOS 16.1: rc=0 with correct
++    // results for loops, sort, regex, JSON and recursive fib, where =1 and unset terminate
++    // rc=137. Not verified in a WebContent helper: the 2026-11-29 byte-patch experiment in
++    // build-state.md still crashed inside the same check, a different configuration from this one.
 +    char interpreterMode[] = "JavaScriptCoreUseJIT=0";
 +    Vector<char*> environment;
 +    for (auto entry = *_NSGetEnviron(); *entry; ++entry) {
@@ -251,7 +255,7 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +#endif
 
      // Create the listening port.
-@@ -379,6 +572,14 @@
+@@ -379,6 +576,14 @@
          xpc_dictionary_set_string(containerEnvironmentVariables.get(), "CFFIXED_USER_HOME", environmentCFFIXED_USER_HOME);
      if (const char* environmentTMPDIR = getenv("TMPDIR"))
          xpc_dictionary_set_string(containerEnvironmentVariables.get(), "TMPDIR", environmentTMPDIR);
