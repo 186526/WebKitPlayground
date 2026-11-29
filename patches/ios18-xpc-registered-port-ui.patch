@@ -37,7 +37,7 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
  #if PLATFORM(MAC)
  #import "CodeSigning.h"
  #endif
-@@ -235,8 +247,161 @@
+@@ -235,8 +247,167 @@
  }
  #endif
 
@@ -71,18 +71,24 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +
 +    char launchMode[] = "WK_HELPER_LAUNCH_MODE=registered-port";
 +    char registeredSlot[] = "WK_HELPER_REGISTERED_SLOT=0";
++    // JSC would otherwise allocate a MAP_JIT pool that this kernel refuses to remap; the
++    // interpreter path is the only working route on iOS 16.1.
++    char interpreterMode[] = "JavaScriptCoreUseJIT=0";
 +    Vector<char*> environment;
 +    for (auto entry = *_NSGetEnviron(); *entry; ++entry) {
 +        if (strncmp(*entry, "WK_HELPER_LAUNCH_MODE=", sizeof("WK_HELPER_LAUNCH_MODE=") - 1)
-+            && strncmp(*entry, "WK_HELPER_REGISTERED_SLOT=", sizeof("WK_HELPER_REGISTERED_SLOT=") - 1))
++            && strncmp(*entry, "WK_HELPER_REGISTERED_SLOT=", sizeof("WK_HELPER_REGISTERED_SLOT=") - 1)
++            && strncmp(*entry, "JavaScriptCoreUseJIT=", sizeof("JavaScriptCoreUseJIT=") - 1))
 +            environment.append(*entry);
 +    }
 +    environment.append(launchMode);
 +    environment.append(registeredSlot);
++    environment.append(interpreterMode);
 +    environment.append(nullptr);
 +
 +    auto executable = makeString("/var/jb/Library/Frameworks/WebKit.framework/XPCServices/"_s, name, ".xpc/"_s, name).utf8();
 +    char* arguments[] = { const_cast<char*>(executable.data()), nullptr };
++    RELEASE_LOG(IPC, "Spawning %s with interpreter mode %s", name.characters(), interpreterMode);
 +    return posix_spawn(&helperPID, executable.data(), nullptr, &attributes, arguments, environment.data());
 +}
 +
