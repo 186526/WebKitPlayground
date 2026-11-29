@@ -1604,6 +1604,10 @@ WEBKIT_BINARY="${PAYLOAD_DIR}/WebKit.framework/WebKit"
 # WK_HELPER_LAUNCH_MODE is shared by both patches and cannot prove either side.
 UI_SPAWN_MARKER='posix_spawnattr_set_registered_ports_np'
 HELPER_CLIENT_MARKER='Exiting: no XPC client connection from registered ports'
+# JavaScriptCoreUseJIT=0 is the spawn environment entry.  The bare name appears
+# only in the strncmp that filters the caller's copy, so the value is what proves
+# the entry is appended for the helper.
+INTERPRETER_MARKER='JavaScriptCoreUseJIT=0'
 MISSING_SPAWN_MARKERS=()
 if ! LC_ALL=C grep -aFq -- "${UI_SPAWN_MARKER}" "${WEBKIT_BINARY}"; then
     MISSING_SPAWN_MARKERS+=("UI: ${UI_SPAWN_MARKER}")
@@ -1611,8 +1615,11 @@ fi
 if ! LC_ALL=C grep -aFq -- "${HELPER_CLIENT_MARKER}" "${WEBKIT_BINARY}"; then
     MISSING_SPAWN_MARKERS+=("helper: ${HELPER_CLIENT_MARKER}")
 fi
+if ! LC_ALL=C grep -aFq -- "${INTERPRETER_MARKER}" "${WEBKIT_BINARY}"; then
+    MISSING_SPAWN_MARKERS+=("interpreter: ${INTERPRETER_MARKER}")
+fi
 if (( ${#MISSING_SPAWN_MARKERS[@]} )); then
-    log_error "Could not confirm both sides of helper-spawn code in ${WEBKIT_BINARY}. Missing: ${(j:; :)MISSING_SPAWN_MARKERS}. Searched for: ${UI_SPAWN_MARKER}; ${HELPER_CLIENT_MARKER}"
+    log_error "Could not confirm every helper-spawn marker in ${WEBKIT_BINARY}. Missing: ${(j:; :)MISSING_SPAWN_MARKERS}. Searched for: ${UI_SPAWN_MARKER}; ${HELPER_CLIENT_MARKER}; ${INTERPRETER_MARKER}"
     exit 1
 fi
 mkdir -p "$(dirname "${OUTPUT_DEB}")"
