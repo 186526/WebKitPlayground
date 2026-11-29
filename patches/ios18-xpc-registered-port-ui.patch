@@ -251,6 +251,21 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +#endif
 
      // Create the listening port.
+@@ -379,6 +572,14 @@
+         xpc_dictionary_set_string(containerEnvironmentVariables.get(), "CFFIXED_USER_HOME", environmentCFFIXED_USER_HOME);
+     if (const char* environmentTMPDIR = getenv("TMPDIR"))
+         xpc_dictionary_set_string(containerEnvironmentVariables.get(), "TMPDIR", environmentTMPDIR);
++    // JavaScriptCoreUseJIT is read once, by VM::canUseAssembler()'s call_once, so it has to be in
++    // the helper's environment before the entry point runs. Both spawn paths reach this
++    // dictionary: each sends the same bootstrap message, and XPCServiceEventHandler applies
++    // ContainerEnvironmentVariables with setenv before it calls the entry point. The posix_spawn
++    // array in spawnHelperWithRegisteredPort stays alongside it, because that array sets the value
++    // at exec and filters an inherited copy, so the registered-port path carries the value before
++    // any helper code runs and getenv cannot return the UI process's value.
++    xpc_dictionary_set_string(containerEnvironmentVariables.get(), "JavaScriptCoreUseJIT", "0");
+     xpc_dictionary_set_value(bootstrapMessage.get(), "ContainerEnvironmentVariables", containerEnvironmentVariables.get());
+ #endif
+
 @@ -460,6 +627,11 @@
          // And the receive right.
          mach_port_mod_refs(mach_task_self(), listeningPort, MACH_PORT_RIGHT_RECEIVE, -1);

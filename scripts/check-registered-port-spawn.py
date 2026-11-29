@@ -16,7 +16,7 @@ PATCHES = Path(__file__).resolve().parents[1] / "patches"
 UI_PATCH = PATCHES / "ios18-xpc-registered-port-ui.patch"
 HELPER_PATCH = PATCHES / "ios18-xpc-registered-port-helper.patch"
 XPC_MAIN_PATCH = PATCHES / "ios18-public-sdk-xpc-main.patch"
-UI_PATCH_SHA256 = "6204e4cc6092c899f0b260d33b3d45156ae6566db707f2155f33db0a37bc379e"
+UI_PATCH_SHA256 = "7ac5ae73aa5538d68f2ff4cee89c6cbeecaa4f0cd7d61229c47d6708a14d9324"
 HELPER_PATCH_SHA256 = "fc8c07cad82e9b0a90e6d2680e3098f1a7496362615c7207020ee185ce0e7907"
 XPC_MAIN_PATCH_SHA256 = "3558e61c0e1bf5f81d82bb8c15424ce98d3f11eddd5e9fb8f71d0a95537f0946"
 LAUNCH_BLOCK = '''     launchWithExtensionKit(*this, m_launchOptions.processType, m_client, WTFMove(handler));
@@ -200,6 +200,16 @@ TERMINATE_BLOCK = ''' void ProcessLauncher::terminateXPCConnection()
 +#endif
 +
      if (!m_xpcConnection)'''
+CONTAINER_ENVIRONMENT_BLOCK = '''     if (const char* environmentTMPDIR = getenv("TMPDIR"))
+         xpc_dictionary_set_string(containerEnvironmentVariables.get(), "TMPDIR", environmentTMPDIR);
++    // JavaScriptCoreUseJIT is read once, by VM::canUseAssembler()'s call_once, so it has to be in
++    // the helper's environment before the entry point runs. Both spawn paths reach this
++    // dictionary: each sends the same bootstrap message, and XPCServiceEventHandler applies
++    // ContainerEnvironmentVariables with setenv before it calls the entry point. The posix_spawn
++    // array in spawnHelperWithRegisteredPort stays alongside it, because that array sets the value
++    // at exec and filters an inherited copy, so the registered-port path carries the value before
++    // any helper code runs and getenv cannot return the UI process's value.
++    xpc_dictionary_set_string(containerEnvironmentVariables.get(), "JavaScriptCoreUseJIT", "0");'''
 HELPER_LISTENER_BLOCK = '''+            if (!registeredPortBootstrapState.compare_exchange_strong(bootstrapState, RegisteredPortBootstrapState::TimedOut))
 +                return;
 +            RELEASE_LOG_FAULT(IPC, "Exiting: registered-port client timed out waiting for bootstrap");
@@ -303,6 +313,10 @@ def check_ui(patch):
     check_function(hunks, CANCEL_FUNCTION)
     check_anchored_block(patch, DESTROY_BLOCK)
     check_anchored_block(patch, TERMINATE_BLOCK)
+    check_anchored_block(patch, CONTAINER_ENVIRONMENT_BLOCK)
+    interpreter_additions = patch.splitlines().count('+    xpc_dictionary_set_string(containerEnvironmentVariables.get(), "JavaScriptCoreUseJIT", "0");')
+    if interpreter_additions != 1:
+        raise ValueError(f"expected one JavaScriptCoreUseJIT bootstrap entry, got {interpreter_additions}")
     outside_launch = source.replace(LAUNCH_FUNCTION, "", 1)
     if outside_launch.count("cancelRegisteredPortListener()") != CANCEL_REFERENCES_OUTSIDE_LAUNCH:
         raise ValueError("unexpected cancelRegisteredPortListener() reference count outside launchWithRegisteredPort")
@@ -358,6 +372,13 @@ def check_regressions(ui_patch, helper_patch):
     check_regression(check_ui, ui_patch, "resume before setting the event handler", [
         (resume, ""),
         (handler, resume + handler),
+    ])
+    interpreter = '+    xpc_dictionary_set_string(containerEnvironmentVariables.get(), "JavaScriptCoreUseJIT", "0");\n'
+    check_regression(check_ui, ui_patch, "JavaScriptCoreUseJIT dropped from the bootstrap dictionary", [
+        (interpreter, ""),
+    ])
+    check_regression(check_ui, ui_patch, "JavaScriptCoreUseJIT set to 1 in the bootstrap dictionary", [
+        (interpreter, interpreter.replace('"0");', '"1");')),
     ])
     for description, anchor, replacement in (
         ("if (false) at start of cancelRegisteredPortListener", cleanup_opening, cleanup_opening + "+    if (false)\n"),
