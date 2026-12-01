@@ -284,9 +284,10 @@ Safari、Chrome、微信的主二进制都带一条 `LC_LOAD_DYLIB /System/Libra
 | `skipped_nonzero` | 槽位已非 0，未调用 | `sharedJscSlot` 非 0，`sharedJscSlotBefore` 非 0 |
 | `skipped_no_cache` | `_dyld_get_shared_cache_range` 没给出区间 | 四个读数列全为 0 / `0x0` |
 | `skipped_no_image` | 宿主未在装载期链接系统 WebKit，或缓存区间里没有共享缓存 `JavaScriptCore` | 四个读数列全为 0 / `0x0` |
-| `missing_export` | 找到了镜像但导出表里没有那两个符号 | `sharedJscImageIndex` 为 0，`sharedJscExport` 为 `0x0` |
 | `missing_slot` | 解出导出但 `RunLoop::main` 不是 `adrp/ldr` 形态，槽位无法解 | `sharedJscExport` 非 0，`sharedJscSlot` 为 `0x0` |
 | `absent` | 这个宿主没走到这一步（filter 未命中前就返回） | 与记录里没有该键等价 |
+
+`src/shared_jsc.h` 还定义了 `shared_jsc_missing_export`，但没有任何分支给它赋值：缓存区间里的镜像只要导出表缺其中任一个符号就 `continue`（`src/shared_jsc.c:356`），循环结束落到 `skipped_no_image`（`:382`），所以报告里不会出现 `missing_export`。
 
 `skipped_no_cache` 与 `skipped_no_image` 的四个读数列逐字节相同，只有状态名能分开：
 一个是共享缓存区间读不到，一个是进程里没有共享缓存那份 `JavaScriptCore`（含懒加载宿主
