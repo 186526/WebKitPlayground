@@ -407,6 +407,7 @@ jobs:
           ref_has_core_crypto_signatures_macro=0
           ref_sends_ios17_trait_api=0
           ref_writes_proxy_configurations=0
+          ref_needs_asc_selector_guards=0
           ref_needs_xpc_bootstrap_compat=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
@@ -522,6 +523,18 @@ jobs:
                 "WebKit/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm" 2>/dev/null; then
             ref_needs_xpc_bootstrap_compat=1
           fi
+          # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
+          # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
+          # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
+          # exit 3 on a file that has none of the three sends (the 16.x tags, which call the
+          # clientDataHash forms), and there a skip is correct. The flag comes from the checker's
+          # --needs-guard mode so a ref that already carries the guards is not reported as needing
+          # them.
+          if [ -f WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm ] && \
+              python3 scripts/check-asc-selector-guards.py --needs-guard \
+                --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm; then
+            ref_needs_asc_selector_guards=1
+          fi
           # patches/ios16-ipc-message-number-translation.patch is keyed by the job environment, and
           # the full explanation of that gate lives with the decision in the step above. Here the
           # value is only consumed: the loop has to stop when the patch stops applying to a ref the
@@ -536,6 +549,7 @@ jobs:
           echo "HAVE_CORE_CRYPTO_SIGNATURES_INT_RETURN_VALUE present in ${WEBKIT_REF}: ${ref_has_core_crypto_signatures_macro}"
           echo "traitCollectionByModifyingTraits sent in ${WEBKIT_REF}: ${ref_sends_ios17_trait_api}"
           echo "unguarded proxyConfigurations write in ${WEBKIT_REF}: ${ref_writes_proxy_configurations}"
+          echo "unguarded ASC selector send in ${WEBKIT_REF}: ${ref_needs_asc_selector_guards}"
           echo "the XPC bootstrap compat patch is required in ${WEBKIT_REF}: ${ref_needs_xpc_bootstrap_compat}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -632,6 +646,19 @@ jobs:
                   # function (the 16.x tags) or one that already guards both writes has nothing to
                   # fix, so skipping is correct there.
                   if [ "$ref_writes_proxy_configurations" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
+                ios16-asc-publickeycredential-selector-guards.patch)
+                  # A ref whose WebAuthenticatorCoordinatorProxy.mm still sends -setClientDataJSON:,
+                  # the six-argument clientDataJSON assertion initializer, or -setWindowSceneIdentifier:
+                  # without a runtime guard needs this patch: on a 16.1 device each raises
+                  # doesNotRecognizeSelector: inside the UI process and aborts it, and the first two
+                  # sit on the only two paths a WebAuthn request takes. The 18.3 ref does, so a skip
+                  # there is a stale patch. A ref with none of the three sends has nothing to fix,
+                  # and skipping is correct.
+                  if [ "$ref_needs_asc_selector_guards" = 1 ]; then
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
                   fi
@@ -1349,6 +1376,7 @@ jobs:
           python3 scripts/check-network-session-proxy-configurations.py --source "$WK_PROXY_SOURCE"
           python3 scripts/test-check-xpc-service-bundle-identifiers.py
           python3 scripts/test-check-network-session-proxy-configurations.py
+          python3 scripts/test-asc-guards.py
 
           # The unrewritten WebKit from this build must trigger the load-path check itself.
           control=$(mktemp -d "$RUNNER_TEMP/load-path-control.XXXXXX")

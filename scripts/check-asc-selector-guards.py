@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Require the three AuthenticationServicesCore sends in WebAuthenticatorCoordinatorProxy.mm to be guarded.
+
+The three sends are the only path a WebAuthn request takes through the UI process, and each names a
+selector that a 16.1 AuthenticationServicesCore does not implement:
+
+  configureRegistrationRequestContext  -[ASCPublicKeyCredentialCreationOptions setClientDataJSON:]
+  configureAssertionOptions            -[ASCPublicKeyCredentialAssertionOptions
+                                         initWithKind:relyingPartyIdentifier:clientDataJSON:
+                                         userVerificationPreference:allowedCredentials:origin:]
+  performRequestLegacy                 -[ASCCredentialRequestContext setWindowSceneIdentifier:]
+
+On a 16.1 device each of these raises doesNotRecognizeSelector: inside the UI process and aborts it.
+patches/ios16-asc-publickeycredential-selector-guards.patch puts a runtime capability test in front of
+each, and a fallback that a 16.1 class does answer: -setClientDataHash: for the creation options, and
+-initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials: for
+the assertion options, both fed the SHA-256 of the clientDataJSON. If neither assertion initializer
+exists the function returns nil, and its caller turns nil into a NotAllowedError reply, so a request
+is failed rather than dropped.
+
+That fallback is not a guess. The table in SIXTEEN_ONE_METHODS is what the device's own runtime
+reports for the three classes on iPadOS 16.1, dumped by scripts/probe-asc-selector-tables.py; every
+selector the patch guards must be absent there, and every selector it falls back to must be present.
+Reading the fallbacks out of the table rather than trusting the patch comment is what keeps a wrong
+downgrade from shipping: a fallback the 16.1 class does not implement would abort exactly like the
+send it replaced.
+
+Usage:
+  scripts/check-asc-selector-guards.py --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm
+
+  # Decide whether an unpatched ref needs the patch, for a precheck loop:
+  scripts/check-asc-selector-guards.py --needs-guard --source <file>
+  # exit 0: an unguarded send exists, so the patch is required
+  # exit 3: no such function, no such send, or every send already guarded, so a skip is correct
+  # exit 1: the file is missing or cannot be parsed, so neither answer is known
+
+Regression tests need no checkout:
+  python3 scripts/test-asc-guards.py
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+# --needs-guard's answer for a file that needs no patch. Distinct from 1 so a parse failure cannot be
+# mistaken for a legitimate skip.
+NOT_NEEDED = 3
+
+# What the device's runtime reported for the three classes on iPadOS 16.1, one method per line as
+# <class> <selector>. Only methods each class implements itself are listed; the probe walks the
+# superclass chain and drops inherited entries. Re-dump with scripts/probe-asc-selector-tables.py
+# after an OS update.
+SIXTEEN_ONE_METHODS = """\
+ASCPublicKeyCredentialAssertionOptions initWithKind:relyingPartyIdentifier:challenge:userVerificationPreference:allowedCredentials:
+ASCPublicKeyCredentialAssertionOptions initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:
+ASCPublicKeyCredentialAssertionOptions setClientDataHash:
+ASCPublicKeyCredentialAssertionOptions clientDataHash
+ASCPublicKeyCredentialAssertionOptions challenge
+ASCPublicKeyCredentialAssertionOptions setExtensions:
+ASCPublicKeyCredentialAssertionOptions setExtensionsCBOR:
+ASCPublicKeyCredentialAssertionOptions setDestinationSiteForCrossSiteAssertion:
+ASCPublicKeyCredentialAssertionOptions setTimeout:
+ASCPublicKeyCredentialCreationOptions setClientDataHash:
+ASCPublicKeyCredentialCreationOptions setChallenge:
+ASCPublicKeyCredentialCreationOptions setRelyingPartyIdentifier:
+ASCPublicKeyCredentialCreationOptions setUserName:
+ASCPublicKeyCredentialCreationOptions setUserIdentifier:
+ASCPublicKeyCredentialCreationOptions setUserDisplayName:
+ASCPublicKeyCredentialCreationOptions setUserVerificationPreference:
+ASCPublicKeyCredentialCreationOptions setSupportedAlgorithmIdentifiers:
+ASCPublicKeyCredentialCreationOptions setExcludedCredentials:
+ASCPublicKeyCredentialCreationOptions setAttestationPreference:
+ASCPublicKeyCredentialCreationOptions setExtensions:
+ASCPublicKeyCredentialCreationOptions setExtensionsCBOR:
+ASCPublicKeyCredentialCreationOptions setResidentKeyPreference:
+ASCPublicKeyCredentialCreationOptions setShouldRequireResidentKey:
+ASCPublicKeyCredentialCreationOptions setTimeout:
+ASCCredentialRequestContext initWithRequestTypes:
+ASCCredentialRequestContext setRelyingPartyIdentifier:
+ASCCredentialRequestContext setRequestStyle:
+ASCCredentialRequestContext setGlobalFrameID:
+ASCCredentialRequestContext setPlatformKeyCredentialCreationOptions:
+ASCCredentialRequestContext setSecurityKeyCredentialCreationOptions:
+ASCCredentialRequestContext setPlatformKeyCredentialAssertionOptions:
+ASCCredentialRequestContext setSecurityKeyCredentialAssertionOptions:
+"""
+
+# A send is located by the labels the source writes, not by the full selector string: the message
+# syntax interleaves arguments, so `initWithKind:kind relyingPartyIdentifier:rp clientDataJSON:...`
+# never contains `initWithKind:relyingPartyIdentifier:clientDataJSON:` literally.
+SITES = (
+    {
+        "function": "configureRegistrationRequestContext",
+        "send": re.compile(r"\[\s*credentialCreationOptions\s+setClientDataJSON\s*:"),
+        "selector": "setClientDataJSON:",
+        "class": "ASCPublicKeyCredentialCreationOptions",
+        "fallback": re.compile(r"\[\s*credentialCreationOptions\s+setClientDataHash\s*:"),
+        "fallback_selector": "setClientDataHash:",
+    },
+    {
+        "function": "configureAssertionOptions",
+        "send": re.compile(r"allocASCPublicKeyCredentialAssertionOptionsInstance\s*\(\s*\)\s*initWithKind\s*:"),
+        "selector": "initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:",
+        "class": "ASCPublicKeyCredentialAssertionOptions",
+        "fallback": re.compile(r"clientDataHash\s*:\s*clientDataJSONHash\s*\("),
+        "fallback_selector": "initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:",
+    },
+    {
+        "function": "performRequestLegacy",
+        "send": re.compile(r"\bwindowSceneIdentifier\s*="),
+        "selector": "setWindowSceneIdentifier:",
+        "class": "ASCCredentialRequestContext",
+        "fallback": None,
+        "fallback_selector": None,
+    },
+)
+
+# A runtime capability test naming one selector. Both spellings appear in the tree; the class form is
+# what an initializer needs, because there is no instance to ask before it exists.
+GUARD = re.compile(
+    r"(?:\brespondsToSelector|\binstancesRespondToSelector)\s*:\s*"
+    r"(?:@selector\s*\(\s*(?P<plain>[\w:]+)\s*\)|NSSelectorFromString\s*\(\s*@\"(?P<str>[\w:]+)\"\s*\))"
+)
+
+# Comments, string literals and character literals, blanked out of the copy the checks read. Their
+# braces and parens are not code, and the abort messages this file raises carry both.
+NOISE = re.compile(
+    r"""
+      //[^\n]*
+    | /\*.*?\*/
+    | @?"(?:[^"\\\n]|\\.)*"
+    | '(?:[^'\\\n]|\\.)*'
+    """,
+    re.VERBOSE | re.S,
+)
+
+
+def mask(text):
+    """Return `text` with comments and literals blanked, keeping every offset and newline."""
+    return NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def method_table(text):
+    present = set()
+    for line in text.strip().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        cls, selector = line.split(None, 1)
+        present.add((cls, selector.strip()))
+    return present
+
+
+def function_body(text, name):
+    """Return (body, first_line) for the definition of `name`, or (None, None).
+
+    Scoping is by indentation rather than by counting braces. This file has three-branch `#if ELSE
+    ELIF` blocks around the iOS and macOS arms of performRequestLegacy, so braces open in one
+    preprocessor branch and close in another and a counter walks off the end of the function. Every
+    definition and every top-level `}` in this file sits in column 0 instead, and every nested brace
+    is indented, so the first column-0 `}` after the signature ends the definition.
+    """
+    lines = text.split("\n")
+    start = -1
+    for index, line in enumerate(lines):
+        if line.startswith("#"):
+            continue
+        if re.search(r"\b%s\s*\(" % re.escape(name), line) and line.rstrip().endswith(")"):
+            start = index
+            break
+    if start < 0:
+        return None, None
+    for index in range(start + 1, len(lines)):
+        if lines[index] == "}":
+            return "\n".join(lines[start : index + 1]), start + 1
+    return None, None
+
+
+def guard_positions(body, selector):
+    return [m.start() for m in GUARD.finditer(body) if (m.group("plain") or m.group("str")) == selector]
+
+
+def check(source_text):
+    """Return a list of failure strings; empty means the file satisfies every guard."""
+    skeleton = mask(source_text)
+    failures = []
+    table = method_table(SIXTEEN_ONE_METHODS)
+
+    # The fallback's argument is a call to this helper, so the name appears whether or not it is
+    # defined. Require the definition, or a deleted body would leave the fallback passing nothing.
+    if not re.search(r"RetainPtr\s*<\s*NSData\s*>\s*clientDataJSONHash\s*\(", skeleton):
+        failures.append("no clientDataJSONHash definition: the clientDataHash fallback has no JSON to hash")
+
+    for site in SITES:
+        body, line = function_body(skeleton, site["function"])
+        if body is None:
+            failures.append("%s: no definition found" % site["function"])
+            continue
+
+        sends = [m.start() for m in site["send"].finditer(body)]
+        if not sends:
+            failures.append(
+                "%s:%d no longer sends %s, so this check no longer covers the defect"
+                % (site["function"], line, site["selector"])
+            )
+            continue
+
+        if (site["class"], site["selector"]) in table:
+            failures.append(
+                "%s: %s is present on 16.1, so the guard would reject a working send"
+                % (site["class"], site["selector"])
+            )
+
+        # The guard has to come before every send: a test after the send cannot un-send it.
+        guards = guard_positions(body, site["selector"])
+        if not guards or min(guards) > min(sends):
+            failures.append(
+                "%s:%d sends %s with no respondsToSelector: test naming it before the send"
+                % (site["function"], line, site["selector"])
+            )
+
+        if site["fallback_selector"] is None:
+            continue
+
+        if (site["class"], site["fallback_selector"]) not in table:
+            failures.append(
+                "%s: fallback %s is not implemented on 16.1, so it aborts like the send it replaces"
+                % (site["class"], site["fallback_selector"])
+            )
+        if not site["fallback"].search(body):
+            failures.append(
+                "%s:%d does not fall back to %s, so a 16.1 device gets no request at all"
+                % (site["function"], line, site["fallback_selector"])
+            )
+
+    return failures
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--source", required=True, type=Path, help="WebAuthenticatorCoordinatorProxy.mm")
+    parser.add_argument(
+        "--needs-guard",
+        action="store_true",
+        help="exit 0 when an unguarded send exists, 3 when none does, 1 when the file cannot be read",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        text = args.source.read_text(encoding="utf8", errors="replace")
+    except OSError as error:
+        print("cannot read %s: %s" % (args.source, error), file=sys.stderr)
+        return 1
+
+    skeleton = mask(text)
+
+    if args.needs_guard:
+        unguarded = []
+        found_any = False
+        for site in SITES:
+            body, _ = function_body(skeleton, site["function"])
+            if body is None:
+                continue
+            found_any = True
+            sends = [m.start() for m in site["send"].finditer(body)]
+            if not sends:
+                continue
+            guards = guard_positions(body, site["selector"])
+            if not guards or min(guards) > min(sends):
+                unguarded.append(site["selector"])
+        if not found_any:
+            print("no guarded function present, so the patch has nothing to fix")
+            return NOT_NEEDED
+        if unguarded:
+            print("unguarded sends: %s" % ", ".join(unguarded))
+            return 0
+        print("every send is guarded")
+        return NOT_NEEDED
+
+    failures = check(text)
+    if failures:
+        for failure in failures:
+            print("::error::%s" % failure)
+        return 1
+    print("%s: all three sends are guarded and every fallback is implemented on 16.1" % args.source)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

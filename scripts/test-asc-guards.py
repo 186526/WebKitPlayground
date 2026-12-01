@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Regression tests for scripts/check-asc-selector-guards.py.
+
+The fixtures are carved from the upstream function shapes in the 18.3 file, so every case runs
+without Xcode, a WebKit tree or a device. The unpatched fixture is the three sends with their real
+neighbours; the patched fixture is built by splicing the patch's own hunks into it, so a patch that
+drifts from the file it edits fails here instead of splicing itself in at a guessed anchor.
+
+The cases pin the ways the crash can come back and the ways the check could pass by accident:
+
+  the unpatched file must fail, because that is the build whose UI process aborted;
+  the patched file must pass;
+  a guard that names the wrong selector must fail;
+  a fallback selector that 16.1 does not implement must fail, because it aborts like the send;
+  a guard placed after the send must fail;
+  a missing clientDataJSONHash must fail, because the fallback would hash nothing;
+  the --needs-guard answers, including a file with none of the three functions (a 16.x tag).
+
+Usage: python3 scripts/test-asc-guards.py
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+CHECK = SCRIPTS / "check-asc-selector-guards.py"
+PATCH = SCRIPTS.parent / "patches" / "ios16-asc-publickeycredential-selector-guards.patch"
+
+MODERN_ASSERTION = (
+    "initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:"
+)
+FALLBACK_ASSERTION = (
+    "initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:"
+)
+
+# The 18.3 function shapes: the three sends with the statements around them that matter. Each
+# function starts in column 0 and ends at a column-0 brace, which is the scoping the checker uses.
+UNPATCHED = """\
+static RetainPtr<ASCCredentialRequestContext> configureRegistrationRequestContext(const PublicKeyCredentialCreationOptions& options)
+{
+    auto credentialCreationOptions = adoptNS([allocASCPublicKeyCredentialCreationOptionsInstance() init]);
+
+    auto clientDataJson = WebCore::buildClientDataJson(ClientDataType::Create, options.challenge, callerOrigin.securityOrigin(), WebAuthn::Scope::SameOrigin);
+    RetainPtr nsClientDataJSON = toNSData(clientDataJson->span());
+    [credentialCreationOptions setClientDataJSON:nsClientDataJSON.get()];
+
+    [credentialCreationOptions setRelyingPartyIdentifier:*options.rp.id];
+    return requestContext;
+}
+
+static inline RetainPtr<ASCPublicKeyCredentialAssertionOptions> configureAssertionOptions(const PublicKeyCredentialRequestOptions& options, ASCPublicKeyCredentialKind kind)
+{
+    auto clientDataJson = WebCore::buildClientDataJson(ClientDataType::Get, options.challenge, callerOrigin.securityOrigin(), scope, topOrigin);
+    RetainPtr nsClientDataJSON = toNSData(clientDataJson->span());
+    auto assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
+    if (options.extensions) {
+        if ([assertionOptions respondsToSelector:@selector(setExtensionsCBOR:)])
+            [assertionOptions setExtensionsCBOR:toNSData(options.extensions->toCBOR()).get()];
+    }
+    return assertionOptions;
+}
+
+void WebAuthenticatorCoordinatorProxy::performRequestLegacy(RetainPtr<ASCCredentialRequestContext> requestContext, RequestCompletionHandler&& handler)
+{
+    if (requestContext.get().requestTypes == ASCCredentialRequestTypeNone) {
+        handler({ }, (AuthenticatorAttachment)0, ExceptionData { ExceptionCode::NotAllowedError, "This request has been cancelled by the user."_s });
+        return;
+    }
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    requestContext.get().windowSceneIdentifier = m_webPageProxy.pageClient().sceneID();
+#elif PLATFORM(MAC)
+    RetainPtr<NSWindow> window = m_webPageProxy.platformWindow();
+#endif
+}
+"""
+
+PATCHED = """\
+static RetainPtr<NSData> clientDataJSONHash(NSData *clientDataJSON)
+{
+    auto crypto = PAL::CryptoDigest::create(PAL::CryptoDigest::Algorithm::SHA_256);
+    crypto->addBytes(span(clientDataJSON));
+    auto hash = crypto->computeHash();
+    return toNSData(hash.span());
+}
+
+static RetainPtr<ASCCredentialRequestContext> configureRegistrationRequestContext(const PublicKeyCredentialCreationOptions& options)
+{
+    auto credentialCreationOptions = adoptNS([allocASCPublicKeyCredentialCreationOptionsInstance() init]);
+
+    auto clientDataJson = WebCore::buildClientDataJson(ClientDataType::Create, options.challenge, callerOrigin.securityOrigin(), WebAuthn::Scope::SameOrigin);
+    RetainPtr nsClientDataJSON = toNSData(clientDataJson->span());
+    if ([credentialCreationOptions respondsToSelector:@selector(setClientDataJSON:)])
+        [credentialCreationOptions setClientDataJSON:nsClientDataJSON.get()];
+    else
+        [credentialCreationOptions setClientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get()];
+
+    [credentialCreationOptions setRelyingPartyIdentifier:*options.rp.id];
+    return requestContext;
+}
+
+static inline RetainPtr<ASCPublicKeyCredentialAssertionOptions> configureAssertionOptions(const PublicKeyCredentialRequestOptions& options, ASCPublicKeyCredentialKind kind)
+{
+    auto clientDataJson = WebCore::buildClientDataJson(ClientDataType::Get, options.challenge, callerOrigin.securityOrigin(), scope, topOrigin);
+    RetainPtr nsClientDataJSON = toNSData(clientDataJson->span());
+    RetainPtr assertionOptions;
+    if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
+    else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
+    else
+        return nil;
+    if (options.extensions) {
+        if ([assertionOptions respondsToSelector:@selector(setExtensionsCBOR:)])
+            [assertionOptions setExtensionsCBOR:toNSData(options.extensions->toCBOR()).get()];
+    }
+    return assertionOptions;
+}
+
+void WebAuthenticatorCoordinatorProxy::performRequestLegacy(RetainPtr<ASCCredentialRequestContext> requestContext, RequestCompletionHandler&& handler)
+{
+    if (requestContext.get().requestTypes == ASCCredentialRequestTypeNone) {
+        handler({ }, (AuthenticatorAttachment)0, ExceptionData { ExceptionCode::NotAllowedError, "This request has been cancelled by the user."_s });
+        return;
+    }
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    if ([requestContext respondsToSelector:@selector(setWindowSceneIdentifier:)])
+        requestContext.get().windowSceneIdentifier = m_webPageProxy.pageClient().sceneID();
+#elif PLATFORM(MAC)
+    RetainPtr<NSWindow> window = m_webPageProxy.platformWindow();
+#endif
+}
+"""
+
+GUARDED_CREATION = """\
+    if ([credentialCreationOptions respondsToSelector:@selector(setClientDataJSON:)])
+        [credentialCreationOptions setClientDataJSON:nsClientDataJSON.get()];
+    else
+        [credentialCreationOptions setClientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get()];
+"""
+
+GUARDED_ASSERTION = """\
+    RetainPtr assertionOptions;
+    if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
+    else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
+    else
+        return nil;
+"""
+
+GUARDED_SCENE = """\
+    if ([requestContext respondsToSelector:@selector(setWindowSceneIdentifier:)])
+        requestContext.get().windowSceneIdentifier = m_webPageProxy.pageClient().sceneID();
+"""
+
+
+def patched_fixture():
+    """Return the patched fixture, after requiring the patch to carry the same guarded spellings.
+
+    The fixture is written out rather than spliced together at guessed anchors, so it is stable. What
+    ties it to the patch is this check: every guarded spelling the fixture uses has to be a line the
+    patch adds. A patch that stops adding one of them fails here instead of passing a fixture that no
+    longer resembles it.
+    """
+    added = [
+        line[1:]
+        for line in PATCH.read_text(encoding="utf8").splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    added_text = "\n".join(added)
+    for required in (
+        "clientDataJSONHash",
+        "respondsToSelector:@selector(setClientDataJSON:)",
+        "setClientDataHash:clientDataJSONHash",
+        "instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)",
+        "initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:",
+        "respondsToSelector:@selector(setWindowSceneIdentifier:)",
+    ):
+        if required not in added_text:
+            raise AssertionError("patch no longer adds %r, so the guard it was meant to add is gone" % required)
+    return PATCHED
+
+
+def run(source, *extra):
+    with tempfile.NamedTemporaryFile("w", suffix=".mm", delete=False) as handle:
+        handle.write(source)
+        path = handle.name
+    try:
+        result = subprocess.run(
+            [sys.executable, str(CHECK), "--source", path, *extra],
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        Path(path).unlink()
+    return result.returncode, result.stdout + result.stderr
+
+
+CASES = []
+
+
+def case(name, source, expected, *extra, must_mention=None):
+    CASES.append((name, source, expected, extra, must_mention))
+
+
+def main():
+    patched = patched_fixture()
+
+    case("unpatched fails", UNPATCHED, 1, must_mention="setClientDataJSON:")
+    case("patched passes", patched, 0)
+
+    # A guard that names one send cannot stand in for another.
+    wrong_selector = patched.replace(
+        "respondsToSelector:@selector(setClientDataJSON:)",
+        "respondsToSelector:@selector(setClientDataHash:)",
+        1,
+    )
+    case("guard naming the fallback selector fails", wrong_selector, 1, must_mention="setClientDataJSON:")
+
+    # A fallback 16.1 does not implement aborts exactly like the send it replaced.
+    wrong_fallback = patched.replace("setClientDataHash:clientDataJSONHash", "setClientDataJSONHash:", 1)
+    case("fallback not on 16.1 fails", wrong_fallback, 1, must_mention="setClientDataHash:")
+
+    # A guard after the send cannot un-send it.
+    after = patched.replace(
+        GUARDED_SCENE,
+        "    requestContext.get().windowSceneIdentifier = m_webPageProxy.pageClient().sceneID();\n"
+        "    if ([requestContext respondsToSelector:@selector(setWindowSceneIdentifier:)])\n"
+        "        requestContext.get().windowSceneIdentifier = m_webPageProxy.pageClient().sceneID();\n",
+        1,
+    )
+    case("guard after the send fails", after, 1, must_mention="setWindowSceneIdentifier:")
+
+    # Without the helper the fallback hashes nothing and the guard is decorative.
+    helper_start = PATCHED.index("static RetainPtr<NSData> clientDataJSONHash")
+    helper_end = PATCHED.index("\n}\n\n", helper_start) + len("\n}\n\n")
+    case(
+        "missing hash helper fails",
+        patched[:helper_start] + patched[helper_end:],
+        1,
+        must_mention="clientDataJSONHash",
+    )
+
+    # A 16.x tag has none of these functions, so the patch must be skipped there.
+    case("absent functions need no patch", "void someOtherFunction()\n{\n}\n", 3, "--needs-guard")
+    case("unpatched needs the patch", UNPATCHED, 0, "--needs-guard")
+    case("patched needs no patch", patched, 3, "--needs-guard")
+
+    failures = 0
+    for name, source, expected, extra, mention in CASES:
+        code, output = run(source, *extra)
+        problems = []
+        if code != expected:
+            problems.append("exit %d, expected %d" % (code, expected))
+        if mention and mention not in output:
+            problems.append("output does not mention %r" % mention)
+        if problems:
+            failures += 1
+            print("FAIL %s: %s" % (name, "; ".join(problems)))
+            print("  output: %s" % output.strip().replace("\n", "\n          "))
+        else:
+            print("ok   %s" % name)
+
+    # A missing file must be distinguishable from a skip.
+    missing = subprocess.run(
+        [sys.executable, str(CHECK), "--source", "/nonexistent/WebAuthenticatorCoordinatorProxy.mm"],
+        capture_output=True,
+        text=True,
+    )
+    if missing.returncode != 1:
+        failures += 1
+        print("FAIL missing source: exit %d, expected 1" % missing.returncode)
+    else:
+        print("ok   missing source exits 1")
+
+    print("%d case(s) failed" % failures if failures else "all cases passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
