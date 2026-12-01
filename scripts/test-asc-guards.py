@@ -106,7 +106,7 @@ static inline RetainPtr<ASCPublicKeyCredentialAssertionOptions> configureAsserti
 {
     auto clientDataJson = WebCore::buildClientDataJson(ClientDataType::Get, options.challenge, callerOrigin.securityOrigin(), scope, topOrigin);
     RetainPtr nsClientDataJSON = toNSData(clientDataJson->span());
-    RetainPtr assertionOptions;
+    RetainPtr<ASCPublicKeyCredentialAssertionOptions> assertionOptions;
     if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
         assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
     else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
@@ -143,7 +143,7 @@ GUARDED_CREATION = """\
 """
 
 GUARDED_ASSERTION = """\
-    RetainPtr assertionOptions;
+    RetainPtr<ASCPublicKeyCredentialAssertionOptions> assertionOptions;
     if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
         assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
     else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
@@ -182,6 +182,13 @@ def patched_fixture():
     ):
         if required not in added_text:
             raise AssertionError("patch no longer adds %r, so the guard it was meant to add is gone" % required)
+
+    # The guard needs a variable holding either initializer's result, and a bare `RetainPtr name;`
+    # has no template argument to deduce, so it would not compile. Spell the type out.
+    if "RetainPtr<ASCPublicKeyCredentialAssertionOptions> assertionOptions;" not in added_text:
+        raise AssertionError("patch no longer declares assertionOptions with an explicit template argument")
+    if re.search(r"^\+.*\bRetainPtr assertionOptions;", PATCH.read_text(encoding="utf8"), re.M):
+        raise AssertionError("patch declares assertionOptions without a type, which does not compile")
     return PATCHED
 
 
