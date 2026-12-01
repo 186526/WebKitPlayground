@@ -241,25 +241,56 @@ Safari、Chrome、微信的主二进制都带一条 `LC_LOAD_DYLIB /System/Libra
 3. **先读该镜像自己的 `s_mainRunLoop`，为 0 才调用。** `initializeMainThread` 由
    `std::call_once` 守门，函数体里 `assert(!s_mainRunLoop)`，重复调用会 abort，所以不能
    盲调。槽位地址由该镜像自己的 `RunLoop::main` 前两条指令解出：`adrp x8, page;
-   ldr x0,[x8,#offset]`，`page+offset` 就是 `s_mainRunLoop` 的虚地址。16.1 的
-   `RunLoop::main` 在这台设备上就是这两条，解出的槽位 `0x16270f8`（相对 `__TEXT`）。
+   ldr x0,[x8,#offset]`，`page+offset` 就是 `s_mainRunLoop` 的虚地址。两代 `RunLoop::main`
+   都是这两条指令的形态，解码器对两代一样适用，只是解出的槽位不同：
+   18.3（`/var/jb`）那份的 `RunLoop::main` 在 `JavaScriptCore[0x51db8]`，前两条是
+   `0xd000aea8 0xf9407d00`，解出 `adrp x8, 0x1627000` + `ldr x0,[x8,#0xf8]` → 槽位
+   `0x16270f8`（相对它自己的 `__TEXT`）；16.1 共享缓存那份的 `RunLoop::main` 在
+   `0x1b67e1994`，前两条是 `adrp x8, 274819; ldr x0,[x8,#0x20]`，解出全局地址
+   `0x1f9964020`（见上文实测读数表，共享缓存每次启动一个全系统统一 slide，所以这个绝对
+   地址在任何进程里都有效）。`src/shared_jsc.c` 调用的正是 16.1 那份，所以读到、写活的
+   就是 `0x1f9964020`。
    槽位非 0 记为 `shared_jsc_skipped_nonzero`，不调用。
 
 非硬链接宿主（`Chrome`、`WeChat`）里只有一个 `JavaScriptCore`，claim 赢下 dedupe、
 `WebKit2Initialize` 正常初始化它，所以 `claim_system_webkit_present` 回答 NULL 时这一步
 直接返回 `shared_jsc_skipped_no_image`，不做任何事。
 
-### 本机验证的四条读数（只读）
+### 本机验证的五条读数（只读）
 
 - 共享缓存 `libsystem_malloc` 的 `_malloc`：上面的三地址算法解出 `0x1b15e8e54`，
   `dlsym(RTLD_DEFAULT,"malloc")` 也是 `0x1b15e8e54`，逐位相同。
 - 同一算法在 `/var/jb` 的 18.3 `JavaScriptCore`（普通镜像）上解出
   `initializeMainThread` 偏移 `0x3f47c`、`RunLoop::main` 偏移 `0x51db8`，与
-  `build-state.md` 七·九记录的 lldb 读数一致。
-- 16.1 `RunLoop::main` 前两条指令 `0xd000aea8 0xf9407d00` 解码为
-  `adrp x8, 0x1627000` + `ldr x0,[x8,#0xf8]` → 槽位 `0x16270f8`，与手算一致。
+  `build-state.md` 七·九记录的 lldb 读数一致。这两个偏移是 18.3 那份的。
+- 18.3 `RunLoop::main`（`JavaScriptCore[0x51db8]`）前两条指令 `0xd000aea8 0xf9407d00`
+  解码为 `adrp x8, 0x1627000` + `ldr x0,[x8,#0xf8]` → 18.3 的槽位 `0x16270f8`（相对它
+  自己的 `__TEXT`），与手算一致。这是 18.3 那份的形态与偏移，不是 16.1 的。
+- 16.1 共享缓存那份的 `RunLoop::main` 在 `0x1b67e1994`，前两条指令是
+  `adrp x8, 274819; ldr x0,[x8,#0x20]`，解码为全局地址 `0x1f9964020`，即上表里
+  16.1 模式读到 `0x000000010d004180`、18.3 模式读到 `0` 的那个槽位。`src/shared_jsc.c`
+  写的就是它。
 - `MobileSafari`（pid 83246）`image list` 里共享缓存 `JavaScriptCore` 是 image 37，
   路径 `/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore`。
+
+### 报告字段与状态取值
+
+`dylib_report_set_shared_jsc` 往报告文件写五个键，`sharedJscStatus` 写状态名而不是
+数字（`src/dylib_report.c` 的 `shared_jsc_status_name`）。取值与区分方式：
+
+| `sharedJscStatus` | 含义 | 区分它的字段 |
+| --- | --- | --- |
+| `performed` | 找到 16.1 镜像、解出导出、槽位为 0、已调用 | `sharedJscExport` 与 `sharedJscSlot` 非 0，`sharedJscSlotBefore` 为 `0x0` |
+| `skipped_nonzero` | 槽位已非 0，未调用 | `sharedJscSlot` 非 0，`sharedJscSlotBefore` 非 0 |
+| `skipped_no_cache` | `_dyld_get_shared_cache_range` 没给出区间 | 四个读数列全为 0 / `0x0` |
+| `skipped_no_image` | 宿主未在装载期链接系统 WebKit，或缓存区间里没有共享缓存 `JavaScriptCore` | 四个读数列全为 0 / `0x0` |
+| `missing_export` | 找到了镜像但导出表里没有那两个符号 | `sharedJscImageIndex` 为 0，`sharedJscExport` 为 `0x0` |
+| `missing_slot` | 解出导出但 `RunLoop::main` 不是 `adrp/ldr` 形态，槽位无法解 | `sharedJscExport` 非 0，`sharedJscSlot` 为 `0x0` |
+| `absent` | 这个宿主没走到这一步（filter 未命中前就返回） | 与记录里没有该键等价 |
+
+`skipped_no_cache` 与 `skipped_no_image` 的四个读数列逐字节相同，只有状态名能分开：
+一个是共享缓存区间读不到，一个是进程里没有共享缓存那份 `JavaScriptCore`（含懒加载宿主
+的常态）。名字写在报告里，就是为了这种情况不依赖源码或头文件才能读懂。
 
 ### 测试
 

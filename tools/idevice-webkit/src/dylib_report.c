@@ -165,7 +165,10 @@ void dylib_report_begin(const char *bundleIdentifier) {
   text_copy(record.claim_mark_status, "0", sizeof(record.claim_mark_status));
   text_copy(record.claim_loaded, "0", sizeof(record.claim_loaded));
   text_copy(record.claim_failed_index, "0", sizeof(record.claim_failed_index));
-  text_copy(record.shared_jsc_status, "0", sizeof(record.shared_jsc_status));
+  /* No shared-cache decision was made in this record: the host did not reach
+     the step, which happens before the filter matches. A name rather than a
+     number, because every other value in this field is a name. */
+  text_copy(record.shared_jsc_status, "absent", sizeof(record.shared_jsc_status));
   text_copy(record.shared_jsc_image_index, "0", sizeof(record.shared_jsc_image_index));
   text_copy(record.shared_jsc_export, "0x0", sizeof(record.shared_jsc_export));
   text_copy(record.shared_jsc_slot, "0x0", sizeof(record.shared_jsc_slot));
@@ -241,6 +244,34 @@ static void text_hex(char *out, usize capacity, u64 value) {
   out[written] = 0;
 }
 
+/* The shared_jsc_* states as the names src/shared_jsc.h gives them. The name is
+   written rather than the number because two states carry the same four
+   readings: `skipped_no_cache` and `skipped_no_image` both leave the image
+   index and the three addresses at 0, so a bare integer is the only thing that
+   tells a host whose shared-cache range could not be read from one that holds
+   no shared-cache JavaScriptCore, and a reader without the header cannot tell
+   them apart. A value outside the set is written as its number, so a state
+   added later without a name here shows up rather than reading as a name. */
+
+static const char *shared_jsc_status_name(i32 status) {
+  switch (status) {
+  case shared_jsc_performed:
+    return "performed";
+  case shared_jsc_skipped_nonzero:
+    return "skipped_nonzero";
+  case shared_jsc_skipped_no_cache:
+    return "skipped_no_cache";
+  case shared_jsc_skipped_no_image:
+    return "skipped_no_image";
+  case shared_jsc_missing_export:
+    return "missing_export";
+  case shared_jsc_missing_slot:
+    return "missing_slot";
+  default:
+    return NULL;
+  }
+}
+
 /* The shared-cache initialization, written beside the claim: the state and the
    three readings that say which image and which global the decision was about.
    A pointer that was not resolved is written as 0x0 rather than left empty, so
@@ -250,7 +281,12 @@ void dylib_report_set_shared_jsc(const struct shared_jsc_result *result) {
   if (result == NULL) {
     return;
   }
-  text_number(record.shared_jsc_status, sizeof(record.shared_jsc_status), (i64)result->status);
+  const char *statusName = shared_jsc_status_name(result->status);
+  if (statusName != NULL) {
+    text_copy(record.shared_jsc_status, statusName, sizeof(record.shared_jsc_status));
+  } else {
+    text_number(record.shared_jsc_status, sizeof(record.shared_jsc_status), (i64)result->status);
+  }
   text_number(record.shared_jsc_image_index, sizeof(record.shared_jsc_image_index),
               (i64)result->image_index);
   text_hex(record.shared_jsc_export, sizeof(record.shared_jsc_export),
