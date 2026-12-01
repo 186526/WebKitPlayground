@@ -526,10 +526,11 @@ jobs:
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
-          # exit 3 on a file that has none of the three sends (the 16.x tags, which call the
-          # clientDataHash forms), and there a skip is correct. The flag comes from the checker's
-          # --needs-guard mode so a ref that already carries the guards is not reported as needing
-          # them.
+          # exit 3 when there is nothing left to guard, which is the case for the 16.x tags (they call
+          # the clientDataHash forms) and for a ref that already carries the guards. That answer alone
+          # cannot decide a skip: a ref whose three functions were renamed, leaving the unguarded
+          # sends in place, also gets exit 3. The apply loop below re-runs the checker on the patched
+          # file and fails the run if the patch landed without guarding anything.
           if [ -f WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm ] && \
               python3 scripts/check-asc-selector-guards.py --needs-guard \
                 --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm; then
@@ -654,10 +655,10 @@ jobs:
                   # A ref whose WebAuthenticatorCoordinatorProxy.mm still sends -setClientDataJSON:,
                   # the six-argument clientDataJSON assertion initializer, or -setWindowSceneIdentifier:
                   # without a runtime guard needs this patch: on a 16.1 device each raises
-                  # doesNotRecognizeSelector: inside the UI process and aborts it, and the first two
-                  # sit on the only two paths a WebAuthn request takes. The 18.3 ref does, so a skip
-                  # there is a stale patch. A ref with none of the three sends has nothing to fix,
-                  # and skipping is correct.
+                  # doesNotRecognizeSelector: inside the UI process and aborts it. The 18.3 ref does,
+                  # so a skip there is a stale patch. A ref with none of these sends has nothing to
+                  # fix, and skipping is correct. The flag is only an early warning; the post-apply
+                  # check below is what proves the patch had an effect.
                   if [ "$ref_needs_asc_selector_guards" = 1 ]; then
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
@@ -745,6 +746,20 @@ jobs:
                 ! git -C WebKit grep -q translateOutgoingMessageName -- Source/WebKit/Platform/IPC/Encoder.cpp; then
               echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
               exit 1
+            fi
+            # Same failure shape for the ASC selector guards, and the exit code of --needs-guard
+            # above cannot rule it out: a ref whose three functions were renamed while their
+            # unguarded sends stayed put reads as "nothing to guard", so the gate leaves the flag at
+            # 0, this loop skips the patch, and the build ships an unguarded UI process. When the
+            # patch does apply, the checker run against the patched file is the proof it landed:
+            # it requires all three send sites to exist and every one to have a guard before it, so
+            # a patch that applied without guarding anything fails here instead of after the build.
+            if [ "$(basename "$p")" = ios16-asc-publickeycredential-selector-guards.patch ]; then
+              if ! python3 scripts/check-asc-selector-guards.py \
+                  --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
             fi
           done
           # git apply does not resolve includes, so a patch whose new header is on disk but whose
@@ -1374,6 +1389,24 @@ jobs:
             exit 1
           fi
           python3 scripts/check-network-session-proxy-configurations.py --source "$WK_PROXY_SOURCE"
+          # An 18.3 tree that reaches packaging with any of the three ASC sends still unguarded
+          # aborts the 16.1 UI process on the first WebAuthn request. --needs-guard answers 0 for
+          # exactly that state, 3 for a tree that already guards them or has none (the 16.x tags),
+          # and 1 when it cannot read the file. Catching 0 here closes the apply_patch=false path,
+          # where Apply worktree patch never ran, as well as a patch that applied without effect.
+          asc_source="WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm"
+          if [ -f "$asc_source" ]; then
+            asc_status=0
+            python3 scripts/check-asc-selector-guards.py --needs-guard --source "$asc_source" || asc_status=$?
+            if [ "$asc_status" = 0 ]; then
+              echo '::error::The built tree still has an unguarded ASC selector send, so the 16.1 UI process would abort on the first WebAuthn request.'
+              exit 1
+            fi
+            if [ "$asc_status" = 1 ]; then
+              echo '::error::The ASC selector guard check could not read the built source.'
+              exit 1
+            fi
+          fi
           python3 scripts/test-check-xpc-service-bundle-identifiers.py
           python3 scripts/test-check-network-session-proxy-configurations.py
           python3 scripts/test-asc-guards.py

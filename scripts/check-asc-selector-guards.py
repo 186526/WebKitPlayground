@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Require the three AuthenticationServicesCore sends in WebAuthenticatorCoordinatorProxy.mm to be guarded.
 
-The three sends are the only path a WebAuthn request takes through the UI process, and each names a
-selector that a 16.1 AuthenticationServicesCore does not implement:
+Each of the three sends names a selector that a 16.1 AuthenticationServicesCore does not implement:
 
   configureRegistrationRequestContext  -[ASCPublicKeyCredentialCreationOptions setClientDataJSON:]
   configureAssertionOptions            -[ASCPublicKeyCredentialAssertionOptions
@@ -14,9 +13,22 @@ On a 16.1 device each of these raises doesNotRecognizeSelector: inside the UI pr
 patches/ios16-asc-publickeycredential-selector-guards.patch puts a runtime capability test in front of
 each, and a fallback that a 16.1 class does answer: -setClientDataHash: for the creation options, and
 -initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials: for
-the assertion options, both fed the SHA-256 of the clientDataJSON. If neither assertion initializer
-exists the function returns nil, and its caller turns nil into a NotAllowedError reply, so a request
-is failed rather than dropped.
+the assertion options, both fed WebCore::buildClientDataJsonHash of the clientDataJSON ArrayBuffer. If
+neither assertion initializer exists the function returns nil, and its caller turns nil into a
+NotAllowedError reply, so a request is failed rather than dropped.
+
+These three are not the only sends with this shape. A fourth sits at
+performRequestLegacy's silent branch: configureRegistrationRequestContext sets
+requestContext.requestStyle = ASCredentialRequestStyleSilent under mediation == Conditional, and
+performRequestLegacy sends -performSilentAuthorizationRequestsForContext:withCompletionHandler: when it
+reads that value back. A 16.1 ASCAgentProxy does not answer that selector either (it answers the
+non-silent -performAuthorizationRequestsForContext:withCompletionHandler:), so it is the same abort.
+This patch does not guard it because two gates keep it unreachable on 16.1:
+isConditionalMediationAvailable is false there (the getCanCurrentProcessAccessPasskeys selector it needs
+is absent, so the handler gets false), and conditional registration additionally requires a host
+delegate method that is WK_API_AVAILABLE(ios(18.0)) and defaults to NO. The check below covers the
+three sites the patch guards; the silent branch is named here so the docstring does not claim these are
+the only such sends.
 
 That fallback is not a guess. The table in SIXTEEN_ONE_METHODS is what the device's own runtime
 reports for the three classes on iPadOS 16.1, dumped by scripts/probe-asc-selector-tables.py; every
@@ -33,6 +45,8 @@ Usage:
   # exit 0: an unguarded send exists, so the patch is required
   # exit 3: no such function, no such send, or every send already guarded, so a skip is correct
   # exit 1: the file is missing or cannot be parsed, so neither answer is known
+  # A send left outside its expected function (the functions were renamed under it) answers 0, not
+  # 3: the send is still there and the patch's anchors moved, so a skip would ship it unguarded.
 
 Regression tests need no checkout:
   python3 scripts/test-asc-guards.py
@@ -104,7 +118,7 @@ SITES = (
         "send": re.compile(r"allocASCPublicKeyCredentialAssertionOptionsInstance\s*\(\s*\)\s*initWithKind\s*:"),
         "selector": "initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:",
         "class": "ASCPublicKeyCredentialAssertionOptions",
-        "fallback": re.compile(r"clientDataHash\s*:\s*clientDataJSONHash\s*\("),
+        "fallback": re.compile(r"clientDataHash\s*:\s*toNSData\s*\(\s*WebCore::buildClientDataJsonHash\s*\("),
         "fallback_selector": "initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:",
     },
     {
@@ -188,10 +202,14 @@ def check(source_text):
     failures = []
     table = method_table(SIXTEEN_ONE_METHODS)
 
-    # The fallback's argument is a call to this helper, so the name appears whether or not it is
-    # defined. Require the definition, or a deleted body would leave the fallback passing nothing.
-    if not re.search(r"RetainPtr\s*<\s*NSData\s*>\s*clientDataJSONHash\s*\(", skeleton):
-        failures.append("no clientDataJSONHash definition: the clientDataHash fallback has no JSON to hash")
+    # Both fallbacks feed the hash of the clientDataJSON ArrayBuffer, through WebCore's own
+    # buildClientDataJsonHash. Require both calls: a fallback that passes nothing to setClientDataHash:
+    # or to the clientDataHash: initializer would leave 16.1 with an empty clientDataHash.
+    hash_calls = len(re.findall(r"WebCore::buildClientDataJsonHash\s*\(", skeleton))
+    if hash_calls < 2:
+        failures.append(
+            "only %d WebCore::buildClientDataJsonHash call(s): both clientDataHash fallbacks need the JSON hash" % hash_calls
+        )
 
     for site in SITES:
         body, line = function_body(skeleton, site["function"])
@@ -258,10 +276,18 @@ def main(argv=None):
 
     if args.needs_guard:
         unguarded = []
+        orphans = []
         found_any = False
         for site in SITES:
             body, _ = function_body(skeleton, site["function"])
             if body is None:
+                # A send whose function was renamed keeps the send but leaves no body to scan, so
+                # reading only known functions would call that file "nothing to guard". That is the
+                # one rename shape a skip gate must not accept: the send is still there and still
+                # aborts on 16.1. Report it as needing the patch so the caller's apply loop has to
+                # notice the patch no longer applies where the send now lives.
+                if site["send"].search(skeleton):
+                    orphans.append(site["selector"])
                 continue
             found_any = True
             sends = [m.start() for m in site["send"].finditer(body)]
@@ -270,6 +296,10 @@ def main(argv=None):
             guards = guard_positions(body, site["selector"])
             if not guards or min(guards) > min(sends):
                 unguarded.append(site["selector"])
+        if orphans:
+            print("sends outside the expected functions, so the patch's anchors moved: %s"
+                  % ", ".join(orphans))
+            return 0
         if not found_any:
             print("no guarded function present, so the patch has nothing to fix")
             return NOT_NEEDED

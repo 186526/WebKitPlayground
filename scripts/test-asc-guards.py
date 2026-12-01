@@ -13,7 +13,7 @@ The cases pin the ways the crash can come back and the ways the check could pass
   a guard that names the wrong selector must fail;
   a fallback selector that 16.1 does not implement must fail, because it aborts like the send;
   a guard placed after the send must fail;
-  a missing clientDataJSONHash must fail, because the fallback would hash nothing;
+  a missing WebCore::buildClientDataJsonHash call must fail, because that fallback would hash nothing;
   the --needs-guard answers, including a file with none of the three functions (a 16.x tag).
 
 Usage: python3 scripts/test-asc-guards.py
@@ -79,14 +79,6 @@ void WebAuthenticatorCoordinatorProxy::performRequestLegacy(RetainPtr<ASCCredent
 """
 
 PATCHED = """\
-static RetainPtr<NSData> clientDataJSONHash(NSData *clientDataJSON)
-{
-    auto crypto = PAL::CryptoDigest::create(PAL::CryptoDigest::Algorithm::SHA_256);
-    crypto->addBytes(span(clientDataJSON));
-    auto hash = crypto->computeHash();
-    return toNSData(hash.span());
-}
-
 static RetainPtr<ASCCredentialRequestContext> configureRegistrationRequestContext(const PublicKeyCredentialCreationOptions& options)
 {
     auto credentialCreationOptions = adoptNS([allocASCPublicKeyCredentialCreationOptionsInstance() init]);
@@ -96,7 +88,7 @@ static RetainPtr<ASCCredentialRequestContext> configureRegistrationRequestContex
     if ([credentialCreationOptions respondsToSelector:@selector(setClientDataJSON:)])
         [credentialCreationOptions setClientDataJSON:nsClientDataJSON.get()];
     else
-        [credentialCreationOptions setClientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get()];
+        [credentialCreationOptions setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get()];
 
     [credentialCreationOptions setRelyingPartyIdentifier:*options.rp.id];
     return requestContext;
@@ -110,7 +102,7 @@ static inline RetainPtr<ASCPublicKeyCredentialAssertionOptions> configureAsserti
     if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
         assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
     else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
-        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
     else
         return nil;
     if (options.extensions) {
@@ -139,7 +131,7 @@ GUARDED_CREATION = """\
     if ([credentialCreationOptions respondsToSelector:@selector(setClientDataJSON:)])
         [credentialCreationOptions setClientDataJSON:nsClientDataJSON.get()];
     else
-        [credentialCreationOptions setClientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get()];
+        [credentialCreationOptions setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get()];
 """
 
 GUARDED_ASSERTION = """\
@@ -147,7 +139,7 @@ GUARDED_ASSERTION = """\
     if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
         assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
     else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
-        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:clientDataJSONHash(nsClientDataJSON.get()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
     else
         return nil;
 """
@@ -173,15 +165,18 @@ def patched_fixture():
     ]
     added_text = "\n".join(added)
     for required in (
-        "clientDataJSONHash",
         "respondsToSelector:@selector(setClientDataJSON:)",
-        "setClientDataHash:clientDataJSONHash",
+        "setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(",
         "instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)",
-        "initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:",
+        "clientDataHash:toNSData(WebCore::buildClientDataJsonHash(",
         "respondsToSelector:@selector(setWindowSceneIdentifier:)",
     ):
         if required not in added_text:
             raise AssertionError("patch no longer adds %r, so the guard it was meant to add is gone" % required)
+
+    # Both fallbacks hash through WebCore's own helper, which leaves no local helper to keep in step.
+    if "clientDataJSONHash" in added_text:
+        raise AssertionError("patch adds a local clientDataJSONHash helper instead of using WebCore::buildClientDataJsonHash")
 
     # The guard needs a variable holding either initializer's result, and a bare `RetainPtr name;`
     # has no template argument to deduce, so it would not compile. Spell the type out.
@@ -229,7 +224,11 @@ def main():
     case("guard naming the fallback selector fails", wrong_selector, 1, must_mention="setClientDataJSON:")
 
     # A fallback 16.1 does not implement aborts exactly like the send it replaced.
-    wrong_fallback = patched.replace("setClientDataHash:clientDataJSONHash", "setClientDataJSONHash:", 1)
+    wrong_fallback = patched.replace(
+        "[credentialCreationOptions setClientDataHash:toNSData",
+        "[credentialCreationOptions setClientDataHashV2:toNSData",
+        1,
+    )
     case("fallback not on 16.1 fails", wrong_fallback, 1, must_mention="setClientDataHash:")
 
     # A guard after the send cannot un-send it.
@@ -242,20 +241,34 @@ def main():
     )
     case("guard after the send fails", after, 1, must_mention="setWindowSceneIdentifier:")
 
-    # Without the helper the fallback hashes nothing and the guard is decorative.
-    helper_start = PATCHED.index("static RetainPtr<NSData> clientDataJSONHash")
-    helper_end = PATCHED.index("\n}\n\n", helper_start) + len("\n}\n\n")
+    # With one hash call removed, a fallback passes no hash and the guard is decorative.
+    hash_call = "toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span())"
     case(
-        "missing hash helper fails",
-        patched[:helper_start] + patched[helper_end:],
+        "missing hash call fails",
+        patched.replace(hash_call, "nsClientDataJSON", 1),
         1,
-        must_mention="clientDataJSONHash",
+        must_mention="buildClientDataJsonHash",
     )
 
     # A 16.x tag has none of these functions, so the patch must be skipped there.
     case("absent functions need no patch", "void someOtherFunction()\n{\n}\n", 3, "--needs-guard")
     case("unpatched needs the patch", UNPATCHED, 0, "--needs-guard")
     case("patched needs no patch", patched, 3, "--needs-guard")
+
+    # Renaming a function while leaving its unguarded send keeps the send and moves the anchor. A
+    # skip gate that read only the known functions would call this file clean, so it must answer 0.
+    renamed = UNPATCHED.replace(
+        "static inline RetainPtr<ASCPublicKeyCredentialAssertionOptions> configureAssertionOptions(",
+        "static inline RetainPtr<ASCPublicKeyCredentialAssertionOptions> configureAssertionOptionsRenamed(",
+        1,
+    )
+    case(
+        "renamed function still needs the patch",
+        renamed,
+        0,
+        "--needs-guard",
+        must_mention="anchors moved",
+    )
 
     failures = 0
     for name, source, expected, extra, mention in CASES:
