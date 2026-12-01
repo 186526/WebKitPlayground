@@ -2,6 +2,7 @@
 
 #include "claim_images.h"
 #include "file_writer.h"
+#include "shared_jsc.h"
 #include "textkit.h"
 #include "types.h"
 
@@ -23,9 +24,13 @@
 
    The size is the chain's 16384 rather than the claim's 12288: a report now
    carries both record shapes, so it is strictly larger than either side was
-   sized for. */
+   sized for. The shared-cache step adds five short decision fields to the fixed
+   prefix, and with them a failed-claim record that held at 16384 no longer
+   closed, so the buffer grew by a quarter rather than by the few bytes those
+   fields take: the margin the next field needs is measured from a document that
+   fits, and one that just barely fits answers the wrong question. */
 
-#define document_capacity 16384
+#define document_capacity 20480
 
 /* One record per chain step. The seven are written as a plist array of dicts so
    a reader can see a partial chain as a prefix rather than as a single verdict,
@@ -73,6 +78,11 @@ typedef struct report_record {
   char claim_failed_index[16];
   char claim_failed_path[claim_path_capacity];
   char claim_error[claim_error_capacity];
+  char shared_jsc_status[24];
+  char shared_jsc_image_index[16];
+  char shared_jsc_export[24];
+  char shared_jsc_slot[24];
+  char shared_jsc_slot_before[24];
   char chain_ran[8];
   char chain_loaded[8];
   char chain_stopped[8];
@@ -155,6 +165,11 @@ void dylib_report_begin(const char *bundleIdentifier) {
   text_copy(record.claim_mark_status, "0", sizeof(record.claim_mark_status));
   text_copy(record.claim_loaded, "0", sizeof(record.claim_loaded));
   text_copy(record.claim_failed_index, "0", sizeof(record.claim_failed_index));
+  text_copy(record.shared_jsc_status, "0", sizeof(record.shared_jsc_status));
+  text_copy(record.shared_jsc_image_index, "0", sizeof(record.shared_jsc_image_index));
+  text_copy(record.shared_jsc_export, "0x0", sizeof(record.shared_jsc_export));
+  text_copy(record.shared_jsc_slot, "0x0", sizeof(record.shared_jsc_slot));
+  text_copy(record.shared_jsc_slot_before, "0x0", sizeof(record.shared_jsc_slot_before));
   if (gettimeofday(&now, NULL) == 0) {
     text_number(record.timestamp, sizeof(record.timestamp), now.seconds);
   } else {
@@ -199,10 +214,52 @@ void dylib_report_set_claim(const claim_result *claim) {
   text_copy(record.claim_error, claim->error, sizeof(record.claim_error));
 }
 
-/* The chain, written as it stands. A step is copied whether it ran or not, and
-   the copy is what separates "this step failed" from "this step was never
-   attempted", because a step that did not run has no path and no outcome while a
-   step that failed has both. */
+/* A pointer as `0x` plus lower-case hex, so a report address compares directly
+   with the lldb readings in build-state.md (0x1f9964020 and the like). A
+   decimal rendering would be unreadable for this purpose. */
+
+static void text_hex(char *out, usize capacity, u64 value) {
+  static const char digits[] = "0123456789abcdef";
+  char reversed[20];
+  usize count = 0;
+  if (value == 0) {
+    text_copy(out, "0x0", capacity);
+    return;
+  }
+  while (value != 0 && count < sizeof(reversed)) {
+    reversed[count++] = digits[value & 0xfu];
+    value >>= 4;
+  }
+  usize written = 0;
+  if (written + 2 < capacity) {
+    out[written++] = '0';
+    out[written++] = 'x';
+  }
+  while (count > 0 && written + 1 < capacity) {
+    out[written++] = reversed[--count];
+  }
+  out[written] = 0;
+}
+
+/* The shared-cache initialization, written beside the claim: the state and the
+   three readings that say which image and which global the decision was about.
+   A pointer that was not resolved is written as 0x0 rather than left empty, so
+   every record carries the same keys. */
+
+void dylib_report_set_shared_jsc(const struct shared_jsc_result *result) {
+  if (result == NULL) {
+    return;
+  }
+  text_number(record.shared_jsc_status, sizeof(record.shared_jsc_status), (i64)result->status);
+  text_number(record.shared_jsc_image_index, sizeof(record.shared_jsc_image_index),
+              (i64)result->image_index);
+  text_hex(record.shared_jsc_export, sizeof(record.shared_jsc_export),
+           (u64)(usize)result->initialize_main_thread);
+  text_hex(record.shared_jsc_slot, sizeof(record.shared_jsc_slot),
+           (u64)(usize)result->main_run_loop_slot);
+  text_hex(record.shared_jsc_slot_before, sizeof(record.shared_jsc_slot_before),
+           result->slot_before);
+}
 
 void dylib_report_set_chain(const load_result *result) {
   if (result == NULL) {
@@ -308,6 +365,14 @@ bool dylib_report_write(const char *path) {
   append(document, &position, "\t<key>claimFailedIndex</key>\n\t<integer>");
   append(document, &position, record.claim_failed_index);
   append(document, &position, "</integer>\n");
+  /* The shared-cache step's decision, in the same fixed prefix as the claim's:
+     five short values whose worst case is a few dozen bytes, so a truncation of
+     the long texts below cannot reach them. */
+  append_text(document, &position, "sharedJscStatus", record.shared_jsc_status);
+  append_text(document, &position, "sharedJscImageIndex", record.shared_jsc_image_index);
+  append_text(document, &position, "sharedJscExport", record.shared_jsc_export);
+  append_text(document, &position, "sharedJscSlot", record.shared_jsc_slot);
+  append_text(document, &position, "sharedJscSlotBefore", record.shared_jsc_slot_before);
   append_text(document, &position, "bundleId", record.bundle_identifier);
   append(document, &position, "\t<key>handleOk</key>\n\t<");
   append(document, &position, record.dlopen_status);

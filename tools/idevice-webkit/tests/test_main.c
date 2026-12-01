@@ -20,10 +20,11 @@
 #include "fixtures/fake_dyld.c"
 #include "../src/filter_match.c"
 #include "../src/load_chain.c"
+#include "../src/shared_jsc.c"
 #include "../src/idevice_webkit.c"
 
 #include "../src/claim_images.h"
-#define maximum_report_size 4096
+#define maximum_report_size 8192
 #define work_directory_name "/idevice-webkit-test"
 static char work_directory[256];
 
@@ -87,6 +88,15 @@ void *library_find(const char *path) {
   (void)path;
   return fake_framework_handle();
 }
+
+/* The constructor asks the same question one more time before the claim, and
+   the answer decides whether the shared-cache step runs. The fixture's
+   framework handle is the system-WebKit answer: registered but not yet loaded
+   is the lazy host, loaded is the hard-linked host. */
+bool claim_system_webkit_present(const char *path) {
+  (void)path;
+  return fake_framework_handle() != NULL;
+}
 /* The seven-image chain runs before the version read. The fixture stands for
    one tree, not seven files, so a load of any chain path answers the same way:
    a handle when the fixture has a framework registered, nothing when it does
@@ -111,6 +121,16 @@ u32 _dyld_image_count(void) {
 
 const void *_dyld_get_image_header(u32 index) {
   (void)index;
+  return 0;
+}
+
+/* The shared-cache init asks for the cache range; an empty range means the
+   helper records «no cache» and does nothing, which is the shape these cases
+   want: the report fields are written without a call to any image. */
+void *_dyld_get_shared_cache_range(usize *size) {
+  if (size != 0) {
+    *size = 0;
+  }
   return 0;
 }
 

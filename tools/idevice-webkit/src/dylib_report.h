@@ -64,6 +64,16 @@ void dylib_report_set_stage(u32 stage);
 
 void dylib_report_set_claim(const claim_result *claim);
 
+/* The shared-cache JavaScriptCore initialization, written after the claim and
+   the chain: whether it was performed, skipped because the slot was already
+   non-zero, or skipped/ failed with one of the shared_jsc_* states. The
+   address and slot-before fields are the reading that shows which image and
+   which global the decision was about, so a skipped run and a failed one are
+   still distinguishable from the report alone. */
+
+struct shared_jsc_result;
+void dylib_report_set_shared_jsc(const struct shared_jsc_result *result);
+
 /* Writes the report and answers whether the file was written. */
 
 bool dylib_report_write(const char *path);

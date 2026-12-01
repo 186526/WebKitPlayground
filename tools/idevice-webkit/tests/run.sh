@@ -164,6 +164,18 @@ clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
   -o "$work/macho_image_test"
 "$work/macho_image_test"
 
+# The export-trie resolver and the s_mainRunLoop decode are what let the tweak
+# initialize the shared-cache JavaScriptCore without a global lookup, and both
+# were wrong in the first version in a way only a synthetic image shows: a
+# node's children start after its terminal block, and an edge is a NUL-terminated
+# string rather than one byte. The shared-cache case also pins the rebasing the
+# device showed: a cache image's trie offset counts from the cache file, not the
+# image header.
+clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
+  "$here/shared_jsc_test.c" "$here/../src/shared_jsc.c" "$here/../src/macho_image.c" \
+  "$here/../src/textkit.c" -o "$work/shared_jsc_test"
+"$work/shared_jsc_test"
+
 # The seven-image chain is what the tweak does on the device, so it is held to
 # the order, the flags, the absolute paths and the stop-on-JavaScriptCore rule
 # on the host, with dlopen recorded instead of called.

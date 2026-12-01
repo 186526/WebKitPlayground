@@ -187,3 +187,89 @@ Safari、Chrome、微信的主二进制都带一条 `LC_LOAD_DYLIB /System/Libra
 
 它在 `tests/run.sh` 里排在签名检查之后，所以「tweak 装载的树」与「重写器写出的树」
 不可能在无人察觉时漂移开。
+
+## 硬链接宿主里共享缓存那份 JavaScriptCore 的主线程初始化
+
+这一节记录的是与改写无关、但同一份载荷在硬链接宿主里必须多做的一步。
+`src/shared_jsc.c` 实现它，报告文件里的 `sharedJscStatus` 等五个字段记录它的结果。
+
+### 现象
+
+`MobileSafari` 在 18.3 模式下进程里有两个 `JavaScriptCore`：启动时按
+`/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore` 绑定进来的 16.1
+共享缓存副本，以及本载荷从 `/var/jb` 用 `RTLD_NOW|RTLD_GLOBAL` 装入的 18.3 副本。
+`claim_images.c` 对硬链接宿主的 claim 本身被跳过，但 `load_chain.c` 仍会把 18.3 那份
+装入进程。于是全局符号查找（含 `WTF::initializeMainThread`）回答的是 18.3 副本，
+`WebKit2Initialize` 只把 18.3 的 `WTF::RunLoop::s_mainRunLoop` 写活，共享缓存里 16.1
+那份的槽位仍是 0。
+
+同进程的 16.1 `SafariCore` 走的还是共享缓存里的 16.1 `WTF::RunLoop::dispatch`，它从
+16.1 的 `s_mainRunLoop` 取 `this`，第一条有效指令就在 `this+0x30` 上操作。槽位为 0 时
+`far=0x30`，崩溃报告是 `SIGSEGV`、`KERN_INVALID_ADDRESS at 0x30`。崩溃线程是
+`faultingThread = 2` 的 `com.apple.SafariCore.RemotePlistController.internalQueue`。
+
+### 实测读数
+
+同一全局地址 `0x1f9964020`（16.1 `RunLoop::main` 的 `adrp x8, 274819; ldr x0,[x8,#0x20]`
+按 PC 相对算出，共享缓存每次启动一个全系统统一 slide，所以该地址在任何进程里都有效）：
+
+| 模式 | 进程 | `0x1f9964020`（`s_mainRunLoop`） | `0x1f9964028`（`s_webRunLoop`） |
+| --- | --- | --- | --- |
+| 16.1（黑名单在位） | 82838 | `0x000000010d004180` | `0` |
+| 18.3（黑名单移走） | 83178 | `0` | `0` |
+
+`image lookup -n _ZN3WTF7RunLoop4mainEv` 在 18.3 模式只返回一条匹配，属于 `/var/jb`
+的 18.3 `JavaScriptCore`（`JavaScriptCore[0x51db8]`）；`initializeMainThread` 同样只命中
+`/var/jb` 那份（`[0x3f47c]`）。所以不能靠全局查找拿到 16.1 的地址。
+
+### 修法
+
+`src/shared_jsc.c` 做三件事，仅在「claim 之前 `claim_system_webkit_present` 已回答一个
+句柄」时执行，也就是 `MobileSafari` 这种在装载期就链接系统 WebKit 的宿主：
+
+1. **按地址区间找到共享缓存那份 `JavaScriptCore`。** 共享缓存镜像在 dyld 镜像表里没有
+   自己能指认的路径，它映射在缓存里、报出的地址是缓存的。遍历 `_dyld_image_count` /
+   `_dyld_get_image_header`，用 `_dyld_get_shared_cache_range` 现问的区间
+   `[base, base+size)` 过滤，再要求该镜像的导出表同时包含下面两个符号；两个都命中的
+   才是 `JavaScriptCore`。区间每次现问，不写死 `0x19C000000`（那是某次测量的起点）。
+2. **从该镜像自己的 `LC_DYLD_EXPORTS_TRIE` 解出 `__ZN3WTF20initializeMainThreadEv`。**
+   不走 `dlsym`，因为全局查找会返回已经初始化的 18.3 副本。导出值相对镜像头，所以运行
+   地址是 `header + value`。共享缓存镜像的三元组寻址与普通镜像不同：
+   `LC_DYLD_EXPORTS_TRIE.dataoff` 对缓存镜像是相对缓存文件的，要经 `__LINKEDIT`
+   换算，`trie = __LINKEDIT.vmaddr + slide + (dataoff - __LINKEDIT.fileoff)`；
+   普通镜像则是 `header + dataoff`。
+3. **先读该镜像自己的 `s_mainRunLoop`，为 0 才调用。** `initializeMainThread` 由
+   `std::call_once` 守门，函数体里 `assert(!s_mainRunLoop)`，重复调用会 abort，所以不能
+   盲调。槽位地址由该镜像自己的 `RunLoop::main` 前两条指令解出：`adrp x8, page;
+   ldr x0,[x8,#offset]`，`page+offset` 就是 `s_mainRunLoop` 的虚地址。16.1 的
+   `RunLoop::main` 在这台设备上就是这两条，解出的槽位 `0x16270f8`（相对 `__TEXT`）。
+   槽位非 0 记为 `shared_jsc_skipped_nonzero`，不调用。
+
+非硬链接宿主（`Chrome`、`WeChat`）里只有一个 `JavaScriptCore`，claim 赢下 dedupe、
+`WebKit2Initialize` 正常初始化它，所以 `claim_system_webkit_present` 回答 NULL 时这一步
+直接返回 `shared_jsc_skipped_no_image`，不做任何事。
+
+### 本机验证的四条读数（只读）
+
+- 共享缓存 `libsystem_malloc` 的 `_malloc`：上面的三地址算法解出 `0x1b15e8e54`，
+  `dlsym(RTLD_DEFAULT,"malloc")` 也是 `0x1b15e8e54`，逐位相同。
+- 同一算法在 `/var/jb` 的 18.3 `JavaScriptCore`（普通镜像）上解出
+  `initializeMainThread` 偏移 `0x3f47c`、`RunLoop::main` 偏移 `0x51db8`，与
+  `build-state.md` 七·九记录的 lldb 读数一致。
+- 16.1 `RunLoop::main` 前两条指令 `0xd000aea8 0xf9407d00` 解码为
+  `adrp x8, 0x1627000` + `ldr x0,[x8,#0xf8]` → 槽位 `0x16270f8`，与手算一致。
+- `MobileSafari`（pid 83246）`image list` 里共享缓存 `JavaScriptCore` 是 image 37，
+  路径 `/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore`。
+
+### 测试
+
+`tests/shared_jsc_test.c` 用合成的 Mach-O 镜像约束解析器与槽位解码：
+
+- 普通镜像：`dataoff` 相对镜像头，导出值相对镜像头；
+- 共享缓存镜像：`dataoff` 相对缓存文件、经 `__LINKEDIT` 换算，仍解出正确地址；
+- 表里一个镜像、槽位非 0：结果为 `shared_jsc_skipped_nonzero`，不调用，槽位地址正确；
+- 表里一个缓存镜像但不含那两个导出：结果为 `shared_jsc_skipped_no_image`。
+
+它约束的恰好是第一版写错、且只有合成镜像才暴露的两处：一个节点的子节点表从该节点的
+terminal 块之后开始（`<uleb terminal size>` 再加那么多字节），边是 NUL 结尾的字符串而
+不是单字节。两处错误各自都让设备上的每次查找落空。

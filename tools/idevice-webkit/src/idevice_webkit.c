@@ -8,6 +8,7 @@
 #include "filter_match.h"
 #include "load_chain.h"
 #include "macho_image.h"
+#include "shared_jsc.h"
 #include "stage_clock.h"
 #include "textkit.h"
 #include "types.h"
@@ -534,10 +535,28 @@ void idevice_webkit_start(void) {
      The skip is written to the report, so the two host shapes are still told
      apart without guessing. */
 
+  /* The answer this module needs is taken before the claim, because the claim
+     itself asks the same question and a later ask would find the images the
+     claim just loaded. A hard-linked host answers a handle here: its system
+     WebKit was mapped before this constructor ran. */
+  bool system_webkit_present = claim_system_webkit_present(system_webkit_path);
+
   if (filterMatched) {
     claim_result claim;
     claim_images_run(&claim);
     dylib_report_set_claim(&claim);
+    report_stage();
+
+    /* In a hard-linked host the claim is skipped and the chain below loads the
+       18.3 JavaScriptCore beside the 16.1 one, so that one's
+       `WTF::initializeMainThread` never runs and its `s_mainRunLoop` stays 0.
+       The 16.1 `SafariCore` calls the 16.1 `WTF::RunLoop::dispatch`, which reads
+       that slot and faults; shared_jsc.c states the reading and why it is a call
+       into the shared-cache image rather than a global lookup. The call runs
+       here, after the claim, and only for the shape it was measured in. */
+    shared_jsc_result shared;
+    shared_jsc_initialize(&shared, system_webkit_present);
+    dylib_report_set_shared_jsc(&shared);
     report_stage();
   }
 
