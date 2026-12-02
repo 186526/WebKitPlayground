@@ -23,9 +23,10 @@ What it does on each run, in this order:
      from the member of `/var/mobile/Documents/basebin.tar`.  Only bytes whose
      SHA-256 equals the pinned digest are accepted.
   3. If `gen/dyld` does not carry the four `_MACHOMERGER_HOOK_` tokens as
-     `1 1 1 1`, run the rebuild tool (tools/basebin-restore/rebuild-gen-dyld.py)
-     and verify its output.  The rebuilt file is left in the staging directory.
-     Moving it over the live `gen/dyld` needs `--install-rebuilt-dyld`.
+     `1 1 1 1`, say so and stop.  Only with `--rebuild-dyld` does it run the
+     rebuild tool (tools/basebin-restore/rebuild-gen-dyld.py) and verify its
+     output; the rebuilt file is then left in the staging directory.  Moving it
+     over the live `gen/dyld` additionally needs `--install-rebuilt-dyld`.
 
 Step 3 stops at staging by default for a reason that is written out in README.md
 under "what this does not do": replacing `gen/dyld` while it is mapped is the

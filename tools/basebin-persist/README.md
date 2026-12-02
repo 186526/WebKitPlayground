@@ -10,7 +10,7 @@ This tool restores three files from a copy the jailbreak never touches. It runs 
 | `systemhook.dylib` | 234336 | `d7045cd4850eb0c7498d0a63a4de797aeffc7577a21379fd774c4bc219fbe13f` | the four `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` writes |
 | `basebin.tc` | 640 | `2ff0e674cf4e4a874006273528dd3659abfe004b17e2af3ab83f71263a46ba96` | the trustcache that names the two dylibs above |
 
-The two dylibs are the only members that differ between the factory tar and the patched tar in a way that touches the dyld layer; the other 16 differing members are unrelated to the override hooks, as `docs/ios16-basebin-persistence-20261202.md` §2 sets out (that document lives on the unmerged `feat/rs3-…` M258 branch, so the reference does not resolve until M258 and this branch meet on `main`). `gen/dyld` is never restored from a saved copy and never becomes patched through this tool's default path: it is composed at every jailbreak from the hook that `DOBootstrapper.m:381` extracted, which is always the factory one.
+The two dylibs are the only members that differ between the factory tar and the patched tar in a way that touches the dyld layer; the other 16 differing members are unrelated to the override hooks, as `docs/ios16-basebin-persistence-20261202.md` §2 sets out. `gen/dyld` is never restored from a saved copy and never becomes patched through this tool's default path: it is composed at every jailbreak from the hook that `DOBootstrapper.m:381` extracted, which is always the factory one.
 
 ## Why the trustcache is restored too
 
@@ -107,7 +107,7 @@ A `RunAtLoad` daemon under `<JB>/Library/LaunchDaemons` has none of those proper
 
 | Code | Meaning | What to read |
 | --- | --- | --- |
-| 0 | target state in place, or nothing to do | `hooks [1, 1, 1, 1]` on both libraries |
+| 0 | target state in place, or nothing to do | `hooks [1, 1, 1, 1]` on `dyldhook_merge`; `hooks [0, 0, 0, 0]` on `systemhook.dylib` is its designed reading — it carries environment-variable writes, not `_MACHOMERGER_HOOK_` tokens |
 | 1 | non-root run against an unwritable `/var/jb/basebin` | launchd runs this as root; a uid 501 run means it was run by hand |
 | 3 | a guard refused and nothing was replaced | the line after the refusal names which guard |
 | 4 | no source holds the pinned bytes, or the rebuild input is missing | the digest the source had |

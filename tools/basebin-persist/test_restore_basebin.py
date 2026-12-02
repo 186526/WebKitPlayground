@@ -325,6 +325,16 @@ def main(argv):
     source = source.replace(
         "12bdb75e696230aa89c941a1e045158341582fb904f27831f42acb8a59878739",
         digest_of(factory_tc))
+    # The rollback's factory-tar fallback accepts only members whose digest
+    # equals the pinned factory value.  Root.put_factory writes synthetic
+    # factory blobs, so those two digests are rewritten as well; every root
+    # builds them from the same deterministic fills.
+    source = source.replace(
+        "1e90c5a3840534de61afb78e07308656bb1d63ddbf05eec4383136c61aa7735f",
+        digest_of(synthetic_macho(HOOK_NAMES, b"\x02")))
+    source = source.replace(
+        "6f16c545abda8b0eabfdf8b03542f90587956b825d9500df67889c98c50df432",
+        digest_of(synthetic_systemhook(b"\x03")))
     # Replace through placeholders: the factory and patched hashes may
     # overlap in ordering, and a direct replace can rewrite a value twice.
     constants = ("14d05a3f395a5f28d69a2f61e02a9042fe7d5750",
@@ -341,7 +351,7 @@ def main(argv):
 
     cases = []
 
-    # 1. factory state, tar source present -> both libraries replaced
+    # 1. factory state, tar source present -> the three restored files replaced
     case = Case("restore from tar")
     root = Root(os.path.join(work, "case1"))
     root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
@@ -500,6 +510,43 @@ def main(argv):
     case.held(staging_after == staging_before,
               "a dry-run rollback wrote into staging: %r -> %r"
               % (staging_before, staging_after))
+    cases.append(case)
+
+    # 8c. --rollback --dry-run on the factory-tar fallback leg: no parked copy,
+    #     so the rollback falls back to the tar, and that leg must be dry too.
+    case = Case("rollback --dry-run from the factory tar")
+    root = Root(os.path.join(work, "case8c"))
+    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
+    root.put_factory("systemhook.dylib")
+    factory_tar = os.path.join(root.documents, "factory.tar")
+    with tarfile.open(factory_tar, "w") as archive:
+        for name in ("dyldhook_merge.arm64e.iOS16-17.dylib", "systemhook.dylib",
+                     "basebin.tc"):
+            staged = os.path.join(root.base, name)
+            write(staged, open(root.live(name), "rb").read()
+                  if name != "basebin.tc" else factory_tc)
+            archive.add(staged, arcname="basebin/" + name)
+            os.unlink(staged)
+    os.makedirs(root.staging, exist_ok=True)
+    write(os.path.join(root.staging, "unrelated-mark"), b"keep me")
+    live_before = {name: digest_of(open(root.live(name), "rb").read())
+                   for name in ("dyldhook_merge.arm64e.iOS16-17.dylib",
+                                "systemhook.dylib")}
+    staging_before = sorted(os.listdir(root.staging))
+    code, output = invoke(root, "--rollback", "--dry-run", "--factory-tar", factory_tar)
+    case.held(code == 0, "exit %d\n%s" % (code, output))
+    case.held("factory bytes from %s" % factory_tar in output,
+              "the rollback did not reach the factory-tar fallback\n%s" % output)
+    for name, digest in live_before.items():
+        case.held(digest_of(open(root.live(name), "rb").read()) == digest,
+                  "a dry-run fallback rollback wrote %s" % name)
+    staging_after = sorted(os.listdir(root.staging))
+    case.held(staging_after == staging_before,
+              "a dry-run fallback rollback wrote into staging: %r -> %r"
+              % (staging_before, staging_after))
+    case.held(not os.path.exists(os.path.join(root.previous,
+                                              "dyldhook_merge.arm64e.iOS16-17.dylib")),
+              "a dry-run fallback rollback parked a copy")
     cases.append(case)
 
     # 8b. rollback does not touch gen/dyld without the override, and keeps
