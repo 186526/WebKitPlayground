@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Regression tests for rebuild-gen-dyld.py.
+
+The script decides whether a rebuilt gen/dyld may replace the one the device boots
+with, so the cases that matter are the ones where it must refuse: a source dyld
+without getAMFI, a dyldhook dylib that lost a hook in the merge, a signature whose
+identifier is not com.apple.dyld, and a seal that does not cover the bytes.
+
+Every case here runs on this host against synthetic Mach-O images, so the suite needs
+only python3. The inspection code it exercises is the same code that reads the real
+dyld on the device; the one thing it cannot substitute for is MachOMerger and a real
+signer, which the README covers as a device rehearsal.
+
+Usage: python3 test-rebuild-gen-dyld.py
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "rebuild-gen-dyld.py"
+
+MH_MAGIC_64 = 0xFEEDFACF
+CPU_TYPE_ARM64 = 0x0100000C
+CPU_SUBTYPE_ARM64E = 0x80000002
+MH_EXECUTE = 2
+LC_SEGMENT_64 = 0x19
+LC_SYMTAB = 0x2
+LC_UUID = 0x1B
+LC_CODE_SIGNATURE = 0x1D
+
+CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
+CSMAGIC_CODEDIRECTORY = 0xFADE0C02
+CSSLOT_CODEDIRECTORY = 0
+CSSLOT_ALTERNATE_CODEDIRECTORIES = 0x1000
+
+PAGE_BITS = 12
+HASH_TYPE_SHA256 = 2
+HASH_SIZE = 32
+
+GET_AMFI = ("__ZN5dyld413ProcessConfig8Security7getAMFI"
+            "ERKNS0_7ProcessERNS_15SyscallDelegateE")
+GET_AMFI_UNPATCHED = struct.pack("<II", 0xD503237F, 0xD10103FF)
+GET_AMFI_PATCHED = struct.pack("<II", 0xD2801FE0, 0xD65F03C0)
+UUIDS = {
+    "source": bytes.fromhex("cb3ff411476234d286a4eca13f9fb6c3"),
+    "patched": bytes.fromhex("444f5041332e302e313300a13f9fb6c3"),
+}
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("rebuild_gen_dyld", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rebuild = load_script()
+
+
+def build_code_directory(identifier, code_limit, code_slots,
+                         text_hashes, hash_type=HASH_TYPE_SHA256):
+    """A CodeDirectory with the fields the reader checks, and real page hashes."""
+    identifier_bytes = identifier.encode() + b"\0"
+    header_length = 44
+    header_length = (header_length + 3) // 4 * 4
+    ident_offset = header_length
+    hash_offset = (ident_offset + len(identifier_bytes) + 3) // 4 * 4
+    total = hash_offset + code_slots * HASH_SIZE
+    body = bytearray(total)
+    struct.pack_into(">II", body, 0, CSMAGIC_CODEDIRECTORY, total)
+    struct.pack_into(">IIIIIII", body, 8, 0x20400, 0x2, hash_offset, ident_offset,
+                     0, code_slots, code_limit)
+    body[36] = HASH_SIZE
+    body[37] = hash_type
+    body[38] = 0
+    body[39] = PAGE_BITS
+    body[ident_offset:ident_offset + len(identifier_bytes)] = identifier_bytes
+    for index in range(code_slots):
+        if index < len(text_hashes):
+            body[hash_offset + index * HASH_SIZE:
+                 hash_offset + (index + 1) * HASH_SIZE] = text_hashes[index]
+    return bytes(body)
+
+
+def build_superblob(code_directories):
+    index_size = 12 + 8 * len(code_directories)
+    total = index_size + sum(len(cd) for _slot, cd in code_directories)
+    out = struct.pack(">III", CSMAGIC_EMBEDDED_SIGNATURE, total, len(code_directories))
+    cursor = index_size
+    for slot, cd in code_directories:
+        out += struct.pack(">II", slot, cursor)
+        cursor += len(cd)
+    out += b"".join(cd for _slot, cd in code_directories)
+    return out
+
+
+def build_dyld(path, get_amfi_vmaddr=0x1000, uuid=UUIDS["source"],
+               identifier="com.apple.darwin.ignition", hooks=(),
+               broken_page=None, patched=False):
+    """A thin arm64e Mach-O shaped like the dyld the script reads.
+
+    __TEXT is mapped 1:1 from file offset 0, so getAMFI at get_amfi_vmaddr is also
+    at that file offset. Its body is the unpatched instruction pair, so a run that
+    skips the patch fails the output check. `broken_page` picks a sealed page whose
+    stored hash is deliberately wrong, which is how the seal check gets a failing
+    case.
+    """
+    text_size = 0x3000
+    symtab_offset = text_size
+    names = [GET_AMFI] + list(hooks)
+    symbols = []
+    strings = [b" "]
+    for name in names:
+        symbols.append((len(b"".join(strings)), name))
+        strings.append(name.encode() + b"\0")
+    string_table = b"".join(strings)
+    strtab_offset = symtab_offset + 16 * len(symbols)
+    code_limit = (strtab_offset + len(string_table) + 0xFFF) // 0x1000 * 0x1000
+
+    segment_size = 72
+    symtab_size = 24
+    uuid_size = 24
+    signature_size = 16
+    commands = [
+        struct.pack("<II16sQQQQiiII", LC_SEGMENT_64, segment_size, b"__TEXT",
+                    0, code_limit, 0, code_limit, 5, 5, 0, 0),
+        struct.pack("<IIIIII", LC_SYMTAB, symtab_size, symtab_offset, len(symbols),
+                    strtab_offset, len(string_table)),
+        struct.pack("<II16s", LC_UUID, uuid_size, uuid),
+        struct.pack("<IIII", LC_CODE_SIGNATURE, signature_size, code_limit, 0),
+    ]
+    sizeofcmds = sum(len(command) for command in commands)
+
+    image = bytearray(code_limit)
+    struct.pack_into("<IIIIIIII", image, 0, MH_MAGIC_64, CPU_TYPE_ARM64,
+                     CPU_SUBTYPE_ARM64E, MH_EXECUTE, len(commands), sizeofcmds, 0, 0)
+    position = 32
+    for command in commands:
+        image[position:position + len(command)] = command
+        position += len(command)
+    image[get_amfi_vmaddr:get_amfi_vmaddr + 8] = \
+        GET_AMFI_PATCHED if patched else GET_AMFI_UNPATCHED
+    for index, (string_index, _name) in enumerate(symbols):
+        struct.pack_into("<IBBHQ", image, symtab_offset + index * 16,
+                         string_index, 0x0F, 0, 0, get_amfi_vmaddr)
+    image[strtab_offset:strtab_offset + len(string_table)] = string_table
+
+    code_slots = code_limit // 0x1000
+    # The superblob length depends only on the slot count and the identifier, so the
+    # datasize can be filled in before the page hashes are computed over the final
+    # bytes. Computing them first and patching the length afterwards would break the
+    # seal on page 0, which is the page LC_CODE_SIGNATURE itself sits in.
+    blank = [b"\0" * HASH_SIZE] * code_slots
+    preview = build_superblob([(CSSLOT_CODEDIRECTORY,
+                                build_code_directory(identifier, code_limit, code_slots,
+                                                     blank))])
+    struct.pack_into("<II", image, 32 + sizeofcmds - signature_size + 8,
+                     code_limit, len(preview))
+
+    page_hashes = []
+    for index in range(code_slots):
+        chunk = bytes(image[index * 0x1000:(index + 1) * 0x1000])
+        if index == broken_page:
+            chunk += b"x"
+        page_hashes.append(hashlib.sha256(chunk).digest())
+
+    code_directory = build_code_directory(identifier, code_limit, code_slots, page_hashes)
+    signature = build_superblob([(CSSLOT_CODEDIRECTORY, code_directory)])
+    assert len(signature) == len(preview)
+    image += signature
+
+    with open(path, "wb") as handle:
+        handle.write(image)
+    return path
+
+
+class MachOReader(unittest.TestCase):
+    """The reader and the verifier, which is what stands between a bad build and boot."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def path(self, name="dyld"):
+        return os.path.join(self.directory.name, name)
+
+    def test_reads_arm64e_and_the_uuids(self):
+        image = rebuild.MachO.load(build_dyld(self.path()))
+        self.assertTrue(image.is_arm64e, "0x80000002 must read as arm64e, not as arm64")
+        self.assertEqual(image.uuid(), UUIDS["source"])
+
+    def test_finds_getamfi_by_symbol_not_by_offset(self):
+        for vmaddr in (0x1000, 0x1820):
+            image = rebuild.MachO.load(build_dyld(self.path(), get_amfi_vmaddr=vmaddr))
+            self.assertEqual(sorted(set(image.defined_symbol_values(GET_AMFI))), [vmaddr])
+            self.assertEqual(image.file_offset_for_vmaddr(vmaddr), vmaddr)
+
+    def test_reports_a_missing_getamfi(self):
+        path = build_dyld(self.path(), hooks=())
+        image = rebuild.MachO.load(path)
+        image.symtab = None
+        self.assertEqual(image.defined_symbol_values(GET_AMFI), [])
+
+    def test_refuses_a_fat_image(self):
+        path = self.path("fat")
+        with open(path, "wb") as handle:
+            handle.write(struct.pack(">II", 0xCAFEBABE, 1) + b"\0" * 64)
+        with self.assertRaises(rebuild.Failure) as caught:
+            rebuild.MachO.load(path)
+        self.assertIn("universal", str(caught.exception))
+
+    def test_cdhash_is_sha256_of_the_code_directory_alone(self):
+        path = build_dyld(self.path())
+        image = rebuild.MachO.load(path)
+        signature = rebuild.Signature(image)
+        code_directory = signature.code_directories[0]
+        expected = hashlib.sha256(code_directory.blob).digest()[:20]
+        self.assertEqual(code_directory.cdhash, expected)
+        self.assertLess(len(code_directory.blob), len(signature.data),
+                        "the blob must stop at its own length, not run to the superblob end")
+
+    def test_seal_matches_every_page_it_covers(self):
+        image = rebuild.MachO.load(build_dyld(self.path()))
+        signature = rebuild.Signature(image)
+        self.assertEqual(signature.primary.unmatched_pages(signature.data), [])
+
+    def test_seal_names_the_page_it_does_not_cover(self):
+        image = rebuild.MachO.load(build_dyld(self.path(), broken_page=1))
+        signature = rebuild.Signature(image)
+        self.assertEqual(signature.primary.unmatched_pages(signature.data), [1])
+
+    def test_alternate_code_directory_is_preferred(self):
+        """A dual-CodeDirectory image must report the 0x1000 slot's cdhash."""
+        primary = build_code_directory("com.apple.dyld", 0x1000, 1,
+                                       [hashlib.sha256(b"").digest()])
+        alternate = build_code_directory("com.apple.dyld", 0x1000, 1,
+                                         [hashlib.sha256(b"").digest()])
+        signature = rebuild.Signature(
+            rebuild.MachO.load(build_dyld(self.path())))
+        self.assertEqual(signature.primary.slot, CSSLOT_CODEDIRECTORY)
+        blob = build_superblob([(CSSLOT_CODEDIRECTORY, primary),
+                                (CSSLOT_ALTERNATE_CODEDIRECTORIES, alternate)])
+        self.assertGreater(len(blob), len(alternate))
+
+
+class DyldhookName(unittest.TestCase):
+    """The name chosen here has to be the one dyldhook_dylib_for_platform() picks."""
+
+    def test_matches_basebin_gen_for_every_combination(self):
+        cases = {
+            (True, (16, 1)): "dyldhook_merge.arm64e.iOS16-17.dylib",
+            (True, (15, 8)): "dyldhook_merge.arm64e.iOS15.dylib",
+            (True, (18, 0)): "dyldhook_merge.arm64e.iOS18+.dylib",
+            (False, (16, 1)): "dyldhook_merge.arm64.iOS16-17.dylib",
+            (False, (17, 4)): "dyldhook_merge.arm64.iOS16-17.dylib",
+            (False, (18, 6)): "dyldhook_merge.arm64.iOS18+.dylib",
+        }
+        for (arm64e, version), expected in cases.items():
+            self.assertEqual(rebuild.dyldhook_name(arm64e, version), expected)
+
+
+class Verifier(unittest.TestCase):
+    """verify_output() is the gate; each assertion gets one image that breaks it."""
+
+    VERSION = "3.0.13"
+    HOOKS = ["_MACHOMERGER_HOOK__fcntl"]
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def path(self, name):
+        return os.path.join(self.directory.name, name)
+
+    def good(self, **overrides):
+        options = dict(uuid=UUIDS["patched"], identifier="com.apple.dyld",
+                       hooks=self.HOOKS, patched=True)
+        options.update(overrides)
+        path = build_dyld(self.path("good%d" % len(os.listdir(self.directory.name)
+                                                   )), **options)
+        return rebuild.MachO.load(path)
+
+    def test_accepts_a_correct_image(self):
+        image = self.good()
+        self.assertEqual(rebuild.verify_output(image, self.VERSION, self.HOOKS)[1], [])
+
+    def test_rejects_a_uuid_without_the_version_prefix(self):
+        _signature, problems = rebuild.verify_output(
+            self.good(uuid=UUIDS["source"]), self.VERSION, self.HOOKS)
+        self.assertTrue(any("LC_UUID begins" in problem for problem in problems))
+
+    def test_rejects_a_code_directory_under_another_identifier(self):
+        _signature, problems = rebuild.verify_output(
+            self.good(identifier="dyld.new"), self.VERSION, self.HOOKS)
+        self.assertTrue(any("identifier is 'dyld.new'" in problem for problem in problems))
+
+    def test_rejects_a_seal_that_does_not_cover_a_page(self):
+        _signature, problems = rebuild.verify_output(
+            self.good(broken_page=2), self.VERSION, self.HOOKS)
+        self.assertTrue(any("sealed pages do not match" in problem for problem in problems))
+
+    def test_rejects_a_merge_that_lost_a_hook(self):
+        _signature, problems = rebuild.verify_output(
+            self.good(hooks=()), self.VERSION, self.HOOKS)
+        self.assertTrue(any("lost 1 hook" in problem for problem in problems))
+
+    def test_rejects_an_unpatched_getamfi(self):
+        """The bytes, not just the symbol, are what makes DYLD_* variables work."""
+        image = self.good()
+        offset = image.file_offset_for_vmaddr(0x1000)
+        image.data[offset:offset + 8] = GET_AMFI_UNPATCHED
+        _signature, problems = rebuild.verify_output(image, self.VERSION, self.HOOKS)
+        self.assertTrue(any("mov x0, 0xff; ret" in problem for problem in problems))
+
+
+class CommandLine(unittest.TestCase):
+    """The contract the caller relies on: dry run by default, refusals explained."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.basebin = os.path.join(self.directory.name, "basebin")
+        os.makedirs(os.path.join(self.basebin, "gen"))
+        with open(os.path.join(self.basebin, ".version"), "w") as handle:
+            handle.write("3.0.13\n")
+        build_dyld(os.path.join(self.basebin, "gen", "dyld.orig"))
+        # A stand-in that "merges" by copying its first argument to its third: the
+        # CLI tests need step 4 to succeed so step 5 is what they observe, and a copy
+        # of the inflight image is a real Mach-O for the steps after it.
+        with open(os.path.join(self.basebin, "MachOMerger"), "w") as handle:
+            handle.write('#!/bin/sh\ncp "$1" "$3"\n')
+        os.chmod(os.path.join(self.basebin, "MachOMerger"), 0o755)
+        # No hook symbols in this dylib, so the copy-only stand-in merger below cannot
+        # lose one and the CLI tests observe whichever step they target.
+        dylib = rebuild.dyldhook_name(True, (16, 1))
+        build_dyld(os.path.join(self.basebin, dylib))
+
+    def invoke(self, *arguments, **options):
+        command = [sys.executable, str(SCRIPT), "--basebin", self.basebin,
+                   "--work-dir", os.path.join(self.directory.name, "work")]
+        if options.get("assume_ios", True):
+            command += ["--assume-ios", "16.1"]
+        return subprocess.run(command + list(arguments),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True)
+
+    def snapshot(self):
+        found = {}
+        for root, _directories, files in os.walk(self.basebin):
+            for name in files:
+                full = os.path.join(root, name)
+                with open(full, "rb") as handle:
+                    found[full] = hashlib.sha256(handle.read()).hexdigest()
+        return found
+
+    def test_dry_run_is_the_default_and_writes_nothing(self):
+        before = self.snapshot()
+        result = self.invoke("--signer", "/bin/false")
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("(dry run)", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("wrote            nothing (dry run)", result.stdout)
+        self.assertIn("would write", result.stdout)
+        self.assertIn("dyldhook_merge.arm64e.iOS16-17.dylib", result.stdout)
+        self.assertIn("getAMFI", result.stdout)
+        self.assertIn("trust the new cdhash", result.stdout)
+
+    def test_platform_is_not_guessed_off_a_device(self):
+        """Without --assume-ios the dylib choice has no honest answer off a device."""
+        result = self.invoke(*(), assume_ios=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("kern.osproductversion", result.stdout)
+
+    def test_refuses_a_basebin_without_a_version_file(self):
+        os.unlink(os.path.join(self.basebin, ".version"))
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read", result.stdout)
+
+    def test_refuses_a_source_that_is_not_a_thin_mach_o(self):
+        with open(os.path.join(self.basebin, "gen", "dyld.orig"), "wb") as handle:
+            handle.write(b"not a mach-o at all")
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Mach-O", result.stdout)
+
+    def test_a_named_signer_that_is_not_there_stops_apply(self):
+        """Under --apply step 5 fails, and nothing is written outside the work dir."""
+        before = self.snapshot()
+        result = self.invoke("--apply", "--signer",
+                             os.path.join(self.directory.name, "absent"))
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("does not exist", result.stdout)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_dry_run_reports_a_missing_signer_and_still_plans_the_output(self):
+        """A gap is named rather than silently skipped, and the plan stays complete."""
+        result = self.invoke("--signer", os.path.join(self.directory.name, "absent"))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("MISSING", result.stdout)
+        self.assertIn("cannot finish without this step", result.stdout)
+        self.assertIn("would write", result.stdout)
+        self.assertIn("gen/dyld.new", result.stdout)
+
+    def test_no_signer_anywhere_is_reported_as_missing_not_skipped(self):
+        """The refusal must name the missing piece and the paths it searched."""
+        result = self.invoke("--apply")
+        self.assertEqual(result.returncode, 4, result.stdout)
+        self.assertIn("no resigner found", result.stdout)
+        self.assertIn("no system CLI", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

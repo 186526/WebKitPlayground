@@ -1,0 +1,747 @@
+#!/usr/bin/env python3
+"""Rebuild /var/jb/basebin/gen/dyld the way Dopamine builds it, dry run by default.
+
+The reference is <Dopamine>/BaseBin/libjailbreak/src/basebin_gen.m:99-170
+(`basebin_generate_internal`).  That function does five things in this order:
+
+  1. carbonCopy(gen/dyld.orig, gen/dyld.inflight)
+  2. apply_dyld_patch(): write `mov x0, 0xff; ret` over getAMFI, and prefix the
+     LC_UUID with "DOPA<dopamine version>\\0"
+  3. merge_dyldhook(): run MachOMerger <inflight> <dyldhook_merge.*.dylib> <inflight>
+  4. resign_file(<inflight>, "com.apple.dyld", preserveMetadata = true)
+  5. move <inflight> to gen/dyld
+
+This script performs the same five steps against the files already on the
+device, writes the result to gen/dyld.new, and verifies it.  It never touches
+the in-use gen/dyld and never uploads anything to the kernel: replacing the
+live file and uploading the new cdhash are the caller's steps, and the run
+summary always says so.
+
+Without --apply nothing is written.  Every step still prints what it would do
+and the path it would write, and every input that already exists is read and
+checked, so a dry run answers "can this device do the rebuild right now".
+
+Exit status:
+  0  the chain is complete (dry run: every prerequisite resolved;
+     apply: gen/dyld.new written and verified)
+  1  usage error, or an input file is missing or not the expected shape
+  2  the getAMFI patch step failed, as basebin_generate_internal returns 2
+  3  the MachOMerger step could not run or failed, as it returns 3
+  4  no resigner is available, or it failed, as it returns 4
+  5  the produced file did not verify
+"""
+
+import argparse
+import ctypes
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+MH_MAGIC_64 = 0xFEEDFACF
+FAT_MAGIC = 0xCAFEBABE
+FAT_MAGIC_64 = 0xCAFEBABF
+
+CPU_TYPE_ARM64 = 0x0100000C
+CPU_SUBTYPE_ARM64E = 2
+CPU_SUBTYPE_MASK = 0xFF000000
+
+LC_SYMTAB = 0x2
+LC_SEGMENT_64 = 0x19
+LC_UUID = 0x1B
+LC_CODE_SIGNATURE = 0x1D
+
+N_STAB = 0xE0
+N_TYPE = 0x0E
+N_UNDF = 0x0
+N_INDR = 0xA
+
+CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
+CSMAGIC_CODEDIRECTORY = 0xFADE0C02
+CSSLOT_CODEDIRECTORY = 0x0
+CSSLOT_ALTERNATE_CODEDIRECTORIES = 0x1000
+
+# hashType byte of the CodeDirectory -> the digest it names. Type 3 is SHA-256
+# truncated to 20 bytes per slot; the cdhash is always 20 bytes.
+HASH_ALGORITHMS = {1: "sha1", 2: "sha256", 3: "sha256", 4: "sha384"}
+CDHASH_LENGTH = 20
+
+GET_AMFI_SYMBOL = ("__ZN5dyld413ProcessConfig8Security7getAMFI"
+                   "ERKNS0_7ProcessERNS_15SyscallDelegateE")
+# mov x0, 0xff; ret
+GET_AMFI_PATCH = struct.pack("<II", 0xD2801FE0, 0xD65F03C0)
+HOOK_SYMBOL_PREFIX = "_MACHOMERGER_HOOK_"
+UUID_PREFIX_LENGTH = 16
+SIGNATURE_IDENTIFIER = "com.apple.dyld"
+
+STEPS = 7
+
+
+class Failure(Exception):
+    """A step cannot proceed. `code` is the exit status this maps to."""
+
+    def __init__(self, code, message):
+        Exception.__init__(self, message)
+        self.code = code
+
+
+class MachO(object):
+    """A thin 64-bit little-endian Mach-O, held as bytes that may be patched."""
+
+    def __init__(self, path, data):
+        self.path = path
+        self.data = bytearray(data)
+        self.commands = []
+        self.segments = []
+        self.symtab = None
+        self.uuid_offset = None
+        self.code_signature = None
+        self.cputype, self.cpusubtype = self._parse_header()
+
+    @classmethod
+    def load(cls, path):
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except IOError as error:
+            raise Failure(1, "cannot read %s: %s" % (path, error.strerror))
+        if len(data) < 32:
+            raise Failure(1, "%s is %d bytes, shorter than a 64-bit Mach-O header"
+                          % (path, len(data)))
+        leading = struct.unpack_from(">I", data, 0)[0]
+        if leading in (FAT_MAGIC, FAT_MAGIC_64):
+            raise Failure(1, "%s is a universal binary; MachOMerger and this "
+                             "script read a thin Mach-O" % path)
+        return cls(path, data)
+
+    def _parse_header(self):
+        magic, cputype, cpusubtype, _filetype, ncmds, _size, _flags, _reserved = \
+            struct.unpack_from("<IIIIIIII", self.data, 0)
+        if magic != MH_MAGIC_64:
+            raise Failure(1, "%s is not a 64-bit little-endian Mach-O (magic %#x)"
+                          % (self.path, magic))
+        offset = 32
+        for _ in range(ncmds):
+            if offset + 8 > len(self.data):
+                raise Failure(1, "%s: load commands run past the file" % self.path)
+            command, size = struct.unpack_from("<II", self.data, offset)
+            if size < 8 or offset + size > len(self.data):
+                raise Failure(1, "%s: load command %#x has size %d"
+                              % (self.path, command, size))
+            self.commands.append((command, size, offset))
+            if command == LC_SEGMENT_64:
+                self._read_segment(offset)
+            elif command == LC_SYMTAB:
+                self.symtab = struct.unpack_from("<IIII", self.data, offset + 8)
+            elif command == LC_UUID:
+                self.uuid_offset = offset + 8
+            elif command == LC_CODE_SIGNATURE:
+                self.code_signature = struct.unpack_from("<II", self.data, offset + 8)
+            offset += size
+        return cputype, cpusubtype
+
+    def _read_segment(self, offset):
+        name = bytes(self.data[offset + 8:offset + 24]).split(b"\0")[0].decode("ascii", "replace")
+        vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", self.data, offset + 24)
+        self.segments.append((name, vmaddr, vmsize, fileoff, filesize))
+
+    @property
+    def is_arm64e(self):
+        return (self.cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E
+
+    def file_offset_for_vmaddr(self, vmaddr):
+        for name, seg_vmaddr, vmsize, fileoff, filesize in self.segments:
+            if seg_vmaddr <= vmaddr < seg_vmaddr + vmsize:
+                inner = vmaddr - seg_vmaddr
+                if inner >= filesize:
+                    raise Failure(1, "%s: vmaddr %#x falls in %s's zero fill, which has "
+                                     "no bytes on disk" % (self.path, vmaddr, name))
+                return fileoff + inner
+        raise Failure(1, "%s: vmaddr %#x belongs to no segment" % (self.path, vmaddr))
+
+    def symbols(self):
+        """Yield (name, n_value, n_type) for every entry of the symbol table."""
+        if not self.symtab:
+            return
+        symoff, nsyms, stroff, strsize = self.symtab
+        if symoff + nsyms * 16 > len(self.data) or stroff + strsize > len(self.data):
+            raise Failure(1, "%s: the symbol table runs past the file" % self.path)
+        for index in range(nsyms):
+            strx, ntype, _sect, _desc, value = struct.unpack_from(
+                "<IBBHQ", self.data, symoff + index * 16)
+            if strx == 0 or ntype & N_STAB:
+                continue
+            end = self.data.find(b"\0", stroff + strx)
+            if end < 0:
+                continue
+            name = bytes(self.data[stroff + strx:end]).decode("utf-8", "replace")
+            yield name, value, ntype
+
+    def defined_symbol_values(self, name):
+        values = []
+        for symbol, value, ntype in self.symbols():
+            if symbol != name:
+                continue
+            if (ntype & N_TYPE) in (N_UNDF, N_INDR):
+                continue
+            values.append(value)
+        return values
+
+    def defined_symbol_names(self, prefix):
+        names = []
+        for symbol, _value, ntype in self.symbols():
+            if not symbol.startswith(prefix):
+                continue
+            if (ntype & N_TYPE) in (N_UNDF, N_INDR):
+                continue
+            names.append(symbol)
+        return names
+
+    def uuid(self):
+        if self.uuid_offset is None:
+            raise Failure(1, "%s carries no LC_UUID" % self.path)
+        return bytes(self.data[self.uuid_offset:self.uuid_offset + 16])
+
+    def write(self, path, mode=0o755):
+        with open(path, "wb") as handle:
+            handle.write(self.data)
+        os.chmod(path, mode)
+
+
+class CodeDirectory(object):
+    """The CodeDirectory blob the kernel hashes to get an image's cdhash."""
+
+    def __init__(self, blob, slot):
+        self.slot = slot
+        if len(blob) < 40:
+            raise Failure(5, "the CodeDirectory blob is %d bytes" % len(blob))
+        magic, length = struct.unpack_from(">II", blob, 0)
+        if magic != CSMAGIC_CODEDIRECTORY:
+            raise Failure(5, "slot %#x is not a CodeDirectory (magic %#x)" % (slot, magic))
+        # The cdhash covers this blob and nothing after it, so the slice has to end
+        # at `length`; a superblob tail would otherwise be hashed along with it.
+        if length < 40 or length > len(blob):
+            raise Failure(5, "slot %#x declares a %d-byte CodeDirectory in %d bytes"
+                          % (slot, length, len(blob)))
+        self.blob = bytes(blob[:length])
+        self.length = length
+        (self.version, self.flags, self.hash_offset, ident_offset,
+         self.special_slots, self.code_slots, self.code_limit) = struct.unpack_from(
+            ">IIIIIII", self.blob, 8)
+        self.hash_size = self.blob[36]
+        self.hash_type = self.blob[37]
+        self.page_bits = self.blob[39]
+        end = self.blob.find(b"\0", ident_offset)
+        self.identifier = self.blob[ident_offset:end if end >= 0 else None].decode(
+            "utf-8", "replace")
+
+    @property
+    def cdhash(self):
+        algorithm = HASH_ALGORITHMS.get(self.hash_type)
+        if not algorithm:
+            raise Failure(5, "the CodeDirectory declares hashType %d" % self.hash_type)
+        return hashlib.new(algorithm, self.blob).digest()[:CDHASH_LENGTH]
+
+    def unmatched_pages(self, data):
+        """Page indices whose stored hash is not the hash of the file's bytes."""
+        algorithm = HASH_ALGORITHMS.get(self.hash_type)
+        if not algorithm:
+            raise Failure(5, "the CodeDirectory declares hashType %d" % self.hash_type)
+        page = 1 << self.page_bits
+        # hashOffset points at the first code-page slot; the special slots sit
+        # immediately before it, so the code slots end at hashOffset itself plus
+        # code_slots entries and the special ones need no room after it.
+        slots_end = self.hash_offset + self.code_slots * self.hash_size
+        if slots_end > len(self.blob) or self.code_limit > len(data):
+            return ["structure", ]
+        bad = []
+        for index in range(self.code_slots):
+            start = index * page
+            stored_at = self.hash_offset + index * self.hash_size
+            stored = self.blob[stored_at:stored_at + self.hash_size]
+            page_bytes = data[start:min(start + page, self.code_limit)]
+            if hashlib.new(algorithm, page_bytes).digest()[:self.hash_size] != stored:
+                bad.append(index)
+        return bad
+
+
+class Signature(object):
+    """The embedded signature of a Mach-O, read from LC_CODE_SIGNATURE."""
+
+    def __init__(self, macho):
+        if not macho.code_signature:
+            raise Failure(5, "%s carries no LC_CODE_SIGNATURE" % macho.path)
+        self.data_offset, self.data_size = macho.code_signature
+        data = bytes(macho.data)
+        if self.data_size == 0 or self.data_offset + self.data_size > len(data):
+            raise Failure(5, "%s: LC_CODE_SIGNATURE dataoff %d datasize %d runs past "
+                             "the %d-byte file" % (macho.path, self.data_offset,
+                                                   self.data_size, len(data)))
+        blob = data[self.data_offset:self.data_offset + self.data_size]
+        magic, length, count = struct.unpack_from(">III", blob, 0)
+        if magic != CSMAGIC_EMBEDDED_SIGNATURE:
+            raise Failure(5, "%s: the signature is not an embedded-signature "
+                             "superblob (magic %#x)" % (macho.path, magic))
+        self.slots = []
+        for index in range(count):
+            slot, offset = struct.unpack_from(">II", blob, 12 + index * 8)
+            self.slots.append((slot, offset))
+        self.code_directories = []
+        for slot, offset in self.slots:
+            slot_magic = struct.unpack_from(">I", blob, offset)[0]
+            if slot_magic == CSMAGIC_CODEDIRECTORY:
+                self.code_directories.append(CodeDirectory(blob[offset:], slot))
+        if not self.code_directories:
+            raise Failure(5, "%s: the signature holds no CodeDirectory" % macho.path)
+        preferred = [cd for cd in self.code_directories
+                     if cd.slot == CSSLOT_ALTERNATE_CODEDIRECTORIES]
+        self.primary = preferred[0] if preferred else self.code_directories[0]
+        self.data = data
+
+
+def ios_version():
+    """kern.osproductversion as (major, minor) on the device, None off-device."""
+    try:
+        libc = ctypes.CDLL("libSystem.B.dylib")
+        size = ctypes.c_size_t(0)
+        if libc.sysctlbyname(b"kern.osproductversion", None, ctypes.byref(size),
+                             None, 0) != 0:
+            return None
+        buffer = ctypes.create_string_buffer(size.value)
+        if libc.sysctlbyname(b"kern.osproductversion", buffer, ctypes.byref(size),
+                             None, 0) != 0:
+            return None
+        text = buffer.raw[:size.value].split(b"\0")[0].decode("ascii", "replace")
+    except (OSError, AttributeError):
+        return None
+    parts = text.split(".")
+    if len(parts) < 2:
+        return None
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+
+def dyldhook_name(is_arm64e, version):
+    """The same name dyldhook_dylib_for_platform() chooses (basebin_gen.m:9-36)."""
+    arch = "arm64e" if is_arm64e else "arm64"
+    major = version[0]
+    if major >= 18:
+        profile = "iOS18+"
+    elif major >= 16:
+        profile = "iOS16-17"
+    else:
+        profile = "iOS15"
+    return "dyldhook_merge.%s.%s.dylib" % (arch, profile)
+
+
+def find_resigner(explicit):
+    """The program that stands in for resign_file(), or None when none is installed."""
+    if explicit:
+        return explicit
+    for candidate in ("/var/jb/usr/local/bin/seccodesign",
+                      "/var/jb/usr/bin/seccodesign",
+                      "/var/jb/basebin/seccodesign",
+                      "/var/mobile/Documents/seccodesign"):
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def signer_command(program, python_bin):
+    if program.endswith(".py"):
+        return [python_bin, program]
+    return [program]
+
+
+def execute(command, code, what):
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, universal_newlines=True)
+    except OSError as error:
+        raise Failure(code, "%s could not start: %s" % (what, error.strerror))
+    if result.returncode != 0:
+        output = (result.stdout or "").strip()
+        raise Failure(code, "%s exited %d%s" % (
+            what, result.returncode, "\n" + output if output else ""))
+    return (result.stdout or "").strip()
+
+
+class Run(object):
+    """Prints each step as it is planned or performed, and counts what it wrote."""
+
+    def __init__(self, apply_changes):
+        self.apply_changes = apply_changes
+        self.written = []
+        self.notes = []
+        self.step = 0
+
+    def head(self, title):
+        self.step += 1
+        print("[%d/%d] %s" % (self.step, STEPS, title))
+
+    def detail(self, label, value):
+        print("      %-18s %s" % (label, value))
+
+    def would(self, action):
+        print("      %-18s %s" % ("would run" if not self.apply_changes else "run", action))
+
+    def did(self, path):
+        self.written.append(path)
+        print("      %-18s %s" % ("wrote", path))
+
+    def note(self, text):
+        self.notes.append(text)
+        print("      %-18s %s" % ("NOTE", text))
+
+
+def step_platform(run, basebin, dyld, assumed):
+    run.head("read the Dopamine version and pick the dyldhook dylib")
+    version_path = os.path.join(basebin, ".version")
+    try:
+        with open(version_path, "r") as handle:
+            version = handle.read().strip()
+    except IOError as error:
+        raise Failure(1, "cannot read %s: %s" % (version_path, error.strerror))
+    if not version:
+        raise Failure(1, "%s is empty" % version_path)
+
+    detected = ios_version()
+    if assumed:
+        run.note("--assume-ios %d.%d overrides kern.osproductversion for rehearsal; the "
+                 "dylib named below is only the right one on a device running that "
+                 "version" % assumed)
+        detected = assumed
+    if detected is None:
+        raise Failure(1, "cannot read kern.osproductversion off the device; this "
+                         "script selects the dyldhook dylib by the running iOS version. "
+                         "Pass --assume-ios MAJOR.MINOR only to rehearse off a device")
+    name = dyldhook_name(dyld.is_arm64e, detected)
+    dylib_path = os.path.join(basebin, name)
+    if not os.path.exists(dylib_path):
+        raise Failure(1, "%s does not exist; dyldhook_dylib_for_platform() on arm64e "
+                         "iOS %d.%d asks for that name" % (dylib_path, detected[0], detected[1]))
+
+    run.detail("dopamine", "%s  (%s)" % (version, version_path))
+    run.detail("platform", "%s, iOS %d.%d" % ("arm64e" if dyld.is_arm64e else "arm64",
+                                              detected[0], detected[1]))
+    run.detail("dylib", "%s  (%d bytes)" % (dylib_path, os.path.getsize(dylib_path)))
+
+    hooks = sorted(MachO.load(dylib_path).defined_symbol_names(HOOK_SYMBOL_PREFIX))
+    run.detail("hook symbols", "%d  %s" % (len(hooks), " ".join(
+        hook[len(HOOK_SYMBOL_PREFIX):] for hook in hooks) or "(none)"))
+
+    override_hooks = [hook for hook in hooks
+                      if "isOverridablePath" in hook or "isAlwaysOverridablePath" in hook]
+    if not override_hooks:
+        run.note("the dylib defines neither isOverridablePath nor "
+                 "isAlwaysOverridablePath, so the rebuilt dyld will not carry the "
+                 "framework-override hooks; this is the stock dyldhook")
+    return version, dylib_path, hooks
+
+
+def step_copy(run, source, inflight):
+    run.head("copy the source dyld to the inflight file")
+    run.detail("source", "%s  (%d bytes)" % (source, os.path.getsize(source)))
+    run.would("mkdir -p %s" % os.path.dirname(inflight))
+    run.would("cp %s %s" % (source, inflight))
+    if run.apply_changes:
+        os.makedirs(os.path.dirname(inflight), exist_ok=True)
+        shutil.copyfile(source, inflight)
+        os.chmod(inflight, 0o755)
+        run.did(inflight)
+
+
+def step_patch(run, inflight, source_data, version):
+    """apply_dyld_patch(): the getAMFI body and the LC_UUID prefix."""
+    run.head("patch getAMFI and prefix LC_UUID  (apply_dyld_patch)")
+    macho = MachO(inflight, source_data)
+
+    addresses = sorted(set(macho.defined_symbol_values(GET_AMFI_SYMBOL)))
+    if not addresses:
+        raise Failure(2, "%s defines no %s" % (inflight, GET_AMFI_SYMBOL))
+    if len(addresses) > 1:
+        raise Failure(2, "%s defines getAMFI at %s; basebin_gen.m takes the last one "
+                         "its enumeration sees" % (inflight,
+                                                   ", ".join(hex(a) for a in addresses)))
+    address = addresses[0]
+    offset = macho.file_offset_for_vmaddr(address)
+    run.detail("getAMFI", "vmaddr %#x, file offset %#x" % (address, offset))
+    if bytes(macho.data[offset:offset + 8]) == GET_AMFI_PATCH:
+        run.note("the getAMFI body is already mov x0, 0xff; ret, so this source dyld "
+                 "has been patched before")
+    run.would("write 0xd2801fe0 0xd65f03c0 at %#x" % offset)
+
+    prefix = ("DOPA" + version).encode("utf-8") + b"\0"
+    if len(prefix) > UUID_PREFIX_LENGTH:
+        raise Failure(2, "DOPA%s needs %d bytes with its nul, and LC_UUID holds %d"
+                      % (version, len(prefix), UUID_PREFIX_LENGTH))
+    old_uuid = macho.uuid()
+    new_uuid = prefix + old_uuid[len(prefix):]
+    run.detail("LC_UUID", "%s -> %s" % (old_uuid.hex(), new_uuid.hex()))
+    run.would("write %d bytes at %#x" % (len(prefix), macho.uuid_offset))
+
+    if run.apply_changes:
+        macho.data[offset:offset + 8] = GET_AMFI_PATCH
+        macho.data[macho.uuid_offset:macho.uuid_offset + len(prefix)] = prefix
+        macho.write(inflight)
+        run.did(inflight)
+
+
+def step_merge(run, basebin, inflight, dylib_path, merged, hooks):
+    run.head("merge the dyldhook dylib  (merge_dyldhook)")
+    merger = os.path.join(basebin, "MachOMerger")
+    if not os.path.exists(merger):
+        raise Failure(3, "%s does not exist" % merger)
+    command = [merger, inflight, dylib_path, merged]
+    run.detail("command", " ".join(command))
+    run.would("run MachOMerger and chmod 0755 the result")
+    if not run.apply_changes:
+        run.detail("post-condition", "every %s* symbol the dylib defines must appear "
+                                     "in the merged output" % HOOK_SYMBOL_PREFIX)
+        return
+    execute(command, 3, "MachOMerger")
+    os.chmod(merged, 0o755)
+    run.did(merged)
+    merged_hooks = set(MachO.load(merged).defined_symbol_names(HOOK_SYMBOL_PREFIX))
+    missing = [hook for hook in hooks if hook not in merged_hooks]
+    if missing:
+        raise Failure(3, "the merged dyld lost %d hook(s): %s"
+                      % (len(missing), ", ".join(missing)))
+    run.detail("hooks kept", "%d of %d" % (len(hooks), len(hooks)))
+    run.detail("merged size", "%d bytes" % os.path.getsize(merged))
+
+
+MISSING_SIGNER = (
+    "no resigner found. resign_file() is a Security.framework call "
+    "(SecCodeSignerCreate + SecCodeSignerAddSignatureWithErrors) with no system CLI "
+    "on this device; pass --signer PATH. Searched: /var/jb/usr/local/bin/seccodesign, "
+    "/var/jb/usr/bin/seccodesign, /var/jb/basebin/seccodesign, "
+    "/var/mobile/Documents/seccodesign")
+
+
+def step_sign(run, resigner, python_bin, merged):
+    """Report the missing signer, or sign.
+
+    In a dry run a missing signer is a gap in the chain, not a reason to stop: the
+    caller still needs to see what steps 6 and 7 would do and where they would write,
+    so the run records the gap and continues. Under --apply the same gap stops the
+    chain with exit 4, because an unsigned dyld cannot replace the in-use one.
+    """
+    run.head("sign the result  (resign_file, identifier com.apple.dyld)")
+    gap = None
+    if not resigner:
+        gap = MISSING_SIGNER
+    elif not os.path.exists(resigner):
+        gap = "%s does not exist" % resigner
+    if gap:
+        if run.apply_changes:
+            raise Failure(4, gap)
+        run.detail("resigner", "MISSING")
+        run.note(gap)
+        run.note("the chain cannot finish without this step; steps 6 and 7 below are "
+                 "shown as they would run against a signed result")
+        return
+    command = signer_command(resigner, python_bin) + [merged, SIGNATURE_IDENTIFIER, "1"]
+    run.detail("resigner", resigner)
+    run.detail("command", " ".join(command))
+    run.detail("arguments", "path, identifier, preserveMetadata -- resign_file's order")
+    run.would("sign %s in place and chmod 0755" % merged)
+    if not run.apply_changes:
+        return
+    execute(command, 4, "the resigner")
+    os.chmod(merged, 0o755)
+    run.did(merged)
+
+
+def verify_output(macho, version, hooks):
+    """Everything the five steps must leave behind, checked on the real bytes.
+
+    getAMFI is located again rather than compared against the address found before
+    the merge: MachOMerger grows the image, so a function's vmaddr legitimately
+    moves between the input and the output.
+    """
+    problems = []
+
+    expected_prefix = ("DOPA" + version).encode("utf-8") + b"\0"
+    actual_uuid = macho.uuid()
+    if actual_uuid[:len(expected_prefix)] != expected_prefix:
+        problems.append("LC_UUID begins %s, not %s" % (actual_uuid.hex(),
+                                                       expected_prefix.hex()))
+
+    addresses = sorted(set(macho.defined_symbol_values(GET_AMFI_SYMBOL)))
+    if len(addresses) != 1:
+        problems.append("%s appears at %d vmaddrs" % (GET_AMFI_SYMBOL, len(addresses)))
+    else:
+        offset = macho.file_offset_for_vmaddr(addresses[0])
+        if bytes(macho.data[offset:offset + 8]) != GET_AMFI_PATCH:
+            problems.append("the bytes at getAMFI are not mov x0, 0xff; ret")
+
+    signature = Signature(macho)
+    if signature.primary.identifier != SIGNATURE_IDENTIFIER:
+        problems.append("the CodeDirectory identifier is %r, not %r"
+                        % (signature.primary.identifier, SIGNATURE_IDENTIFIER))
+    if signature.data_offset < signature.primary.code_limit:
+        problems.append("the signature at %d starts before the sealed bytes end at %d"
+                        % (signature.data_offset, signature.primary.code_limit))
+    unmatched = signature.primary.unmatched_pages(signature.data)
+    if unmatched:
+        problems.append("%d of %d sealed pages do not match their stored hash"
+                        % (len(unmatched), signature.primary.code_slots))
+
+    present = set(macho.defined_symbol_names(HOOK_SYMBOL_PREFIX))
+    lost = [hook for hook in hooks if hook not in present]
+    if lost:
+        problems.append("the signature-carrying file lost %d hook symbol(s)" % len(lost))
+    return signature, problems
+
+
+def step_install(run, merged, output, version, hooks, force, skip_verify):
+    run.head("verify and write the result")
+    if os.path.exists(output) and not force:
+        raise Failure(1, "%s already exists; pass --force to replace it" % output)
+    if not run.apply_changes:
+        run.detail("checks", "identifier com.apple.dyld, the seal over every page, the "
+                             "getAMFI body, the LC_UUID prefix, and all %d hook symbols"
+                             % len(hooks))
+        run.would("write %s" % output)
+        return None
+
+    macho = MachO.load(merged)
+    signature, problems = verify_output(macho, version, hooks)
+    run.detail("identifier", signature.primary.identifier)
+    run.detail("cdhash", signature.primary.cdhash.hex())
+    run.detail("hashType", str(signature.primary.hash_type))
+    run.detail("LC_CODE_SIGNATURE", "dataoff %d datasize %d (file %d bytes)"
+               % (signature.data_offset, signature.data_size, len(macho.data)))
+    run.detail("size", "%d bytes" % len(macho.data))
+    if problems:
+        if skip_verify:
+            run.note("--skip-verify is set, so these problems are reported and ignored: "
+                     + "; ".join(problems))
+        else:
+            raise Failure(5, "the built file does not verify: " + "; ".join(problems))
+    else:
+        run.detail("checks", "identifier, seal over %d pages, getAMFI body, LC_UUID "
+                             "prefix, %d hook symbols"
+                   % (signature.primary.code_slots, len(hooks)))
+
+    os.makedirs(os.path.dirname(output), exist_ok=True)
+    staging = output + ".tmp"
+    macho.write(staging)
+    os.replace(staging, output)
+    run.did(output)
+    return signature.primary.cdhash.hex()
+
+
+def step_trustcache(run, basebin, cdhash):
+    run.head("trust the new cdhash  (DOJailbreaker.m:444-453)")
+    jbctl = os.path.join(basebin, "jbctl")
+    shown = cdhash or "<the cdhash the previous step computes under --apply>"
+    run.detail("uuid sought", 'DYLD_TRUSTCACHE_UUID ("DYL\\0..."), from tc.h')
+    run.note("no command on this device writes a trustcache under "
+             "DYLD_TRUSTCACHE_UUID. Dopamine does it in-process through "
+             "trustcache_file_build_from_cdhashes + trustcache_file_upload_with_uuid, "
+             "which has no CLI.")
+    run.note("`jbctl trustcache add` is the nearest CLI, and it is NOT equivalent: it "
+             "calls jb_trustcache_add_cdhashes (libjailbreak/src/trustcache_fs.c), "
+             "which appends to the jailbreak trustcache marked JB_MAGIC with hash_type "
+             "1, rather than uploading a file keyed by DYLD_TRUSTCACHE_UUID with the "
+             "cdhash's own hash_type 2. Whether the kernel admits the image from the "
+             "JB_MAGIC list on iOS 16.1 is NOT verified.")
+    run.detail("run these", "%s trustcache info" % jbctl)
+    run.detail("", "%s trustcache add %s" % (jbctl, shown))
+    run.detail("", "%s trustcache info" % jbctl)
+    run.note("compare the two info listings: the new cdhash must appear, and the "
+             "listing names the UUID it landed under. If it appears under "
+             "DYLD_TRUSTCACHE_UUID, that is what DOJailbreaker.m does; if it does not "
+             "appear at all, this path cannot supply the trustcache and the step is "
+             "missing rather than done. `jbctl trustcache add` needs root, so a dry "
+             "run cannot perform the comparison.")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(
+        description="Rebuild basebin/gen/dyld the way Dopamine does. Dry run by default.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Full instructions: tools/basebin-restore/README.md")
+    parser.add_argument("--apply", action="store_true",
+                        help="perform the steps; without it nothing is written")
+    parser.add_argument("--basebin", default="/var/jb/basebin",
+                        help="basebin root (default /var/jb/basebin)")
+    parser.add_argument("--dyld", default=None,
+                        help="source dyld (default <basebin>/gen/dyld.orig)")
+    parser.add_argument("--output", default=None,
+                        help="where to write the result (default <basebin>/gen/dyld.new)")
+    parser.add_argument("--work-dir", default="/tmp/basebin-restore",
+                        help="scratch directory for the intermediates (default "
+                             "/tmp/basebin-restore)")
+    parser.add_argument("--signer", default=None,
+                        help="program standing in for resign_file(); it is called as "
+                             "PROGRAM PATH com.apple.dyld 1")
+    parser.add_argument("--python", default="/var/jb/usr/bin/python3",
+                        help="interpreter for a .py signer (default "
+                             "/var/jb/usr/bin/python3)")
+    parser.add_argument("--assume-ios", default=None, metavar="MAJOR.MINOR",
+                        help="rehearsal only: use this iOS version instead of "
+                             "kern.osproductversion when picking the dyldhook dylib")
+    parser.add_argument("--force", action="store_true",
+                        help="replace the output file if it already exists")
+    parser.add_argument("--skip-verify", action="store_true",
+                        help="write the result without the verification step; only for "
+                             "exercising a failure path in a test")
+    args = parser.parse_args(argv)
+
+    basebin = os.path.abspath(args.basebin)
+    source = os.path.abspath(args.dyld or os.path.join(basebin, "gen", "dyld.orig"))
+    output = os.path.abspath(args.output or os.path.join(basebin, "gen", "dyld.new"))
+    work = os.path.abspath(args.work_dir)
+    assumed = None
+    if args.assume_ios:
+        parts = args.assume_ios.split(".")
+        if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            print("--assume-ios wants MAJOR.MINOR, not %r" % args.assume_ios)
+            return 1
+        assumed = (int(parts[0]), int(parts[1]))
+    inflight = os.path.join(work, "dyld.inflight")
+    merged = os.path.join(work, "dyld.merged")
+
+    run = Run(args.apply)
+    print("basebin-restore: rebuild gen/dyld%s" % ("" if args.apply else " (dry run)"))
+    for label, value in (("basebin", basebin), ("source dyld", source),
+                         ("output", output), ("work dir", work)):
+        print("  %-12s %s" % (label, value))
+    print("")
+
+    try:
+        dyld = MachO.load(source)
+        version, dylib_path, hooks = step_platform(run, basebin, dyld, assumed)
+        step_copy(run, source, inflight)
+        step_patch(run, inflight, dyld.data, version)
+        step_merge(run, basebin, inflight, dylib_path, merged, hooks)
+        step_sign(run, find_resigner(args.signer), args.python, merged)
+        cdhash = step_install(run, merged, output, version, hooks, args.force,
+                              args.skip_verify)
+        step_trustcache(run, basebin, cdhash)
+    except Failure as failure:
+        print("\nFAILED: %s" % failure)
+        print("\nA failed run writes nothing outside the work directory %s." % work)
+        return failure.code
+
+    print("\nsummary")
+    if run.written:
+        print("  wrote            %s" % ", ".join(sorted(set(run.written))))
+    else:
+        print("  wrote            nothing (dry run)")
+        print("  would write      %s, %s, %s" % (inflight, merged, output))
+    print("  in-use dyld      %s untouched" % os.path.join(basebin, "gen", "dyld"))
+    print("  next             replace gen/dyld yourself once the trustcache holds the "
+          "new cdhash; keep the replaced file as gen/dyld.old (basebin_gen.m:162-166)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
