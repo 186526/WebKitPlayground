@@ -605,9 +605,9 @@ def main():
     )
 
     # The other side of the semicolon boundary: a block literal inside an argument hides the send, so
-    # --needs-guard answers 3 and the pipeline skips the patch without a word. That shape is not
-    # covered, and this case pins the current answer so a pattern change that starts matching it has
-    # to be written down instead of quietly gaining coverage.
+    # --needs-guard answers 3 and the patch's hunks then fail to apply and the loop skips it after
+    # echoing why. That shape is not covered, and this case pins the current answer so a pattern
+    # change that starts matching it has to be written down instead of quietly gaining coverage.
     case(
         "presenter block-literal argument is not matched, so no patch is demanded",
         PRESENTER_BLOCK_LITERAL_ARGUMENT,
