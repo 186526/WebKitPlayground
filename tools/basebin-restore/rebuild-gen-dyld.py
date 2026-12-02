@@ -36,7 +36,6 @@ import ctypes
 import errno
 import hashlib
 import os
-import stat
 import struct
 import subprocess
 import sys
@@ -446,30 +445,51 @@ def record_written(path):
     return Write(path, *identify(path))
 
 
-def prepare_work_dir(work):
-    """Create the directory the intermediates go in, and refuse a hostile one.
+def check_work_dir(work):
+    """Refuse a work directory that cannot be used, without touching anything.
 
     The default sits under world-writable `/private/var/tmp`, so a directory
     another user created there, or a symlink pointing anywhere, would redirect
-    every file this run writes. A run that owns the directory and a mode of 0700
-    is the only state this accepts; anything that already exists is checked
-    rather than adopted.
+    every file this run writes. Anything that already exists is checked rather
+    than adopted: it must be a directory, owned by this uid, with mode 0700. The
+    mode is compared, never rewritten, because the caller may legitimately have
+    named a directory that other things also use.
+
+    A path that does not exist yet passes when its parent is a directory: `--apply`
+    creates it 0700 there, and a dry run cannot tell whether that will succeed
+    without trying. A parent that is not a directory fails both branches, because
+    `mkdir` cannot reach it either; `prepare_work_dir()` calls this first, so
+    `--apply` reports the same refusal instead of the bare `ENOENT` `mkdir` would
+    have raised.
     """
     try:
-        os.mkdir(work, 0o700)
-        return
+        found = os.lstat(work)
     except OSError as error:
-        if error.errno != errno.EEXIST:
-            raise Failure(5, "cannot create %s: %s" % (work, error.strerror))
+        if error.errno not in (errno.ENOENT, errno.ENOTDIR):
+            raise Failure(5, "cannot stat %s: %s" % (work, error.strerror))
+        refuse_missing_parent(work, "create")
+        return
     if os.path.islink(work):
         raise Failure(5, "%s is a symlink; refusing to write inside it" % work)
     if not os.path.isdir(work):
         raise Failure(5, "%s exists and is not a directory" % work)
-    owner = os.stat(work).st_uid
-    if owner != os.geteuid():
+    if found.st_uid != os.geteuid():
         raise Failure(5, "%s is owned by uid %d, not by this run's uid %d"
-                      % (work, owner, os.geteuid()))
-    os.chmod(work, 0o700)
+                      % (work, found.st_uid, os.geteuid()))
+    mode = found.st_mode & 0o777
+    if mode != 0o700:
+        raise Failure(5, "%s exists with mode %04o, not 0700; pass another --work-dir"
+                      % (work, mode))
+
+
+def prepare_work_dir(work):
+    """Create the work directory 0700, or accept one `check_work_dir()` passed."""
+    check_work_dir(work)
+    try:
+        os.mkdir(work, 0o700)
+    except OSError as error:
+        if error.errno != errno.EEXIST:
+            raise Failure(5, "cannot create %s: %s" % (work, error.strerror))
 
 
 def execute(command, code, what, timeout):
@@ -756,11 +776,28 @@ def refuse_unprotected_output(output, basebin, source):
             raise Failure(1, "--output resolves to %s, which is %s" % (path, reason))
 
 
+def refuse_missing_parent(path, verb="write"):
+    """A missing parent fails the write itself, so the dry run must report it too.
+
+    Nothing here creates directories: the caller owns the layout, and `--apply`
+    cannot stand in for a `mkdir` it was never told to make. `--work-dir` is the
+    one path this run does create, so it passes `create` and gets the same
+    refusal worded the same way.
+    """
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(parent):
+        raise Failure(5, "cannot %s %s: its directory %s is not a directory"
+                      % (verb, path, parent))
+
+
 def step_install(run, merged, output, basebin, source, version, hooks, force, skip_verify):
     run.head("verify and write the result")
     refuse_unprotected_output(output, basebin, source)
+    if os.path.isdir(output):
+        raise Failure(1, "%s is a directory; pass another --output" % output)
     if os.path.exists(output) and not force:
         raise Failure(1, "%s already exists; pass --force to replace it" % output)
+    refuse_missing_parent(output)
     if not run.apply_changes:
         run.detail("checks", "identifier com.apple.dyld, the seal over every page, the "
                              "getAMFI body, the LC_UUID prefix, and all %d hook symbols"
@@ -788,14 +825,41 @@ def step_install(run, merged, output, basebin, source, version, hooks, force, sk
                    % (signature.primary.code_slots, len(hooks)))
 
     staging = output + ".tmp"
-    written = macho.write(staging)
+    try:
+        written = macho.write(staging)
+    except Failure:
+        discard_staging(staging)
+        raise
+    publish(staging, output)
+    run.did(Write(output, written.device, written.inode))
+    return signature.primary.cdhash.hex()
+
+
+def publish(staging, output):
+    """Rename the finished result into place, leaving nothing behind on failure."""
     try:
         os.replace(staging, output)
     except OSError as error:
-        raise Failure(5, "cannot move %s to %s: %s"
-                      % (staging, output, error.strerror))
-    run.did(Write(output, written.device, written.inode))
-    return signature.primary.cdhash.hex()
+        raise Failure(5, "cannot move %s to %s: %s%s"
+                      % (staging, output, error.strerror, discard_staging(staging)))
+
+
+def discard_staging(path):
+    """Remove a partial `<output>.tmp`, and say what happened in the failure text.
+
+    The staging file sits beside `--output`, outside the work directory, so a run
+    that dies between writing it and renaming it would leave a full-sized file
+    where the failure message promises none. The removal is best effort: if it
+    fails too, the message has to name the file rather than claim the tree is
+    clean.
+    """
+    try:
+        os.unlink(path)
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return ""
+        return "; %s was left behind: %s" % (path, error.strerror)
+    return "; removed %s" % path
 
 
 def step_trustcache(run, basebin, cdhash):
@@ -854,8 +918,10 @@ def main(argv):
     parser.add_argument("--force", action="store_true",
                         help="replace the output file if it already exists")
     parser.add_argument("--skip-verify", action="store_true",
-                        help="write the result without the verification step; only for "
-                             "exercising a failure path in a test")
+                        help="write the result even when verification finds problems; "
+                             "the problems are still printed. Only for exercising a "
+                             "failure path in a test, never for a result you intend to "
+                             "install")
     args = parser.parse_args(argv)
 
     basebin = os.path.abspath(args.basebin)
@@ -887,6 +953,8 @@ def main(argv):
         version, dylib_path, hooks = step_platform(run, basebin, dyld, assumed)
         if args.apply:
             prepare_work_dir(work)
+        else:
+            check_work_dir(work)
         step_copy(run, source, inflight, bytes(dyld.data))
         step_patch(run, inflight, dyld.data, version)
         merged_data = step_merge(run, basebin, inflight, dylib_path, merged, hooks)
