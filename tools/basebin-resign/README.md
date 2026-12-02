@@ -58,7 +58,7 @@ the result is byte-identical to the installed file:
 
 ```
 work=/var/jb/tmp/rs1
-scripts=/var/jb/basebin-resign        # wherever this directory was copied to
+scripts=/var/jb/tmp/basebin-resign     # where this directory was copied to
 mkdir -p $work && cd $work
 cp /var/jb/basebin/gen/dyld.orig dyld.inflight
 python3 $scripts/patch_dyld.py dyld.inflight DOPA3.0.13
@@ -107,10 +107,14 @@ every check here compares sha256 as well.
 ## The C version
 
 `src/seccodesign.c` is the CLI, declaring the SPI itself because the iPhoneOS
-SDK in the jailbreak has no `SecCodeSigner.h`. Built and run on the device:
+SDK in the jailbreak has no `SecCodeSigner.h`. The source lives in `src/`, so
+copy it beside the output before building:
 
 ```
-mkdir -p /var/jb/tmp/rs1 && cd /var/jb/tmp/rs1
+scripts=/var/jb/tmp/basebin-resign     # where this directory was copied to
+work=/var/jb/tmp/rs1
+mkdir -p $work && cd $work
+cp $scripts/src/seccodesign.c .
 /var/jb/usr/bin/clang -arch arm64e -mios-version-min=16.0 \
     -isysroot /var/jb/usr/share/SDKs/iPhoneOS.sdk \
     -O1 -Wall -o seccodesignc seccodesign.c \

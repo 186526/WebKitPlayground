@@ -39,7 +39,7 @@ slot 0x10000  off=7587  magic=fade0b01  len=8      CMS（空占位）
 | `hashSize` / `hashType` | 32 / 2（SHA-256） |
 | `pageSize` | 2^12 |
 
-`codeLimit` 等于 `dataoff`，说明签名覆盖签名体之前的全部 948416 字节。唯一一个特殊槽位于哈希数组之前，取值为 `1db6dc7b7c75f068…`，与出厂 `dyld.orig` 签名里的第二个特殊槽逐字节相同——出厂签名搬过来的是 `CS_HASHTYPE_SHA256_TRUNCATED` 那类信息槽，与 identifier 无关。
+`codeLimit` 等于 `dataoff`，说明签名覆盖签名体之前的全部 948416 字节。本文件 `nSpecialSlots=1`，唯一那个特殊槽是 `slot -1`，取值为 `1db6dc7b7c75f068…`，与出厂 `dyld.orig` 的 `slot -1` 逐字节相同。出厂签名另有一个 `slot -2`（`987920904eab650e…`），本文件没有这个槽，`nSpecialSlots` 从 2 降到 1 正是少了它。按 CodeDirectory 的负索引惯例编号，不按「第几个」计数。
 
 **这一步是已确证**，字段由 `inspect-signature.py` 直接读出。
 
@@ -82,11 +82,15 @@ identifier 只通过改变超级块长度影响结果：
 
 ```
 work=/var/jb/tmp/rs1
-cp /var/jb/basebin/gen/dyld.orig $work/dyld.orig
-python3 patch_dyld.py $work/dyld.orig DOPA3.0.13
-/var/jb/basebin/MachOMerger $work/dyld.orig /var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib $work/dyld.orig
-python3 seccodesign.py $work/dyld.orig com.apple.dyld 1
+scripts=/var/jb/tmp/basebin-resign     # where tools/basebin-resign/ was copied
+mkdir -p $work && cd $work
+cp /var/jb/basebin/gen/dyld.orig dyld.inflight
+python3 $scripts/patch_dyld.py dyld.inflight DOPA3.0.13
+/var/jb/basebin/MachOMerger dyld.inflight /var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib dyld.inflight
+python3 $scripts/seccodesign.py dyld.inflight com.apple.dyld 1
 ```
+
+`$scripts` 指到 `tools/basebin-resign/` 那份拷贝，所有脚本都用绝对路径调用，因此在任意工作目录下都能执行；`mkdir -p $work` 保证 `cd $work` 不会失败。`tools/basebin-resign/reproduce.sh` 是同一套四步，脚本位置由 `$(dirname "$0")` 自行解析。两份配方的写法以 `tools/basebin-resign/README.md` 为准，改动时同步修改。
 
 结果 974016 字节，sha256 `486620f0c5ce26e602f0155412375d9c9d564f10b014fee2c369cd58e55751ba`，与 `/var/jb/basebin/gen/dyld` 的 sha256 相同。
 
@@ -116,9 +120,13 @@ python3 seccodesign.py $work/dyld.orig com.apple.dyld 1
 
 ## 六、C 版工具与设备上的两条约束
 
-`src/seccodesign.c` 与 Python 版调用同一套 SPI，区别只在于显式声明。编译命令：
+`tools/basebin-resign/src/seccodesign.c` 与 Python 版调用同一套 SPI，区别只在于显式声明。先把 `$scripts/src/seccodesign.c` 拷到工作目录，再就地编译：
 
 ```
+work=/var/jb/tmp/rs1
+scripts=/var/jb/tmp/basebin-resign     # where tools/basebin-resign/ was copied
+mkdir -p $work && cd $work
+cp $scripts/src/seccodesign.c .
 /var/jb/usr/bin/clang -arch arm64e -mios-version-min=16.0 \
     -isysroot /var/jb/usr/share/SDKs/iPhoneOS.sdk \
     -O1 -Wall -o seccodesignc seccodesign.c \
