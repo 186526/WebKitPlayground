@@ -106,7 +106,10 @@ jobs:
           # dropped for the toolchain file and passed inline to the arm64e
           # build, which is the only build that needs an SDK.
           sdkroot="$(xcrun --show-sdk-path --sdk iphoneos)"
-          [ -d "$sdkroot/usr/lib" ] || { echo "::error::no iPhoneOS SDK at $sdkroot" ; exit 1; }
+          # Tested non-empty first: with an empty value the path below is
+          # /usr/lib, which exists on macOS and would pass the -d test.
+          [ -n "$sdkroot" ] && [ -d "$sdkroot/usr/lib" ] ||
+            { echo "::error::no iPhoneOS SDK (xcrun returned '$sdkroot')" ; exit 1; }
           linker="$(xcrun --find ld-classic 2>/dev/null || xcrun --find ld 2>/dev/null || true)"
           [ -x "$linker" ] || { echo "::error::no Apple linker (ld-classic or ld) in the active Xcode" ; exit 1; }
           {
