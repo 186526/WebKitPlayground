@@ -229,11 +229,16 @@ so the .deb is built on the Linux host from the downloaded slices.
 
    ```
    unzip -o idevice-webkit-slices.zip -d /tmp/idevice-webkit-slices
+   mkdir -p tools/idevice-webkit/build/arm64 tools/idevice-webkit/build/arm64e
    cp /tmp/idevice-webkit-slices/arm64/WebSafeWebKit.dylib  \
       tools/idevice-webkit/build/arm64/
    cp /tmp/idevice-webkit-slices/arm64e/WebSafeWebKit.dylib \
       tools/idevice-webkit/build/arm64e/
    ```
+
+   The `mkdir` is not redundant. `build/` is git-ignored, so a fresh checkout has
+   none of it, and on Linux nothing creates it: `ARCH=arm64e ./build.sh` exits at
+   its ld64 check before it makes an output directory.
 
 3. `LIPO=llvm-lipo ./package-deb.sh`. On Linux `lipo` is `llvm-lipo`, and ldid
    is taken from `LDID`, then `PATH`, then `/tmp/ldid-src/ldid`.
