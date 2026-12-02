@@ -220,6 +220,9 @@ The macOS job produces two thin slices and no package. `package-deb.sh` needs
 `lipo`, `dpkg-deb` and `ldid`, and `dpkg-deb` does not exist on a macOS runner,
 so the .deb is built on the Linux host from the downloaded slices.
 
+The steps below run from `tools/idevice-webkit/`, like every other command
+block in this file, so the four of them can be pasted in order.
+
 1. Dispatch the workflow and download the `idevice-webkit-slices` artifact. It
    holds `arm64/WebSafeWebKit.dylib` and `arm64e/WebSafeWebKit.dylib` at its top
    level. `actions/upload-artifact@v4` trims the longest common directory of the
@@ -229,11 +232,11 @@ so the .deb is built on the Linux host from the downloaded slices.
 
    ```
    unzip -o idevice-webkit-slices.zip -d /tmp/idevice-webkit-slices
-   mkdir -p tools/idevice-webkit/build/arm64 tools/idevice-webkit/build/arm64e
+   mkdir -p build/arm64 build/arm64e
    cp /tmp/idevice-webkit-slices/arm64/WebSafeWebKit.dylib  \
-      tools/idevice-webkit/build/arm64/
+      build/arm64/
    cp /tmp/idevice-webkit-slices/arm64e/WebSafeWebKit.dylib \
-      tools/idevice-webkit/build/arm64e/
+      build/arm64e/
    ```
 
    The `mkdir` is not redundant. `build/` is git-ignored, so a fresh checkout has
