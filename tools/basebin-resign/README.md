@@ -137,9 +137,9 @@ Two device constraints decide where this runs:
 - **A self-built binary needs its ad-hoc signature.** `ldid -S` is enough;
   `jbctl trustcache add` needs root and is not required for this binary.
 
-Usage is `seccodesignc <filePath> <identifier|-> <preserveMetadata:0|1>`, exit
-codes as in `resign_file()`: 0 ok, 1 signing failure, 2 usage, 201/202 creation
-failures. `-` omits `kSecCodeSignerIdentifier`.
+Usage is `seccodesignc <filePath> <identifier|-> <preserveMetadata:0|1>`. Exit
+status: 0 ok, 1 signing failure, 2 usage, 201/202 creation failures. `-` omits
+`kSecCodeSignerIdentifier`.
 
 ## The signing knobs do not change the size
 

@@ -19,8 +19,7 @@
  *   seccodesign <filePath> <identifier|-> <preserveMetadata:0|1>
  *
  * `-` as the identifier leaves kSecCodeSignerIdentifier out of the parameters.
- * Exit status follows resign_file(): 0 ok, 1 signing failure, 201/202 creation
- * failures.
+ * Exit status: 0 ok, 1 signing failure, 2 usage, 201/202 creation failures.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
@@ -87,7 +86,7 @@ int main(int argc, char **argv)
 	if (preserve_metadata) {
 		SecPreserveFlags mask = kSecCSPreserveIdentifier | kSecCSPreserveRequirements |
 		                        kSecCSPreserveEntitlements | kSecCSPreserveResourceRules;
-		CFNumberRef mask_value = CFNumberCreate(NULL, kCFNumberSInt64Type, &mask);
+		CFNumberRef mask_value = CFNumberCreate(NULL, kCFNumberSInt32Type, &mask);
 		CFDictionarySetValue(parameters, kSecCodeSignerPreserveMetadata, mask_value);
 		CFRelease(mask_value);
 	}
