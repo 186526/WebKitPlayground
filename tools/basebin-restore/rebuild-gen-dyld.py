@@ -445,8 +445,8 @@ def record_written(path):
     return Write(path, *identify(path))
 
 
-def prepare_work_dir(work):
-    """Create the directory the intermediates go in, and refuse a hostile one.
+def check_work_dir(work):
+    """Refuse a work directory that cannot be used, without touching anything.
 
     The default sits under world-writable `/private/var/tmp`, so a directory
     another user created there, or a symlink pointing anywhere, would redirect
@@ -454,25 +454,37 @@ def prepare_work_dir(work):
     than adopted: it must be a directory, owned by this uid, with mode 0700. The
     mode is compared, never rewritten, because the caller may legitimately have
     named a directory that other things also use.
+
+    A path that does not exist yet passes: `--apply` creates it 0700, and a dry
+    run cannot tell whether that will succeed without trying.
     """
     try:
-        os.mkdir(work, 0o700)
-        return
+        found = os.lstat(work)
     except OSError as error:
-        if error.errno != errno.EEXIST:
-            raise Failure(5, "cannot create %s: %s" % (work, error.strerror))
+        if error.errno == errno.ENOENT:
+            return
+        raise Failure(5, "cannot stat %s: %s" % (work, error.strerror))
     if os.path.islink(work):
         raise Failure(5, "%s is a symlink; refusing to write inside it" % work)
     if not os.path.isdir(work):
         raise Failure(5, "%s exists and is not a directory" % work)
-    owner = os.stat(work).st_uid
-    if owner != os.geteuid():
+    if found.st_uid != os.geteuid():
         raise Failure(5, "%s is owned by uid %d, not by this run's uid %d"
-                      % (work, owner, os.geteuid()))
-    mode = os.stat(work).st_mode & 0o777
+                      % (work, found.st_uid, os.geteuid()))
+    mode = found.st_mode & 0o777
     if mode != 0o700:
         raise Failure(5, "%s exists with mode %04o, not 0700; pass another --work-dir"
                       % (work, mode))
+
+
+def prepare_work_dir(work):
+    """Create the work directory 0700, or accept one `check_work_dir()` passed."""
+    check_work_dir(work)
+    try:
+        os.mkdir(work, 0o700)
+    except OSError as error:
+        if error.errno != errno.EEXIST:
+            raise Failure(5, "cannot create %s: %s" % (work, error.strerror))
 
 
 def execute(command, code, what, timeout):
@@ -905,6 +917,8 @@ def main(argv):
         version, dylib_path, hooks = step_platform(run, basebin, dyld, assumed)
         if args.apply:
             prepare_work_dir(work)
+        else:
+            check_work_dir(work)
         step_copy(run, source, inflight, bytes(dyld.data))
         step_patch(run, inflight, dyld.data, version)
         merged_data = step_merge(run, basebin, inflight, dylib_path, merged, hooks)

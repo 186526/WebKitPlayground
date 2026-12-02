@@ -87,6 +87,14 @@ traceback.
 run reports a missing or non-directory parent with exit 5, the same verdict
 `--apply` reaches.
 
+`--work-dir` goes through the same read-only check in the dry run: a directory
+that exists is refused in both branches on the same four grounds, and one that
+does not exist yet passes, because `--apply` creates it 0700 and a dry run cannot
+tell whether that will succeed without trying. What the dry run cannot predict at
+all is writability: pointing `--output` at an existing directory the user cannot
+write to is exit 0 in a dry run and exit 5 under `--apply`, since the only reliable
+test is the write itself.
+
 ## Prerequisites
 
 1. **`gen/dyld.orig` exists.** `basebin_generate_internal()` makes it once, by
@@ -263,7 +271,7 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   name instead stops the run with exit 5 and `cannot clear …dyld.new.tmp`, leaving
   no `gen/dyld.new` behind.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 44 tests over synthetic
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 47 tests over synthetic
 Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
 special slots counted before `hashOffset`), the dyldhook name for all six platform
 combinations, the verifier (one image per refusal), the output guard (an `--output`
@@ -273,8 +281,9 @@ rollback copy, is refused and the file is left alone), the write guard (a link
 planted at `dyld.inflight`, `dyld.merged` or `<output>.tmp` is dropped rather than
 followed, a work directory that is a symlink, another user's or not 0700 is refused
 and keeps its mode, the work directory is created 0700, a missing output directory
-fails in the dry run as well as under `--apply`, and a directory at a write's name
-exits 5 instead of raising), and the CLI contract (dry run writes nothing, platform is not guessed off
+and a refused work directory fail in the dry run as well as under `--apply`, a work
+directory that does not exist yet passes the dry run and is not created by it, and
+a directory at a write's name exits 5 instead of raising), and the CLI contract (dry run writes nothing, platform is not guessed off
 a device, a signer that is not there stops `--apply`).
 
 **Not verified:** that the kernel admits a dyld whose cdhash was added through

@@ -675,16 +675,65 @@ class OutputGuard(unittest.TestCase):
 
     def test_an_existing_work_dir_keeps_its_mode_and_is_refused_instead(self):
         """The caller may have named a directory other things use; rewriting its
-        mode would narrow access the run has no business changing."""
+        mode would narrow access the run has no business changing.
+
+        The mode is set with an explicit chmod after makedirs: makedirs applies the
+        umask, so under umask 077 it would create 0700 and this case would test
+        nothing.
+        """
         self.prepare_apply()
         work = self.work()
-        os.makedirs(work, 0o755)
+        os.makedirs(work)
+        os.chmod(work, 0o755)
         result = self.apply(self.output(), work=work)
         self.assertEqual(result.returncode, 5, result.stdout)
         self.assertIn("exists with mode 0755, not 0700", result.stdout)
         self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o755,
                          "the mode of the caller's directory was rewritten")
         self.assertEqual(os.listdir(work), [], "the run wrote into the directory")
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_that_is_refused(self):
+        """Same promise as the output directory: exit 0 means the apply path would
+        get past this point, so an existing work dir either accepts both or neither."""
+        self.prepare_apply()
+        work = self.work()
+        os.makedirs(work)
+        os.chmod(work, 0o755)
+        dry = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--work-dir", work, "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        applied = self.apply(self.output(), work=work)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        self.assertIn("exists with mode 0755, not 0700", dry.stdout)
+        self.assertIn("exists with mode 0755, not 0700", applied.stdout)
+        self.assertEqual(os.listdir(work), [], "a run wrote into the directory")
+
+    def test_dry_run_accepts_a_work_dir_it_would_create(self):
+        """A path that does not exist yet is not a refusal: --apply creates it 0700,
+        and the dry run only promises the inputs and the layout are usable."""
+        self.prepare_apply()
+        work = self.work()
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--work-dir", work, "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("wrote            nothing (dry run)", result.stdout)
+        self.assertFalse(os.path.exists(work), "the dry run created the work dir")
+
+    def test_dry_run_refuses_an_existing_work_dir_that_is_a_symlink(self):
+        self.prepare_apply()
+        elsewhere = os.path.join(self.directory.name, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, self.work())
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--work-dir", self.work(), "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("is a symlink", result.stdout)
 
     def test_apply_reports_a_missing_output_directory_by_name(self):
         self.prepare_apply()
