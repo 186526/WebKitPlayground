@@ -58,11 +58,19 @@ the result is byte-identical to the installed file:
 
 ```
 work=/var/jb/tmp/rs1
-cp /var/jb/basebin/gen/dyld.orig $work/dyld.orig
-python3 patch_dyld.py $work/dyld.orig DOPA3.0.13
-/var/jb/basebin/MachOMerger $work/dyld.orig /var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib $work/dyld.orig
-python3 seccodesign.py $work/dyld.orig com.apple.dyld 1
+scripts=/var/jb/basebin-resign        # wherever this directory was copied to
+mkdir -p $work && cd $work
+cp /var/jb/basebin/gen/dyld.orig dyld.inflight
+python3 $scripts/patch_dyld.py dyld.inflight DOPA3.0.13
+/var/jb/basebin/MachOMerger dyld.inflight /var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib dyld.inflight
+python3 $scripts/seccodesign.py dyld.inflight com.apple.dyld 1
 ```
+
+Every script is named by its own directory rather than by the current one:
+`matrix.sh` and `reproduce.sh` locate their siblings with `$(dirname "$0")`, and
+the recipe above passes `$scripts` explicitly. Running any of them from another
+directory therefore still finds the scripts, and the work files stay wherever
+`$work` points.
 
 or `reproduce.sh <workdir> <dyld.orig> <hook.dylib>...`, which runs the same
 steps over any number of hook dylibs and prints size and sha256 for each.

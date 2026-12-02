@@ -62,13 +62,13 @@ identifier 只通过改变超级块长度影响结果：
 | `bbbb` | 7585 | 25600 |
 | 48 个字符 | 7629 | 25632 |
 
-用 `verify-padding.py` 对设备上 806 个带签名的文件跑同一条规则，覆盖 `/usr/lib`、`/usr/bin`、`/usr/sbin`、`System/Library/Frameworks`、`System/Library/PrivateFrameworks` 与 `MobileSafari.app`，**806 个全部成立，0 个例外**。这 806 个文件里既有 Apple 出厂签名，也有本目录脚本签出的文件。
+用 `verify-padding.py` 对设备上 806 个带签名的文件跑同一条规则，覆盖 `/usr/lib`、`/usr/bin`、`/usr/sbin`、`System/Library/Frameworks`、`System/Library/PrivateFrameworks` 与 `MobileSafari.app`，**806 个全部成立，0 个例外**。这 806 个全部是 Apple 出厂签名：六个根目录对 `mobile` 均不可写，逐文件读 mtime，2026-11-01 之后被修改过的数量为 0，identifier 里也没有脚本产物的标识；本目录脚本签出的文件都在 `/var/jb/tmp` 与 `/tmp` 下，不在采样路径内。因此这 806 个样本证明的是 Apple 的签名器符合同一条规则，本目录脚本是否符合同一条规则由第五节的产物另行证明。
 
 **这一步是已确证**：806 个样本的读数在设备上可重跑。18000 这个常数本身的来由**是假设**——签名器源码不在本仓库，本文只给出实测规律，不解释它为什么取 18000。
 
 ## 四、`ldid` 为什么给不出 25600
 
-`ldid -S` 对同一个 949006 字节的合并产物签出 `dataoff=948416 datasize=7744`，超级块 7729，填充 15 字节。`ldid` 用文件的 basename 作 identifier，所以要固定一个名字才能比较；把文件改名为 `l1` 再签，`datasize` 就变成 7728、填充 1 字节，差值正是 identifier 长度差。Security.framework 那一份的 identifier 是 `com.apple.dyld`，按同样长度比较，两者的差距仍然全在预留空位。
+`ldid -S` 对同一个 949006 字节的合并产物签出 `dataoff=949008 datasize=7744`，超级块 7729，填充 15 字节。`dataoff` 恒等于合并后的长度，所以这一行是 949006 加对齐，948416 属于 948414 那一行。`ldid` 用文件的 basename 作 identifier，所以要固定一个名字才能比较；把文件改名为 `l1` 再签，`datasize` 就变成 7728、填充 1 字节，差值正是 identifier 长度差。Security.framework 那一份的 identifier 是 `com.apple.dyld`，按同样长度比较，两者的差距仍然全在预留空位。
 
 两条签名还有一个结构性差异：`ldid` 会写一个 120 字节的 Requirements 槽，Security.framework 这一份没有 Requirements 槽，特殊槽只有 1 个。所以两者的槽表本身就不相同，不只是填充长度不同。
 
