@@ -1,0 +1,234 @@
+name: Build idevice-webkit slices (arm64 + arm64e)
+
+# Dispatch only, like build-webkit.yml: this job rebuilds a dylib, not WebKit,
+# and nothing in the tree should start a macOS runner on a push.
+on:
+  workflow_dispatch:
+
+# What this job produces and what it deliberately does not.
+#
+# It produces the two thin slices of the ellekit dylib:
+#
+#   tools/idevice-webkit/build/arm64/WebSafeWebKit.dylib
+#   tools/idevice-webkit/build/arm64e/WebSafeWebKit.dylib
+#
+# The arm64e slice cannot be linked on a Linux host. ld64.lld refuses
+# -fixup_chains for an arm64e target ("error: -fixup_chains is only supported on
+# x86_64 and arm64 targets") and without the flag writes LC_DYLD_INFO_ONLY,
+# which the device loads without running the constructor. Apple's ld64 writes
+# chained fixups for arm64e, so the slice is linked here, on a macOS runner,
+# with `xcrun --find ld64` and the iPhoneOS SDK. tools/idevice-webkit/build.sh
+# already refuses ld64.lld for ARCH=arm64e; this job only has to hand it the
+# Apple toolchain.
+#
+# It does not produce the .deb. package-deb.sh needs `lipo`, `dpkg-deb` and
+# `ldid`, and dpkg-deb does not exist on a macOS runner: the package is built
+# on the Linux host from these artifacts. See the "Getting the slices onto the
+# build host" section in tools/idevice-webkit/README.md.
+#
+# Order matters and is not the order the phrase "test then build" suggests:
+# tests/run.sh holds the built arm64 slice to its Mach-O properties and exits 1
+# when build/arm64/WebSafeWebKit.dylib is absent, so the arm64 slice is built
+# before the suite runs and the arm64e slice after it. The suite's own arm64e
+# branch then finds no slice and says so ("package-deb.sh refuses to build
+# without it"), and the arm64e checks run in their own step below.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  slices:
+    name: Build and audit both slices
+    runs-on: macos-15
+    # Two compiles of twelve small C files plus the C suite and the sanitizer
+    # run. A cold macOS disk is the slow part; twenty minutes is generous, and
+    # the value is here so a hung step fails the job instead of running for hours.
+    timeout-minutes: 20
+    env:
+      # Recorded by every step that reads a tool, so the audit file says which
+      # Xcode produced the slice.
+      LOGS: ${{ github.workspace }}/diagnostics
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record the runner
+        run: |
+          set -euo pipefail
+          mkdir -p "$LOGS"
+          {
+            echo "uname -m: $(uname -m)"
+            sw_vers
+            xcodebuild -version
+            echo "sdk: $(xcrun --show-sdk-path --sdk iphoneos)"
+            echo "sdk version: $(xcrun --show-sdk-version --sdk iphoneos)"
+            echo "clang: $(xcrun -sdk iphoneos --find clang)"
+            xcrun -sdk iphoneos clang --version | head -1
+          } | tee "$LOGS/runner.txt"
+
+      - name: Put Xcode's llvm-objdump and nm on PATH
+        run: |
+          set -euo pipefail
+          # tools/idevice-webkit/tests/run.sh reads the arm64 slice with
+          # `llvm-objdump --macho` and `llvm-nm -u`. Xcode ships llvm-objdump but
+          # does not put it on PATH, and its Mach-O reader is spelled `nm`, so a
+          # shim directory supplies both names. This is the same shim
+          # basebin-build.yml uses for llvm-nm.
+          shim="$RUNNER_TEMP/bin"
+          mkdir -p "$shim"
+          ln -sf "$(xcrun --find llvm-objdump)" "$shim/llvm-objdump"
+          ln -sf "$(xcrun -f nm)" "$shim/llvm-nm"
+          echo "$shim" >> "$GITHUB_PATH"
+          "$shim/llvm-objdump" --version 2>&1 | head -1 | tee "$LOGS/llvm-objdump-version.txt" || true
+          "$shim/llvm-nm" --version 2>&1 | head -1 | tee "$LOGS/llvm-nm-version.txt" || true
+
+      - name: Select the Apple toolchain
+        run: |
+          set -euo pipefail
+          # build.sh takes CLANG as a command that may hold spaces (it splits it
+          # with `read -r -a`). Both architectures link with the same Apple
+          # linker, and that value is required for arm64 too: build.sh's arm64
+          # branch defaults LD64 to ld64.lld, which is not on a macOS runner.
+          #
+          # `xcrun --find ld64` is not on every Xcode; when it is absent the
+          # linker next to clang is the same one, and build.sh accepts it
+          # because its base name is ld64. The slice properties the verify step
+          # checks are the judge, not the file name.
+          ld64="$(xcrun --find ld64 2>/dev/null || true)"
+          if [ -z "$ld64" ]; then
+            ld64="$(dirname "$(xcrun -sdk iphoneos --find clang)")/ld64"
+          fi
+          [ -x "$ld64" ] || { echo "::error::no Apple ld64 at $ld64" ; exit 1; }
+          {
+            echo "CLANG=xcrun -sdk iphoneos clang"
+            echo "LD64=$ld64"
+            echo "SDKROOT=$(xcrun --show-sdk-path --sdk iphoneos)"
+          } | tee "$LOGS/toolchain.txt" >> "$GITHUB_ENV"
+
+      - name: Build the arm64 slice
+        run: |
+          set -euo pipefail
+          # tests/run.sh holds build/arm64/WebSafeWebKit.dylib to its Mach-O
+          # properties and exits 1 when it is absent, so that slice is built
+          # before the suite.
+          #
+          # This is the same link build.sh runs on Linux, only with Apple ld64
+          # instead of ld64.lld: the arm64 branch passes -fixup_chains and
+          # -undefined dynamic_lookup but no SDK or -lSystem, because the
+          # sources include no system header, and Apple ld64 leaves every name
+          # for dyld to resolve under that flag. build.sh then checks the slice
+          # carries cpusubtype 0x0 and chained fixups, which is what the device
+          # needs and what ld64.lld produces on Linux.
+          ARCH=arm64 bash tools/idevice-webkit/build.sh
+
+      - name: Run the C suite
+        run: |
+          set -euo pipefail
+          # The suite holds the arm64 slice to cpusubtype 0x0,
+          # LC_DYLD_CHAINED_FIXUPS, __init_offsets and the dyld symbol spelling,
+          # and repeats the run under ASan/UBSan. Apple clang is what compiles
+          # it here, which is also why the Linux-only
+          # -Wunused-but-set-variable diagnostics do not appear.
+          bash tools/idevice-webkit/tests/run.sh 2>&1 | tee "$LOGS/tests.txt"
+
+      - name: Build the arm64e slice with Apple ld64
+        run: |
+          set -euo pipefail
+          # ARCH=arm64e is the reason this job is on macOS: ld64.lld refuses
+          # -fixup_chains for an arm64e target and writes LC_DYLD_INFO_ONLY,
+          # which the device loads without running the constructor. CLANG, LD64
+          # and SDKROOT come from the toolchain step above.
+          ARCH=arm64e bash tools/idevice-webkit/build.sh
+
+      - name: Verify the arm64e slice carries the M246 shared-JSC status
+        run: |
+          set -euo pipefail
+          slice=tools/idevice-webkit/build/arm64e/WebSafeWebKit.dylib
+          # The four Mach-O properties the device checks before it runs the
+          # constructor. build.sh runs this too; it is repeated here because
+          # this job is the record for the slice and the step has to fail on its
+          # own if the build steps are ever split or reordered.
+          python3 tools/idevice-webkit/check-slice.py "$slice" 02000080
+
+          # The only criterion for whether the shared-JSC status fix reached the
+          # slice: dylib_report.c writes the field name `sharedJscStatus` into
+          # the document, so the literal is in the string table of a slice built
+          # from that source and absent from the 2026-11-22 slice that predates
+          # it. Count it rather than grep for a nonzero exit, because the count
+          # is what the audit record below prints.
+          count="$(strings -a "$slice" | grep -c -x 'sharedJscStatus' || true)"
+          echo "sharedJscStatus occurrences in $slice: $count" | tee "$LOGS/sharedjsc.txt"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::$slice carries no sharedJscStatus field name, so the" \
+                 "M246 shared-JSC status fix is not in this slice" >&2
+            exit 1
+          fi
+
+      - name: Audit both slices
+        run: |
+          set -euo pipefail
+          report="$LOGS/slices.txt"
+          : > "$report"
+          for arch in arm64 arm64e; do
+            slice="tools/idevice-webkit/build/$arch/WebSafeWebKit.dylib"
+            {
+              echo "===== $arch: $slice"
+              echo "--- sha256"
+              shasum -a 256 "$slice"
+              echo "--- LC_BUILD_VERSION, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_INFO_ONLY, LC_RPATH, LC_ID_DYLIB"
+              # otool -l prints the raw load-command headers. The greps keep the
+              # audit file to the fields this job is accountable for; a missing
+              # LC_RPATH is expected, because build.sh passes no -rpath and the
+              # dylib is resolved by its absolute install name.
+              otool -l "$slice" |
+                grep -E 'cmd LC_(BUILD_VERSION|DYLD_CHAINED_FIXUPS|DYLD_INFO_ONLY|RPATH|ID_DYLIB)$' \
+                  -A 3 || true
+              echo "--- load command counts"
+              for command in LC_BUILD_VERSION LC_DYLD_CHAINED_FIXUPS LC_DYLD_INFO_ONLY LC_RPATH; do
+                printf '%s: %s\n' "$command" "$(otool -l "$slice" | grep -c "cmd $command$" || true)"
+              done
+              echo "--- minos"
+              otool -l "$slice" | grep -A 6 'cmd LC_BUILD_VERSION' | grep -E 'platform|minos|sdk' || true
+              echo "--- __init_offsets"
+              otool -l "$slice" | grep -A 4 '__init_offsets' || true
+              echo "--- strings sharedJscStatus"
+              printf 'count: %s\n' "$(strings -a "$slice" | grep -c -x 'sharedJscStatus' || true)"
+              echo
+            } >> "$report"
+          done
+          cat "$report"
+
+      - name: Upload the slices
+        uses: actions/upload-artifact@v4
+        with:
+          name: idevice-webkit-slices
+          path: |
+            tools/idevice-webkit/build/arm64/WebSafeWebKit.dylib
+            tools/idevice-webkit/build/arm64e/WebSafeWebKit.dylib
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload the audit record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: idevice-webkit-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Summarize
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "## idevice-webkit slices"
+            echo
+            if [ -f "$LOGS/slices.txt" ]; then
+              echo '```'
+              cat "$LOGS/slices.txt"
+              echo '```'
+            else
+              echo 'No audit record was written; the build or the audit step failed.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
