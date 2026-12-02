@@ -102,6 +102,7 @@ documented design choice or a known limit, never an oversight.
 | --- | --- | --- | --- | --- |
 | `--assume-ios` 不是 `MAJOR.MINOR` | rc=1 | rc=1 | 是 | `main()` 里的格式解析 |
 | `--output` 指向受保护路径 | rc=1 | rc=1 | 是 | `refuse_unprotected_output()` |
+| `--output` 本身是目录（有没有 `--force` 都一样） | rc=1 | rc=1 | 是 | `step_install()` 的 `isdir` 检查 |
 | `--output` 已存在且没给 `--force` | rc=1 | rc=1 | 是 | `step_install()` 的 `exists` 检查 |
 | `--output` 的父目录不是目录 | rc=5 | rc=5 | 是 | `refuse_missing_parent(output)` |
 | `--dyld` 不可读，或不是 thin 64 位 Mach-O | rc=1 | rc=1 | 是 | `MachO.load()` |
@@ -117,21 +118,26 @@ documented design choice or a known limit, never an oversight.
 | 源 dyld 没有 `getAMFI`，或有多个 | rc=2 | rc=2 | 是 | `step_patch()` |
 | `DOPA<version>\0` 超出 `LC_UUID` | rc=2 | rc=2 | 是 | `step_patch()` |
 | `--signer` 未给，或该路径不存在 | rc=0，记 NOTE | rc=4 | 否，有意 | `step_sign()` 的 `gap` |
+| `--signer` 存在但退出非 0；`MachOMerger` 存在但退出非 0 或不可执行 | rc=0 | rc=4 / rc=3 | 否，外部程序失败 | `execute()` |
 | 合并后是否丢掉 hook 符号 | 不判定 | rc=3 | 否，无法预判 | `step_merge()` 的 `missing` |
 | 产物签名、封印、`LC_UUID` 前缀是否合格 | 不判定 | rc=5（`--skip-verify` 时降为 0） | 否，无法预判 | `verify_output()` |
-| 工作目录与输出目录是否可写 | 不判定 | rc=5 | 否，无法预判 | `write_bytes()`、`from_scratch()`、`mkdir`、`macho.write()`、`os.replace()` |
+| 工作目录与输出目录是否可写，`os.replace` 是否成功 | 不判定 | rc=5 | 否，无法预判 | `write_bytes()`、`from_scratch()`、`mkdir`、`macho.write()`、`os.replace()` |
 
 The one row that passes in both branches without creating anything is the reason
 it is safe: `--apply` calls `mkdir(work, 0o700)` under a parent the dry run has
 already confirmed is a directory, so the only failures left are permission and
 exhaustion, which belong to the last row.
 
-The last four rows differ on purpose or by nature.
+The rows that differ do so on purpose or by nature.
 
 - **Missing signer**: a dry run's job is to show what steps 6 and 7 would do and
   where they would write, so the gap is recorded as a note and the run continues.
   `--apply` stops with exit 4, because an unsigned dyld cannot replace the in-use
   one. Making the dry run exit 4 would hide the rest of the plan.
+- **A program that exists but fails**: `--signer` present and exiting non-zero, or
+  `MachOMerger` present and exiting non-zero or not executable, is only visible
+  when it runs, so a dry run reports 0 and `--apply` reports 4 or 3. The direction
+  matches the missing-signer row: the dry run cannot see a child process's exit.
 - **Hook retention, signature validity, writability**: each one is a property of
   a result that does not exist until `--apply` builds it. A dry run can print the
   postconditions it will be held to — it does, for hooks — but not the answer.
@@ -139,6 +145,10 @@ The last four rows differ on purpose or by nature.
 `--output` pointed at an existing directory the user cannot write to is the
 writability row: exit 0 in a dry run and exit 5 under `--apply`, since the only
 reliable test is the write itself.
+
+`--output` that is itself a directory is not in that row: the shape is visible
+before anything is written, so both branches refuse it with exit 1 and the
+`pass another --output` message, whatever `--force` says.
 
 ## Prerequisites
 
@@ -308,6 +318,17 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   pairs; `nodir` was never created, the plain file was left as a file, and the
   0755 directory kept its mode with no entries. The sentinel stayed
   `55ee740f…` / 31 bytes and no `gen/dyld.new` was produced.
+- An `--output` that is itself a directory gives exit 1 with
+  `<path> is a directory; pass another --output` in both branches, with and
+  without `--force`; the directory is untouched and no `<path>.tmp` appears.
+  This used to reach `os.replace`, which failed with `cannot move …: Is a
+  directory` after a full-sized `<output>.tmp` had already landed beside the
+  output; that file was left behind while the run printed that it wrote nothing
+  outside the work directory.
+- A signer that exists but exits 7 is exit 0 in a dry run and exit 4
+  (`the resigner exited 7`) under `--apply`; a `MachOMerger` that exits 9 is
+  exit 0 and exit 3 (`MachOMerger exited 9`). Both directions match the missing
+  signer row in the table.
 - `--output` pointed at any protected path is refused with exit 1 before any step
   runs, and the file it named is unchanged afterwards:
   `gen/dyld` by its own path, through the `.fakelib/dyld` symlink, through a
@@ -325,8 +346,12 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   `55ee740f…` / 31 bytes, and the staging name was gone. A directory at the staging
   name instead stops the run with exit 5 and `cannot clear …dyld.new.tmp`, leaving
   no `gen/dyld.new` behind.
+- If the rename fails for any other reason, the staging file is removed and
+  the failure message says so (`cannot move …: <reason>; removed …tmp`). When even
+  the removal fails, the message names the file (`… was left behind: <reason>`)
+  instead of promising a clean tree.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 50 tests over synthetic
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 54 tests over synthetic
 Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
 special slots counted before `hashOffset`), the dyldhook name for all six platform
 combinations, the verifier (one image per refusal), the output guard (an `--output`
@@ -340,7 +365,9 @@ with the same exit status and message under `--apply` as in the dry run, and kee
 its mode, the work directory is created 0700, a missing output directory and a
 refused work directory fail in the dry run as well as under `--apply`, a work
 directory that does not exist yet under an existing directory passes the dry run
-and is not created by it, and a directory at a write's name exits 5 instead of
+and is not created by it, an `--output` that is a directory is refused by both
+branches before any byte is written, a rename that fails removes the staging file
+it wrote and says so, and a directory at a write's name exits 5 instead of
 raising), and the CLI contract (dry run writes nothing, platform is not guessed off
 a device, a signer that is not there stops `--apply`).
 

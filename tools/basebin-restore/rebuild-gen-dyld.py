@@ -793,6 +793,8 @@ def refuse_missing_parent(path, verb="write"):
 def step_install(run, merged, output, basebin, source, version, hooks, force, skip_verify):
     run.head("verify and write the result")
     refuse_unprotected_output(output, basebin, source)
+    if os.path.isdir(output):
+        raise Failure(1, "%s is a directory; pass another --output" % output)
     if os.path.exists(output) and not force:
         raise Failure(1, "%s already exists; pass --force to replace it" % output)
     refuse_missing_parent(output)
@@ -823,14 +825,41 @@ def step_install(run, merged, output, basebin, source, version, hooks, force, sk
                    % (signature.primary.code_slots, len(hooks)))
 
     staging = output + ".tmp"
-    written = macho.write(staging)
+    try:
+        written = macho.write(staging)
+    except Failure:
+        discard_staging(staging)
+        raise
+    publish(staging, output)
+    run.did(Write(output, written.device, written.inode))
+    return signature.primary.cdhash.hex()
+
+
+def publish(staging, output):
+    """Rename the finished result into place, leaving nothing behind on failure."""
     try:
         os.replace(staging, output)
     except OSError as error:
-        raise Failure(5, "cannot move %s to %s: %s"
-                      % (staging, output, error.strerror))
-    run.did(Write(output, written.device, written.inode))
-    return signature.primary.cdhash.hex()
+        raise Failure(5, "cannot move %s to %s: %s%s"
+                      % (staging, output, error.strerror, discard_staging(staging)))
+
+
+def discard_staging(path):
+    """Remove a partial `<output>.tmp`, and say what happened in the failure text.
+
+    The staging file sits beside `--output`, outside the work directory, so a run
+    that dies between writing it and renaming it would leave a full-sized file
+    where the failure message promises none. The removal is best effort: if it
+    fails too, the message has to name the file rather than claim the tree is
+    clean.
+    """
+    try:
+        os.unlink(path)
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return ""
+        return "; %s was left behind: %s" % (path, error.strerror)
+    return "; removed %s" % path
 
 
 def step_trustcache(run, basebin, cdhash):

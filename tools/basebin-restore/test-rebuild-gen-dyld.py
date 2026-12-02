@@ -15,6 +15,7 @@ Usage: python3 test-rebuild-gen-dyld.py
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.util
 import os
@@ -787,6 +788,74 @@ class OutputGuard(unittest.TestCase):
         self.assertIn(message, applied.stdout)
         self.assertNotIn("cannot stat", dry.stdout)
         self.assertNotIn("cannot stat", applied.stdout)
+
+    def test_dry_run_and_apply_agree_about_an_output_that_is_a_directory(self):
+        """`os.replace` onto a directory fails after the staging file is already
+        written, so both branches refuse the shape up front instead: same rc, and
+        no full-sized `<output>.tmp` left outside the work directory."""
+        self.prepare_apply()
+        output = self.output()
+        os.makedirs(output)
+        dry = self.dry(["--output", output, "--force"])
+        applied = self.apply(output, skip_verify=True)
+        self.assertEqual(dry.returncode, 1, dry.stdout)
+        self.assertEqual(applied.returncode, 1, applied.stdout)
+        message = "%s is a directory; pass another --output" % output
+        self.assertIn(message, dry.stdout)
+        self.assertIn(message, applied.stdout)
+        self.assertFalse(os.path.exists(output + ".tmp"),
+                         "a run left a staging file outside the work dir")
+        self.assertTrue(os.path.isdir(output), "the run replaced the caller's directory")
+
+    def test_a_failed_move_removes_the_staging_file_it_wrote(self):
+        """The staging file sits beside `--output`, so the failure message's promise
+        that nothing outside the work directory was written has to hold even when
+        the rename is the step that fails.
+
+        `os.replace` is made to fail here rather than through the CLI: the shape
+        that used to reach it (a directory at `--output`) is now refused before any
+        bytes are written, so a renaming fault is the only way to exercise it.
+        """
+        staging = os.path.join(self.directory.name, "staged.tmp")
+        output = os.path.join(self.directory.name, "staged")
+        with open(staging, "wb") as handle:
+            handle.write(b"x" * 10)
+        real_replace = os.replace
+        os.replace = lambda source, target: (_ for _ in ()).throw(
+            OSError(errno.EBUSY, os.strerror(errno.EBUSY)))
+        try:
+            with self.assertRaises(rebuild.Failure) as caught:
+                rebuild.publish(staging, output)
+        finally:
+            os.replace = real_replace
+        self.assertEqual(caught.exception.code, 5)
+        message = str(caught.exception)
+        self.assertIn("cannot move %s to %s" % (staging, output), message)
+        self.assertIn("; removed %s" % staging, message)
+        self.assertFalse(os.path.exists(staging), "the staging file outlived the failure")
+        self.assertFalse(os.path.exists(output))
+
+    def test_a_staging_file_that_cannot_be_removed_is_named_in_the_failure(self):
+        """Best effort: when even the unlink fails, the text must name the file
+        rather than claim the tree is clean."""
+        staging = os.path.join(self.directory.name, "unremovable.tmp")
+        os.makedirs(staging)
+        with open(os.path.join(staging, "keep"), "w") as handle:
+            handle.write("x")
+        message = rebuild.discard_staging(staging)
+        self.assertIn("%s was left behind" % staging, message)
+        self.assertTrue(os.path.isdir(staging))
+
+    def test_a_directory_at_the_staging_name_does_not_wait_for_the_move(self):
+        """`cannot clear` happens in `write_bytes()` before any bytes land, so the
+        staging name is checked for leftovers on that path too."""
+        self.prepare_apply()
+        output = self.output()
+        os.makedirs(output + ".tmp")
+        result = self.apply(output, skip_verify=True)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("cannot clear %s" % (output + ".tmp"), result.stdout)
+        self.assertFalse(os.path.exists(output), "the output was written anyway")
 
     def test_apply_reports_a_missing_output_directory_by_name(self):
         self.prepare_apply()
