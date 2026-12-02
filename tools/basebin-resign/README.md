@@ -123,21 +123,23 @@ cp $scripts/src/seccodesign.c .
 ./seccodesignc <file> com.apple.dyld 1
 ```
 
-`-arch arm64e` yields `cpusubtype=0x80000002`, a PAC-ABI arm64e binary of
-51616 bytes. `clang-16` is Procursus' build; its default target is
-`arm64-apple-ios16.0`, so the explicit `-arch` is what selects arm64e.
+`-arch arm64e` yields `cpusubtype=0x80000002`, a PAC-ABI arm64e binary that
+`clang` writes at 51616 bytes and `ldid -S` then re-signs to 51824 — the
+signature body changes shape, so the size moves with it. `clang-16` is
+Procursus' build; its default target is `arm64-apple-ios16.0`, so the explicit
+`-arch` is what selects arm64e.
 
 Two device constraints decide where this runs:
 
 - **`/tmp` is not executable.** The same signed binary run from
-  `/var/jb/tmp/rs1/seccodesignc` exits 0 and prints its usage; copied to
+  `/var/jb/tmp/rs1/seccodesignc` exits 2 and prints its usage; copied to
   `/tmp/rs1/` it dies with `Killed: 9`, rc=137. Build and run under `/var/jb`.
 - **A self-built binary needs its ad-hoc signature.** `ldid -S` is enough;
   `jbctl trustcache add` needs root and is not required for this binary.
 
 Usage is `seccodesignc <filePath> <identifier|-> <preserveMetadata:0|1>`, exit
-codes as in `resign_file()`: 0 ok, 1 signing failure, 201/202 creation failures.
-`-` omits `kSecCodeSignerIdentifier`.
+codes as in `resign_file()`: 0 ok, 1 signing failure, 2 usage, 201/202 creation
+failures. `-` omits `kSecCodeSignerIdentifier`.
 
 ## The signing knobs do not change the size
 
