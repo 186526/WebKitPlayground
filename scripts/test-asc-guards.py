@@ -11,11 +11,15 @@ The cases pin the ways the crash can come back and the ways the check could pass
   the unpatched file must fail, because that is the build whose UI process aborted;
   the patched file must pass;
   a guard that names the wrong selector must fail;
+  a guard anchored on the other presenter class must not satisfy this site, because both presenter
+  sites send the same selector;
   a fallback selector that 16.1 does not implement must fail, because it aborts like the send;
   a guard placed after the send must fail;
   a missing WebCore::buildClientDataJsonHash call must fail, because that fallback would hash nothing;
   a fallback that dereferences the Ref ( *clientDataJson ) must fail, because WTF::Ref has no
   operator* and nothing local compiles the file, so that class of error would otherwise reach CI;
+  a tree that already sends the identifier: form needs no patch, because the send pattern must not
+  match any initWithName:;
   the --needs-guard answers, including a file with none of the three functions (a 16.x tag).
 
 Usage: python3 scripts/test-asc-guards.py
@@ -31,6 +35,190 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 CHECK = SCRIPTS / "check-asc-selector-guards.py"
 PATCH = SCRIPTS.parent / "patches" / "ios16-asc-publickeycredential-selector-guards.patch"
+PRESENTER_PATCH = SCRIPTS.parent / "patches" / "ios16-asc-presenter-login-choice-guards.patch"
+
+# The 18.3 shapes of the two presenter branches and the AppleID placeholder, trimmed to the sends and
+# the statements around them. The functions start in column 0 and end at a column-0 brace, which is
+# the scoping the checker uses.
+PRESENTER_UNPATCHED = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
+        for (auto& response : responses) {
+            if (!response->name())
+                continue;
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            [loginChoices addObject:loginChoice.get()];
+        }
+        [m_presenter updateInterfaceWithLoginChoices:loginChoices.get()];
+        return;
+    }
+    if (source == WebAuthenticationSource::Local) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            [m_context addLoginChoice:loginChoice.get()];
+        }
+        m_delayedPresentation();
+        return;
+    }
+}
+
+void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult result)
+{
+    if (result == WebAuthenticationResult::Succeeded && m_credentialRequestHandler) {
+        m_credentialRequestHandler(adoptNS([WebKit::allocASCAppleIDCredentialInstance() initWithUser:@"" identityToken:adoptNS([[NSData alloc] init]).get() state:nil]).get(), nil);
+    }
+    [m_presenter dismissWithError:nil];
+}
+"""
+
+PRESENTER_PATCHED = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    RetainPtr<NSUUID> operationUUID = adoptNS([[NSUUID alloc] init]);
+    auto identifierForResponse = [] (const Ref<AuthenticatorAssertionResponse>& response) -> RetainPtr<id> {
+        return nullptr;
+    };
+
+    if (source == WebAuthenticationSource::External) {
+        auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
+        for (auto& response : responses) {
+            if (!response->name())
+                continue;
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            RetainPtr<ASCSecurityKeyPublicKeyCredentialLoginChoice> loginChoice;
+            if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
+                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            else if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:identifier:publicKeyCredentialOperationUUID:)]) {
+                auto identifier = identifierForResponse(response);
+                if (!identifier)
+                    continue;
+                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]);
+            } else
+                continue;
+            [loginChoices addObject:loginChoice.get()];
+        }
+        [m_presenter updateInterfaceWithLoginChoices:loginChoices.get()];
+        return;
+    }
+    if (source == WebAuthenticationSource::Local) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            RetainPtr<ASCPlatformPublicKeyCredentialLoginChoice> loginChoice;
+            if ([getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
+                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            else if ([getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:)]) {
+                auto identifier = identifierForResponse(response);
+                if (!identifier)
+                    continue;
+                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:operationUUID.get()]);
+            } else
+                continue;
+            [m_context addLoginChoice:loginChoice.get()];
+        }
+        m_delayedPresentation();
+        return;
+    }
+}
+
+void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult result)
+{
+    if (result == WebAuthenticationResult::Succeeded && m_credentialRequestHandler) {
+        m_credentialRequestHandler(adoptNS([WebKit::allocASCAppleIDCredentialInstance() initWithUser:@"" identityToken:adoptNS([[NSData alloc] init]).get() state:nil]).get(), nil);
+    }
+    [m_presenter dismissWithError:nil];
+}
+"""
+
+
+PRESENTER_UNPATCHED_BRACKETED = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
+        for (auto& response : responses) {
+            if (!response->name())
+                continue;
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:[response->displayName() copy] userHandle:userHandle.get()]);
+            [loginChoices addObject:loginChoice.get()];
+        }
+        [m_presenter updateInterfaceWithLoginChoices:loginChoices.get()];
+        return;
+    }
+    if (source == WebAuthenticationSource::Local) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:[response->displayName() copy] userHandle:userHandle.get()]);
+            [m_context addLoginChoice:loginChoice.get()];
+        }
+        m_delayedPresentation();
+        return;
+    }
+}
+"""
+
+
+PRESENTER_IDENTIFIER_THEN_STASH = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]), stash = [m_presenter userHandle:userHandle.get()];
+        }
+        return;
+    }
+}
+"""
+
+
+PRESENTER_BLOCK_LITERAL_ARGUMENT = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:^{ auto name = response->displayName(); return name; }() userHandle:userHandle.get()]);
+        }
+        return;
+    }
+}
+"""
+
+
+PRESENTER_IDENTIFIER_ONLY = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    RetainPtr<NSUUID> operationUUID = adoptNS([[NSUUID alloc] init]);
+    if (source == WebAuthenticationSource::External) {
+        for (auto& response : responses) {
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]);
+        }
+        return;
+    }
+}
+"""
+
 
 MODERN_ASSERTION = (
     "initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:"
@@ -286,8 +474,150 @@ def main():
         must_mention="anchors moved",
     )
 
+    # The presenter file. Its own patch has to carry the spellings the fixture uses, the same way the
+    # coordinator fixture is tied to its patch.
+    presenter_added = [
+        line[1:]
+        for line in PRESENTER_PATCH.read_text(encoding="utf8").splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    presenter_added_text = "\n".join(presenter_added)
+    for required in (
+        "instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)",
+        "instancesRespondToSelector:@selector(initWithName:displayName:identifier:publicKeyCredentialOperationUUID:)",
+        "instancesRespondToSelector:@selector(initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:)",
+        "identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:",
+        "identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:",
+        "NSClassFromString(@\"WBSPublicKeyCredentialIdentifier\")",
+        "adoptNS([[NSUUID alloc] init])",
+    ):
+        if required not in presenter_added_text:
+            raise AssertionError("presenter patch no longer adds %r" % required)
+
+    case("presenter unpatched fails", PRESENTER_UNPATCHED, 1, must_mention="initWithName:displayName:userHandle:")
+    case("presenter patched passes", PRESENTER_PATCHED, 0)
+
+    # Positive/negative pairs, one per new site.
+    security_key_wrong_guard = PRESENTER_PATCHED.replace(
+        "[getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]",
+        "[getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initAssertionPlaceholderChoice)]",
+        1,
+    )
+    case(
+        "presenter security-key guard names the wrong selector",
+        security_key_wrong_guard,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+
+    platform_wrong_fallback = PRESENTER_PATCHED.replace(
+        "identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:",
+        "identifier:(id)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:",
+        1,
+    )
+    case(
+        "presenter platform fallback is not the checked-in spelling",
+        platform_wrong_fallback,
+        1,
+        must_mention="initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:",
+    )
+
+    appleid_two_argument = PRESENTER_PATCHED.replace(
+        "initWithUser:@\"\" identityToken:adoptNS([[NSData alloc] init]).get() state:nil",
+        "initWithUser:@\"\" identityToken:adoptNS([[NSData alloc] init]).get()",
+        1,
+    )
+    case(
+        "presenter AppleID send without state: fails",
+        appleid_two_argument,
+        1,
+        must_mention="ASCAppleIDCredential",
+    )
+
+    case("presenter unpatched needs the patch", PRESENTER_UNPATCHED, 0, "--needs-guard")
+    case("presenter patched needs no patch", PRESENTER_PATCHED, 3, "--needs-guard")
+
+    # The two presenter sites send the same selector, so a guard found by selector name alone would
+    # let the security-key guard stand in for the platform one. Removing either site's own guard must
+    # fail, and the failure must name the site's class-anchored guard.
+    platform_guard_replaced = PRESENTER_PATCHED.replace(
+        "[getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]",
+        "(YES)",
+        1,
+    )
+    case(
+        "presenter platform guard replaced by YES fails",
+        platform_guard_replaced,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+    security_key_guard_replaced = PRESENTER_PATCHED.replace(
+        "[getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]",
+        "(YES)",
+        1,
+    )
+    case(
+        "presenter security-key guard replaced by YES fails",
+        security_key_guard_replaced,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+    case(
+        "presenter platform guard replaced by YES needs the patch",
+        platform_guard_replaced,
+        0,
+        "--needs-guard",
+    )
+
+    # A tree that already sends the identifier: form needs no patch: the old send pattern matched any
+    # initWithName: and would have demanded the patch here, hard-failing a precheck loop.
+    case(
+        "presenter identifier only needs no patch",
+        PRESENTER_IDENTIFIER_ONLY,
+        3,
+        "--needs-guard",
+    )
+
+    # The send pattern must survive a nested message send inside an argument. A pattern that stopped at
+    # the first `]` would read this unpatched tree as already guarded and wave it through the precheck.
+    case(
+        "presenter unpatched bracketed send fails",
+        PRESENTER_UNPATCHED_BRACKETED,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+    case(
+        "presenter unpatched bracketed send needs the patch",
+        PRESENTER_UNPATCHED_BRACKETED,
+        0,
+        "--needs-guard",
+    )
+
+    # The send pattern stops at the first `;`, so a statement that sends the identifier: form and
+    # then an unrelated `userHandle:` message before the semicolon reads as an unguarded send. That
+    # answer demands the patch where none fits, which is the safe direction; the case pins it so a
+    # later edit that makes the pattern stop earlier cannot turn the same shape into a silent pass.
+    case(
+        "presenter same-statement userHandle still needs the patch",
+        PRESENTER_IDENTIFIER_THEN_STASH,
+        0,
+        "--needs-guard",
+    )
+
+    # The other side of the semicolon boundary: a block literal inside an argument hides the send, so
+    # --needs-guard answers 3 and the patch's hunks then fail to apply and the loop skips it after
+    # echoing why. That shape is not covered, and this case pins the current answer so a pattern
+    # change that starts matching it has to be written down instead of quietly gaining coverage.
+    case(
+        "presenter block-literal argument is not matched, so no patch is demanded",
+        PRESENTER_BLOCK_LITERAL_ARGUMENT,
+        3,
+        "--needs-guard",
+    )
+
     failures = 0
     for name, source, expected, extra, mention in CASES:
+
         code, output = run(source, *extra)
         problems = []
         if code != expected:
