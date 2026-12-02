@@ -956,7 +956,10 @@ def run_check(layout, journal, state, target_reached_code, libraries_only):
     for line in describe_state(state):
         journal.line(line)
     if not state.jailbroken:
-        return 0
+        journal.line("%s does not exist, so the target state cannot be shown to be "
+                     "in place; a mistyped --jb reads the same way"
+                     % layout.basebin)
+        return target_reached_code
     libraries_ok = all(state.library_ok(name) for name, _size, _sha in RESTORED_FILES)
     if libraries_only:
         return 0 if libraries_ok else target_reached_code
@@ -1054,6 +1057,7 @@ def run_rollback(layout, journal, args):
         swap_into_place(staged, live_path, previous_name, keep_previous=False)
 
     restored = []
+    unrecovered = []
 
     for name, expected_size, expected_sha in RESTORED_FILES:
         previous_path = layout.previous_file(name)
@@ -1070,11 +1074,26 @@ def run_rollback(layout, journal, args):
             swap(staged, live_path, previous_path + ".rolled-forward", name)
             restored.append(name)
         else:
-            journal.line("%s: no copy in %s; skipping" % (name, layout.previous))
+            live_blob = read_optional(live_path)
+            factory_size, factory_sha = pinned_expectation(name, FACTORY_FILES)
+            if live_blob is not None and len(live_blob) == factory_size \
+                    and digest_of(live_blob) == factory_sha:
+                journal.line("%s: no copy in %s, but the live file already holds the "
+                             "factory bytes, so there is nothing to restore"
+                             % (name, layout.previous))
+                restored.append(name)
+                continue
+            unrecovered.append(name)
 
-    if not restored:
+    # Per-name fallback: a run that parked only some of the files (the shape a
+    # failed restore leaves) still rolls the rest back from the factory tar.
+    if unrecovered:
         tar_paths = factory_tar_candidates(layout, args.factory_tar)
+        still_unrecovered = []
         for name, expected_size, expected_sha in FACTORY_FILES:
+            if name not in unrecovered:
+                continue
+            journal.line("%s: no copy in %s" % (name, layout.previous))
             blob = None
             for tar_path in tar_paths:
                 candidate = read_tar_member(tar_path, name)
@@ -1084,7 +1103,8 @@ def run_rollback(layout, journal, args):
                     journal.line("%s: factory bytes from %s" % (name, tar_path))
                     break
             if blob is None:
-                journal.line("%s: no factory bytes found; left as it is" % name)
+                journal.line("%s: no factory bytes found either" % name)
+                still_unrecovered.append(name)
                 continue
             if args.dry_run:
                 journal.line("dry run: would stage and swap %s" % name)
@@ -1094,6 +1114,7 @@ def run_rollback(layout, journal, args):
             swap(staged, layout.basebin_file(name),
                  layout.previous_file(name + ".factory"), name)
             restored.append(name)
+        unrecovered = still_unrecovered
 
     if os.path.exists(layout.gen_dyld_old):
         if live_dyld_swap_allowed(journal, "gen/dyld rollback"):
@@ -1110,6 +1131,13 @@ def run_rollback(layout, journal, args):
                                 keep_previous=True)
     else:
         journal.line("gen/dyld: no gen/dyld.old, so gen/dyld is left as it is")
+
+    if unrecovered:
+        journal.line("rollback incomplete: %s could not be recovered from %s or from "
+                     "a factory tar, so the scene is left as it is for inspection"
+                     % (", ".join(unrecovered), layout.previous))
+        raise Refused(4, "rollback could not recover %d of the three files"
+                      % len(unrecovered))
 
     journal.line("rollback done. Unload the job so it does not run again: "
                  "launchctl bootout system/%s" % JOB_LABEL)

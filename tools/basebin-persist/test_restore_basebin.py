@@ -18,7 +18,7 @@ The cases are the ones that decide whether a boot-time daemon is safe to ship:
     parked
   * a second run with the patched state already in place -> exit 0, no write
     (checked by inode and mtime, not by the script's own report)
-  * no source at all -> exit 4 and both live files untouched
+  * no source at all -> exit 4 and all three live files untouched
   * a source that is the right size and the wrong bytes (the hybrid tar shape)
     -> exit 4, and the message names the digest it saw
   * a read-only log directory -> exit 0, the restore still happens
@@ -497,6 +497,7 @@ def main(argv):
     root = Root(os.path.join(work, "case8a"))
     root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
     root.put_factory("systemhook.dylib")
+    write(root.live("basebin.tc"), factory_tc)
     make_source_tar(root, hook_blob, system_blob, patched_tc)
     code, _ = invoke(root)
     patched_live = open(root.live("dyldhook_merge.arm64e.iOS16-17.dylib"), "rb").read()
@@ -519,22 +520,24 @@ def main(argv):
     #     so the rollback falls back to the tar, and that leg must be dry too.
     case = Case("rollback --dry-run from the factory tar")
     root = Root(os.path.join(work, "case8c"))
-    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
-    root.put_factory("systemhook.dylib")
     factory_tar = os.path.join(root.documents, "factory.tar")
     with tarfile.open(factory_tar, "w") as archive:
-        for name in ("dyldhook_merge.arm64e.iOS16-17.dylib", "systemhook.dylib",
-                     "basebin.tc"):
+        for name, blob in (("dyldhook_merge.arm64e.iOS16-17.dylib",
+                            synthetic_macho(HOOK_NAMES, b"\x02")),
+                           ("systemhook.dylib", synthetic_systemhook(b"\x03")),
+                           ("basebin.tc", factory_tc)):
             staged = os.path.join(root.base, name)
-            write(staged, open(root.live(name), "rb").read()
-                  if name != "basebin.tc" else factory_tc)
+            write(staged, blob)
             archive.add(staged, arcname="basebin/" + name)
             os.unlink(staged)
+    # A fully patched tree with no parked copy is the state the fallback exists
+    # for; with the tree already factory there would be nothing to restore.
+    root.put_patched_all(hook_blob, system_blob, patched_tc)
     os.makedirs(root.staging, exist_ok=True)
     write(os.path.join(root.staging, "unrelated-mark"), b"keep me")
     live_before = {name: digest_of(open(root.live(name), "rb").read())
                    for name in ("dyldhook_merge.arm64e.iOS16-17.dylib",
-                                "systemhook.dylib")}
+                                "systemhook.dylib", "basebin.tc")}
     staging_before = sorted(os.listdir(root.staging))
     code, output = invoke(root, "--rollback", "--dry-run", "--factory-tar", factory_tar)
     case.held(code == 0, "exit %d\n%s" % (code, output))
@@ -566,6 +569,7 @@ def main(argv):
     root = Root(os.path.join(work, "case8b"))
     root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
     root.put_factory("systemhook.dylib")
+    write(root.live("basebin.tc"), factory_tc)
     root.put_live_dyld(())
     make_source_tar(root, hook_blob, system_blob, patched_tc)
     code, _ = invoke(root)
@@ -699,6 +703,69 @@ def main(argv):
               "a file was replaced despite the trustcache refusal")
     case.held(not os.path.exists(os.path.join(root2.previous, "systemhook.dylib")),
               "a previous copy was parked despite the trustcache refusal")
+    cases.append(case)
+
+    # 11. a rollback from a partially filled previous/: the shape a restore
+    #     that failed on its later files leaves.  The files with no parked copy
+    #     must come from the factory tar one by one; the run must not print
+    #     "rollback done" for a rollback that left part of the tree patched.
+    case = Case("rollback completes a partial previous/ from the factory tar")
+    root = Root(os.path.join(work, "case11"))
+    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
+    root.put_factory("systemhook.dylib")
+    root.put_live_dyld(())
+    os.makedirs(root.previous, exist_ok=True)
+    write(os.path.join(root.previous, "systemhook.dylib"),
+          open(root.live("systemhook.dylib"), "rb").read())
+    factory_tar = os.path.join(root.documents, "partial-factory.tar")
+    with tarfile.open(factory_tar, "w") as archive:
+        for name in ("dyldhook_merge.arm64e.iOS16-17.dylib", "systemhook.dylib",
+                     "basebin.tc"):
+            staged = os.path.join(root.base, name)
+            write(staged, factory_tc if name == "basebin.tc"
+                  else open(root.live(name), "rb").read())
+            archive.add(staged, arcname="basebin/" + name)
+            os.unlink(staged)
+    root.put_patched_all(hook_blob, system_blob, patched_tc)
+    code, output = invoke(root, "--rollback", "--factory-tar", factory_tar)
+    case.held(code == 0, "exit %d, expected 0\n%s" % (code, output))
+    case.held(open(root.live("dyldhook_merge.arm64e.iOS16-17.dylib"), "rb").read()
+              == synthetic_macho(HOOK_NAMES, b"\x02"),
+              "the dyldhook was not rolled back from the factory tar")
+    case.held(open(root.live("basebin.tc"), "rb").read() == factory_tc,
+              "the trustcache was not rolled back from the factory tar")
+    case.held("no factory bytes found either" not in output,
+              "a parked-or-tar member was reported as unrecoverable\n%s" % output)
+    cases.append(case)
+
+    # 11b. when neither previous/ nor a factory tar can supply a member, the
+    #      run must say which one and exit non-zero, not print "rollback done".
+    case = Case("rollback refuses to call a partial rollback done")
+    root = Root(os.path.join(work, "case11b"))
+    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
+    root.put_factory("systemhook.dylib")
+    root.put_live_dyld(())
+    os.makedirs(root.previous, exist_ok=True)
+    write(os.path.join(root.previous, "systemhook.dylib"),
+          open(root.live("systemhook.dylib"), "rb").read())
+    root.put_patched_all(hook_blob, system_blob, patched_tc)
+    code, output = invoke(root, "--rollback")
+    case.held(code == 4, "exit %d, expected 4\n%s" % (code, output))
+    case.held("rollback done" not in output,
+              "a partial rollback printed the success line\n%s" % output)
+    case.held("dyldhook_merge.arm64e.iOS16-17.dylib" in output
+              and "basebin.tc" in output,
+              "the refusal does not name the files it could not recover\n%s" % output)
+    cases.append(case)
+
+    # 12. --check against a --jb that has no basebin must not exit 0: a mistyped
+    #     root would otherwise pass the install gate in README step 3.
+    case = Case("--check refuses a missing basebin")
+    root = Root(os.path.join(work, "case12"))
+    shutil.rmtree(root.basebin)
+    code, output = invoke(root, "--check", "--libraries-only")
+    case.held(code == 3, "missing basebin, --libraries-only: exit %d, expected 3\n%s"
+              % (code, output))
     cases.append(case)
 
     failures = 0
