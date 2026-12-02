@@ -36,7 +36,6 @@ import ctypes
 import errno
 import hashlib
 import os
-import stat
 import struct
 import subprocess
 import sys
@@ -451,9 +450,10 @@ def prepare_work_dir(work):
 
     The default sits under world-writable `/private/var/tmp`, so a directory
     another user created there, or a symlink pointing anywhere, would redirect
-    every file this run writes. A run that owns the directory and a mode of 0700
-    is the only state this accepts; anything that already exists is checked
-    rather than adopted.
+    every file this run writes. Anything that already exists is checked rather
+    than adopted: it must be a directory, owned by this uid, with mode 0700. The
+    mode is compared, never rewritten, because the caller may legitimately have
+    named a directory that other things also use.
     """
     try:
         os.mkdir(work, 0o700)
@@ -469,7 +469,10 @@ def prepare_work_dir(work):
     if owner != os.geteuid():
         raise Failure(5, "%s is owned by uid %d, not by this run's uid %d"
                       % (work, owner, os.geteuid()))
-    os.chmod(work, 0o700)
+    mode = os.stat(work).st_mode & 0o777
+    if mode != 0o700:
+        raise Failure(5, "%s exists with mode %04o, not 0700; pass another --work-dir"
+                      % (work, mode))
 
 
 def execute(command, code, what, timeout):
@@ -756,11 +759,24 @@ def refuse_unprotected_output(output, basebin, source):
             raise Failure(1, "--output resolves to %s, which is %s" % (path, reason))
 
 
+def refuse_missing_parent(path):
+    """A missing parent fails the write itself, so the dry run must report it too.
+
+    Nothing here creates directories: the caller owns the layout, and `--apply`
+    cannot stand in for a `mkdir` it was never told to make.
+    """
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(parent):
+        raise Failure(5, "cannot write %s: its directory %s is not a directory"
+                      % (path, parent))
+
+
 def step_install(run, merged, output, basebin, source, version, hooks, force, skip_verify):
     run.head("verify and write the result")
     refuse_unprotected_output(output, basebin, source)
     if os.path.exists(output) and not force:
         raise Failure(1, "%s already exists; pass --force to replace it" % output)
+    refuse_missing_parent(output)
     if not run.apply_changes:
         run.detail("checks", "identifier com.apple.dyld, the seal over every page, the "
                              "getAMFI body, the LC_UUID prefix, and all %d hook symbols"
@@ -854,8 +870,10 @@ def main(argv):
     parser.add_argument("--force", action="store_true",
                         help="replace the output file if it already exists")
     parser.add_argument("--skip-verify", action="store_true",
-                        help="write the result without the verification step; only for "
-                             "exercising a failure path in a test")
+                        help="write the result even when verification finds problems; "
+                             "the problems are still printed. Only for exercising a "
+                             "failure path in a test, never for a result you intend to "
+                             "install")
     args = parser.parse_args(argv)
 
     basebin = os.path.abspath(args.basebin)

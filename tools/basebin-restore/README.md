@@ -47,11 +47,12 @@ On the device, as a user that can read the basebin tree:
 | `--basebin` | `/var/jb/basebin` | basebin root |
 | `--dyld` | `<basebin>/gen/dyld.orig` | source dyld |
 | `--output` | `<basebin>/gen/dyld.new` | where the verified result is written |
-| `--work-dir` | `/tmp/basebin-restore` | intermediates: `dyld.inflight`, `dyld.merged`; created 0700 and refused if it exists as a symlink or belongs to another user |
+| `--work-dir` | `/tmp/basebin-restore` | intermediates: `dyld.inflight`, `dyld.merged`; created 0700, and an existing one is refused unless it is a directory owned by this user with mode exactly 0700 |
 | `--signer` | first of four known paths | program standing in for `resign_file()` |
 | `--python` | `/var/jb/usr/bin/python3` | interpreter used for a `.py` signer |
 | `--force` | off | replace `--output` if it exists |
 | `--assume-ios` | off | rehearsal only: use this iOS version instead of `kern.osproductversion` |
+| `--skip-verify` | off | write the result even when verification finds problems, which are still printed; only for exercising a failure path in a test, never for a result you intend to install |
 
 Exit status follows the return codes `basebin_generate_internal()` uses, so a
 failure is attributable to one step:
@@ -75,10 +76,16 @@ entry planted there is dropped rather than followed. The two paths a child proce
 fills — `dyld.merged` for `MachOMerger` and the signer — are cleared with the same
 call before the child runs. Because `--work-dir` defaults to `/tmp/basebin-restore`
 under the world-writable `/private/var/tmp`, the directory is created with mode
-0700, and an existing one is refused when it is a symlink, is not a directory, or
-belongs to another user. A path that cannot be created that way exits 5 instead of
-raising, so a directory sitting at `dyld.inflight` is an attributable failure and
-not a traceback.
+0700, and an existing one is refused when it is a symlink, is not a directory,
+belongs to another user, or has any mode other than 0700. Its mode is compared and
+never rewritten, because a caller can legitimately name a directory other things
+also use. A path that cannot be created that way exits 5 instead of raising, so a
+directory sitting at `dyld.inflight` is an attributable failure and not a
+traceback.
+
+`--output`'s directory is checked in both branches: nothing creates it, so a dry
+run reports a missing or non-directory parent with exit 5, the same verdict
+`--apply` reaches.
 
 ## Prerequisites
 
@@ -242,7 +249,7 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   runs, and the file it named is unchanged afterwards:
   `gen/dyld` by its own path, through the `.fakelib/dyld` symlink, through a
   relative path and through a dangling link all give the same refusal with the
-  31-byte sentinel's sha256 `3e372ccd…` unchanged; `gen/dyld.orig` stays at
+  31-byte sentinel (31 `A`s) at sha256 `55ee740f…` unchanged; `gen/dyld.orig` stays at
   `7eb2e72f…` / 926240 bytes, including when `--dyld` names a different file. The
   default `gen/dyld.new` is still written, and reproduces `486620f0…` byte for
   byte.
@@ -256,7 +263,7 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   name instead stops the run with exit 5 and `cannot clear …dyld.new.tmp`, leaving
   no `gen/dyld.new` behind.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 41 tests over synthetic
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 44 tests over synthetic
 Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
 special slots counted before `hashOffset`), the dyldhook name for all six platform
 combinations, the verifier (one image per refusal), the output guard (an `--output`
@@ -264,9 +271,10 @@ reaching the loader through its own path, the `.fakelib` symlink, a relative pat
 or a dangling link, or reaching the source, the one-time source copy or the
 rollback copy, is refused and the file is left alone), the write guard (a link
 planted at `dyld.inflight`, `dyld.merged` or `<output>.tmp` is dropped rather than
-followed, a work directory that is a symlink or another user's is refused, the work
-directory is created 0700, and a directory at a write's name exits 5 instead of
-raising), and the CLI contract (dry run writes nothing, platform is not guessed off
+followed, a work directory that is a symlink, another user's or not 0700 is refused
+and keeps its mode, the work directory is created 0700, a missing output directory
+fails in the dry run as well as under `--apply`, and a directory at a write's name
+exits 5 instead of raising), and the CLI contract (dry run writes nothing, platform is not guessed off
 a device, a signer that is not there stops `--apply`).
 
 **Not verified:** that the kernel admits a dyld whose cdhash was added through

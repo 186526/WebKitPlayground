@@ -619,7 +619,7 @@ class OutputGuard(unittest.TestCase):
         loader_before = self.sha(self.in_use)
         self.prepare_apply()
         work = self.work()
-        os.makedirs(work)
+        os.makedirs(work, 0o700)
         os.symlink(self.in_use, os.path.join(work, "dyld.inflight"))
         result = self.apply(self.output(), work=work, skip_verify=True)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -634,7 +634,7 @@ class OutputGuard(unittest.TestCase):
         loader_before = self.sha(self.in_use)
         self.prepare_apply()
         work = self.work()
-        os.makedirs(work)
+        os.makedirs(work, 0o700)
         os.symlink(self.in_use, os.path.join(work, "dyld.merged"))
         result = self.apply(self.output(), work=work, skip_verify=True)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -644,7 +644,7 @@ class OutputGuard(unittest.TestCase):
 
     def test_a_work_dir_another_user_owns_is_refused(self):
         work = self.work()
-        os.makedirs(work)
+        os.makedirs(work, 0o700)
         real_geteuid = os.geteuid
         os.geteuid = lambda: real_geteuid() + 1
         try:
@@ -673,9 +673,49 @@ class OutputGuard(unittest.TestCase):
         self.assertEqual(os.listdir(elsewhere), [],
                          "the intermediates were written through the symlink")
 
+    def test_an_existing_work_dir_keeps_its_mode_and_is_refused_instead(self):
+        """The caller may have named a directory other things use; rewriting its
+        mode would narrow access the run has no business changing."""
+        self.prepare_apply()
+        work = self.work()
+        os.makedirs(work, 0o755)
+        result = self.apply(self.output(), work=work)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("exists with mode 0755, not 0700", result.stdout)
+        self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o755,
+                         "the mode of the caller's directory was rewritten")
+        self.assertEqual(os.listdir(work), [], "the run wrote into the directory")
+
+    def test_apply_reports_a_missing_output_directory_by_name(self):
+        self.prepare_apply()
+        missing = os.path.join(self.basebin, "nodir", "dyld.new")
+        result = self.apply(missing, skip_verify=True)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("its directory %s is not a directory" % os.path.dirname(missing),
+                      result.stdout)
+        self.assertFalse(os.path.exists(os.path.dirname(missing)),
+                         "the run created the directory it was told not to")
+
+    def test_dry_run_and_apply_agree_about_a_missing_output_directory(self):
+        """The dry run promises it answers "can this device rebuild now", so it has
+        to reach the same verdict as the path that would actually write."""
+        self.prepare_apply()
+        missing = os.path.join(self.basebin, "nodir", "dyld.new")
+        dry = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--output", missing, "--work-dir", self.work(),
+             "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertIn("not a directory", dry.stdout)
+        applied = self.apply(missing, skip_verify=True)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        self.assertIn("not a directory", applied.stdout)
+
     def test_a_directory_at_the_inflight_name_is_a_failure_not_a_traceback(self):
         self.prepare_apply()
         work = self.work()
+        os.makedirs(work, 0o700)
         os.makedirs(os.path.join(work, "dyld.inflight"))
         result = self.apply(self.output(), work=work)
         self.assertEqual(result.returncode, 5, result.stdout)
