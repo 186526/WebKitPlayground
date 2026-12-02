@@ -82,7 +82,9 @@ static const void *image_header_at(const char *path) {
 }
 ```
 
-`text_equal` 是逐字节的 `strcmp` 语义（`src/textkit.c`）。`name` 来自 `dladdr` 的 `dli_fname`，也就是第 2.2 节那张表里的登记路径；`path` 来自 `load_chain_paths[]`，也就是第 2.1 节的 `/var/jb/...`。**两串从第 1 个字节之后就开始不同，七次循环七次不等，`image_header_at` 对每一步都返回 `NULL`，`run_step` 于是不写 uuid——留下空字符串。** 这条链路是纯源码推断，但两端输入都已在设备上实测，因此判为**已确证**。
+`text_equal` 是逐字节的 `strcmp` 语义（`src/textkit.c`）。`name` 来自 `dladdr` 的 `dli_fname`，也就是第 2.2 节那张表里的登记路径；`path` 来自 `load_chain_paths[]`，也就是第 2.1 节的 `/var/jb/...`。**两串从 `/var/jb` 与 `/private` 开始就不同，七次循环七次不等，`image_header_at` 对每一步都返回 `NULL`，`run_step` 于是不写 uuid——留下空字符串。**
+
+这条结论两端都有设备读数：第 2.1 节是 `dlopen` 收到的文本与 `realpath` 的解析结果，第 2.2 节是 dyld 实际登记的路径。修复后的反向验证见第 5.3 节：同一段代码、同一个进程形态下七步 uuid 全部非空，且与 `image list` 的七项逐条相同。**修复前后各测一次，这是对照实验，不是单次观察。**
 
 ### 2.4 为什么当初没发现
 
@@ -92,7 +94,7 @@ static const void *image_header_at(const char *path) {
 
 第 2.2 节表里七个 `LC_UUID` 与仓库文档里反复引用的那组不同（`787DFAB1-...` 对 WebKit、`39762ECD-...` 对 JavaScriptCore）。读文件本身复核，`/var/jb/Library/Frameworks/WebKit.framework/Info.plist` 的 `CFBundleVersion` 是 `620.2.4.10.8+`、`CFBundleShortVersionString` 是 `620+`，JavaScriptCore 也是 `620.2.4.10.8+`。`build-state.md:1104` 记过同一个 UUID `3C7CFBA2-...` 与同一个版本串，说明设备上这批文件在 2026-11-29 已经换过一次。
 
-因此本文的验收判据不写成「必须等于 `787DFAB1-...`」，而写成任务给的第二条：**非空，且不等于 16.1 的 `743EAFB4-D052-3C44-9307-9246B559B7C0`**。同一个文件在磁盘上的 `LC_UUID` 与它在进程里的登记项相同（第 2.2 节表与本节 `Info.plist` 读数交叉核对），所以「非空且不等于 16.1」这一条同时证明了两件事：读到了镜像，且读到的是 `/var/jb` 那一代。
+因此本文的验收判据不写成「必须等于 `787DFAB1-...`」，而写成任务给的第二条：**非空，且不等于 16.1 的 `743EAFB4-D052-3C44-9307-9246B559B7C0`**。第 5.3 节两条都成立：七步全非空，第 7 步是 `3C7CFBA2-...`。同一份记录里的 `systemWebKitUuid` 仍是 16.1 的 `743EAFB4-...`，两者不同，所以这一条同时证明了两件事：读到了镜像，且读到的是 `/var/jb` 那一代，不是应用自己链的系统那份。
 
 ---
 
@@ -181,9 +183,18 @@ Architectures in the fat file: sign/WebSafeWebKitFilter.fat.dylib are: arm64 arm
 
 ### 5.2 安装
 
-安装位置 `/var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib` 属于 `root:wheel`，目录 `/var/jb/usr/lib/TweakInject` 是 `drwxr-xr-x root wheel`，`mobile` 无写权限，`sudo -n` 返回 `sudo: a password is required`。**本轮没有执行这次安装**，原因是没有提权口令，按仓库惯例口令不写进任何文件。原文件已按要求备份，备份路径与校验见报告。
+安装位置 `/var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib` 属于 `root:wheel`，目录 `/var/jb/usr/lib/TweakInject` 是 `drwxr-xr-x root wheel`，`mobile` 无写权限，`sudo -n` 返回 `sudo: a password is required`。这次安装由塔执行，命令形状就是下面这条；本 worker 没有提权口令，没有自行安装。
 
-安装命令（有 root 时照抄即可，`<密码>` 由人填入、不落盘）：
+装完的读数（塔在设备上读，本 worker 复核一致）：
+
+```
+-rwxr-xr-x 1 root wheel 170544 Dec  3 05:09 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib
+2fca4e5f48e508994d571c340a9b4516f18f03a9399e73356fd2bc436448eb93
+```
+
+这个 sha256 与第 5.1 节产出的 `/var/mobile/Documents/m262/sign/WebSafeWebKitFilter.fat.dylib` 逐位相同。
+
+安装命令（`<密码>` 由执行人输入、不落盘）：
 
 ```sh
 ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documents/m262/sign/WebSafeWebKitFilter.fat.dylib /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chown root:wheel /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chmod 755 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib'
@@ -191,21 +202,48 @@ ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documen
 
 原文件备份（已执行、已核对 sha256 逐位相同）：
 
-```sh
-cp /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib /var/mobile/Documents/webSafe-<时间戳>.dylib
+```
+/var/mobile/Documents/webSafe-1796245529.dylib   170464 字节
+f4340c9ccb6358cbcd6b92ddbb35f91d5ca99c81cae47bd76905f7d3138ccd5a
 ```
 
-回滚就是把备份拷回去，再重复 `chown root:wheel` 与 `chmod 755`。
-
-### 5.3 读数
-
-装好之后由人打开一次 Chrome 或 Safari（`uiopen --url` 只会交给 Chrome；Safari 无法从命令行导航），随后读：
+回滚就是把备份拷回去，再重复 `chown root:wheel` 与 `chmod 755`：
 
 ```sh
-cat /var/jb/var/mobile/Library/Preferences/com.websafe.idevice.plist
+ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documents/webSafe-1796245529.dylib /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chown root:wheel /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chmod 755 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib'
 ```
 
-验收判据：`chain` 数组七项 `uuid` 全部非空，第 7 项（WebKit）不等于 `743EAFB4-D052-3C44-9307-9246B559B7C0`。**这一步本轮没有执行**，上面是照抄即可的命令。
+### 5.3 读数：修复后七步的 uuid
+
+装好之后重启一次 Chrome（`killall -9 Chrome`，再 `uiopen "googlechrome://open?url=http://127.0.0.1/"`），因为已在运行的进程里那份 dylib 是旧的、构造函数不会再跑一遍；随后读 plist。2026-12-03 05:15 的 `com.websafe.idevice.plist` 原文（`bundleId = com.google.chrome.ios`，`timestamp = 1796246133`，`chainLoaded = 7`，`chainStopped = 0`）：
+
+| index | path | loaded | images | uuid |
+| --- | --- | --- | --- | --- |
+| 1 | `/var/jb/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore` | `true` | 1 | `39762ECD-9C3A-33CD-971F-62C61DFEBDD7` |
+| 2 | `/var/jb/usr/lib/libwebrtc.dylib` | `true` | 1 | `B22027E7-83B0-395C-9CDC-2FD3059FAB14` |
+| 3 | `/var/jb/usr/lib/libANGLE-shared.dylib` | `true` | 1 | `277DB473-669B-3F0D-857A-DF23FEFA73D3` |
+| 4 | `/var/jb/Library/Frameworks/WebCore.framework/WebCore` | `true` | 3 | `06CB6C38-5FA3-3847-909C-7857DABDF5DA` |
+| 5 | `/var/jb/Library/Frameworks/WebKitLegacy.framework/WebKitLegacy` | `true` | 1 | `0F34B28D-8E19-37F4-8303-8735478A0AFC` |
+| 6 | `/var/jb/Library/Frameworks/WebGPU.framework/WebGPU` | `true` | 0 | `0326BC20-52D9-32C2-9C5B-22E5F38D7F93` |
+| 7 | `/var/jb/Library/Frameworks/WebKit.framework/WebKit` | `true` | 2 | `3C7CFBA2-BA3D-3EA1-8C0A-C98AACBAA9D0` |
+
+**七步全部非空，且第 7 步与 16.1 的 `743EAFB4-D052-3C44-9307-9246B559B7C0` 不同**，两条验收判据都成立。
+
+同一时刻对重启后的 Chrome（pid 10842）跑 `lldb -b -o "process attach --pid 10842" -o "image list -f -u" -o detach -o quit`，七条登记项：
+
+```
+[901] <PREBOOT>/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore 39762ECD-9C3A-33CD-971F-62C61DFEBDD7
+[902] <PREBOOT>/usr/lib/libwebrtc.dylib                                     B22027E7-83B0-395C-9CDC-2FD3059FAB14
+[903] <PREBOOT>/usr/lib/libANGLE-shared.dylib                               277DB473-669B-3F0D-857A-DF23FEFA73D3
+[904] <PREBOOT>/Library/Frameworks/WebCore.framework/WebCore                06CB6C38-5FA3-3847-909C-7857DABDF5DA
+[905] <PREBOOT>/Library/Frameworks/WebGPU.framework/WebGPU                  0326BC20-52D9-32C2-9C5B-22E5F38D7F93
+[907] <PREBOOT>/Library/Frameworks/WebKitLegacy.framework/WebKitLegacy      0F34B28D-8E19-37F4-8303-8735478A0AFC
+[908] <PREBOOT>/Library/Frameworks/WebKit.framework/WebKit                  3C7CFBA2-BA3D-3EA1-8C0A-C98AACBAA9D0
+```
+
+七行的 uuid 与 plist 七项逐条相同，说明报告读到的是进程里真实在跑的镜像，而不是磁盘上的字节。**这是本修复的验收证据：修复前同一份 plist 的七项全为空串，修复后七项与进程登记项一一对应。**
+
+同一份记录里另外两项读数：`systemWebKitUuid = 743EAFB4-D052-3C44-9307-9246B559B7C0`（16.1，系统的），`matchVia = classes`，`stage = 7`，`sharedJscStatus = performed`，`selfError` 为空。七步的 uuid 集合与系统那一组的 WebKit 项不同，这正是「七步链读到的是 `/var/jb` 那一代」的判据。
 
 ---
 
