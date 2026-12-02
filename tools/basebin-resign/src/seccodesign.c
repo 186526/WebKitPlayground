@@ -7,8 +7,8 @@
  * 25600). This program is the same call compiled as a CLI so the difference can
  * be reproduced and measured off the device.
  *
- * The call sequence, the parameters dictionary and the return codes come from
- * Dopamine's codesign.m resign_file(): SecCodeSignerCreate with
+ * The call sequence and the parameters dictionary come from Dopamine's
+ * codesign.m resign_file(): SecCodeSignerCreate with
  * kSecCodeSignerIdentity = kCFNull (ad-hoc) and an optional
  * kSecCodeSignerPreserveMetadata mask, then SecStaticCodeCreateWithPathAndAttributes,
  * then SecCodeSignerAddSignatureWithErrors.
@@ -19,8 +19,9 @@
  *   seccodesign <filePath> <identifier|-> <preserveMetadata:0|1>
  *
  * `-` as the identifier leaves kSecCodeSignerIdentifier out of the parameters.
- * Exit status follows resign_file(): 0 ok, 1 signing failure, 201/202 creation
- * failures.
+ * Exit status is this tool's own mapping: 0 ok, 1 signing failure, 2 usage,
+ * 201/202 creation failures. resign_file() itself returns 0/201/202/203, and
+ * 200 when signing fails.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
@@ -87,7 +88,7 @@ int main(int argc, char **argv)
 	if (preserve_metadata) {
 		SecPreserveFlags mask = kSecCSPreserveIdentifier | kSecCSPreserveRequirements |
 		                        kSecCSPreserveEntitlements | kSecCSPreserveResourceRules;
-		CFNumberRef mask_value = CFNumberCreate(NULL, kCFNumberSInt64Type, &mask);
+		CFNumberRef mask_value = CFNumberCreate(NULL, kCFNumberSInt32Type, &mask);
 		CFDictionarySetValue(parameters, kSecCodeSignerPreserveMetadata, mask_value);
 		CFRelease(mask_value);
 	}
