@@ -43,8 +43,12 @@ wrote with the same signer. Checked against 806 signatures on the device —
 806 times with no exception, via `verify-padding.py`. The 18000 is the signer's
 reserved slack; it is not a Mach-O field and no load command records it.
 
-`ldid -S` writes a different shape: `datasize=7728`, `superblob=7727`, slack 1.
-That single byte is why the two tools cannot be swapped.
+`ldid -S` writes a different shape: signing the same file as `dyld` gives
+`datasize=7744`, `superblob=7729`, slack 15, plus a 120-byte Requirements slot
+that the Security.framework signature does not have at all. `ldid` also takes
+the file's basename as the identifier, so the 7728 figure reported earlier came
+from a file named `l1`; the two tools differ in both reserved slack and slots,
+not in length alone.
 
 ## Reproducing the installed dyld byte for byte
 

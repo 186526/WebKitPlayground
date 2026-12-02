@@ -1,6 +1,6 @@
 # gen/dyld 的 25600 字节签名体：设备实测复现与字段归属
 
-本文回答一个问题：Dopamine 给 `/var/jb/basebin/gen/dyld` 签名时，`LC_CODE_SIGNATURE` 的 `datasize` 为什么是 25600，而 `ldid -S` 只有 7744 至 7728。答案是 Security.framework 的签名器会预留 18000 字节空位并按 16 字节对齐，这条规则已在设备上用 806 个签名校验。
+本文回答一个问题：Dopamine 给 `/var/jb/basebin/gen/dyld` 签名时，`LC_CODE_SIGNATURE` 的 `datasize` 为什么是 25600，而 `ldid -S` 只有 7744 左右。答案是 Security.framework 的签名器会预留 18000 字节空位并按 16 字节对齐，这条规则已在设备上用 806 个签名校验。
 
 全部读数来自 2026-12-03 对 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1（20B82）、Dopamine 3.0.13 rootless 的实测，设备地址 `192.168.2.136`，越狱根 `/var/jb`。本轮以 `mobile` 身份运行，未取得 root，未替换 `/var/jb/basebin` 下的任何文件，所有中间产物写在 `/var/jb/tmp/rs1/` 与 `/tmp/rs1/`，没有重启。
 
@@ -68,7 +68,9 @@ identifier 只通过改变超级块长度影响结果：
 
 ## 四、`ldid` 为什么给不出 25600
 
-`ldid -S` 对同一个 949006 字节的合并产物签出 `dataoff=948416 datasize=7728`，超级块 7727，填充只有 1 字节。它同样写一个空 CMS 占位，差别完全在预留空位：`ldid` 不预留，Security.framework 预留 18000 再对齐。
+`ldid -S` 对同一个 949006 字节的合并产物签出 `dataoff=948416 datasize=7744`，超级块 7729，填充 15 字节。`ldid` 用文件的 basename 作 identifier，所以要固定一个名字才能比较；把文件改名为 `l1` 再签，`datasize` 就变成 7728、填充 1 字节，差值正是 identifier 长度差。Security.framework 那一份的 identifier 是 `com.apple.dyld`，按同样长度比较，两者的差距仍然全在预留空位。
+
+两条签名还有一个结构性差异：`ldid` 会写一个 120 字节的 Requirements 槽，Security.framework 这一份没有 Requirements 槽，特殊槽只有 1 个。所以两者的槽表本身就不相同，不只是填充长度不同。
 
 两者签出的 CodeDirectory 版本、哈希算法、页面大小都相同，所以差异可以精确归到「填充」这一项，与哈希内容无关。`ldid` 的产物本身可用，只是尺寸不是 Dopamine 现场那一份。
 
