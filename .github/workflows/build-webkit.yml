@@ -684,6 +684,7 @@ jobs:
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
                   fi
+                  echo "skipping $p: ref has none of the unguarded login-choice sends"
                   ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
