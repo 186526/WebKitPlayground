@@ -24,7 +24,7 @@ Security.framework, which is the same framework Dopamine itself links.
 usage: seccodesign.py <filePath> <identifier|-> <preserveMetadata:0|1>
 
 `-` as the identifier means "do not pass kSecCodeSignerIdentifier".
-Exit status follows resign_file(): 0 on success, 1 on a signing failure,
+Exit status: 0 on success, 1 on a signing failure, 2 on a usage error,
 201 / 202 on the two creation failures.
 """
 import ctypes
