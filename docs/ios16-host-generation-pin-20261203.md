@@ -10,15 +10,15 @@
 
 ## 一、结论先行
 
-**结论 1（设备实测）。宿主进程两代并存，且 `/var/jb` 那一份确实被映射成独立镜像。** Chrome 与微信的 `image list` 同时出现 `/System` 与 `/var/jb`（preboot/procursus）两套 `WebKit`/`WebCore`/`JavaScriptCore`，基地址互不相同。这直接否定了「`images=1` 是 dedup、新镜像没有进场」这个读法：按 `tools/idevice-webkit/src/load_chain.h` 的定义，`images` 是这一步前后 `_dyld_image_count()` 的差，`1` 表示「新增了一个独立镜像」，`0` 才是 dedup（dyld 用已驻留镜像答了请求）。见第三节的读数与第四节的语义核对。
+**结论 1（设备实测）。宿主进程两代并存，且 `/var/jb` 那一份确实被映射成独立镜像。** Chrome 与微信的 `image list` 同时出现 `/System` 与 `/var/jb`（preboot/procursus）两套 `WebKit`/`WebCore`/`JavaScriptCore`，基地址互不相同。这直接否定了「`images=1` 是 dedup、新镜像没有进场」这个读法：按 `tools/idevice-webkit/src/load_chain.h` 的定义，`images` 是这一步前后 `_dyld_image_count()` 的差，`1` 表示「新增了一个独立镜像」，`0` 才是 dedup（dyld 用已驻留镜像答了请求）。见 2.2 节的读数与 2.3 节的语义核对。
 
-**结论 2（设备实测）。helper 只加载 `/System` 那一份。** `ps` 里所有 `com.apple.WebKit.*` 的 `comm` 都是 `/System/Library/Frameworks/WebKit.framework/XPCServices/...`；对 WebContent（pid 2187）做 `image list`，三个镜像全部是 `/System`，没有任何 `/var/jb` 前缀的条目。第七节附完整读数。
+**结论 2（设备实测）。helper 只加载 `/System` 那一份。** `ps` 里所有 `com.apple.WebKit.*` 的 `comm` 都是 `/System/Library/Frameworks/WebKit.framework/XPCServices/...`；对 WebContent（pid 2187）做 `image list`，三个镜像全部是 `/System`，没有任何 `/var/jb` 前缀的条目。3.2 节附完整读数。
 
-**结论 3（设备实测）。helper 走 `/var/jb` 的三条候选路径，各自失败在已记录的崩溃报告里。** GPU 的 `Library not loaded: @rpath/WebKit.framework/WebKit` 把三条候选逐条写了：相对路径 `errno=2`，另两条被文件系统沙盒拦在 `mmap()`。第一、二两条的失败原因不同，第五条路径（`/usr/lib` 通道）是唯一已识别的可行路线。第六节逐条展开。
+**结论 3（设备实测）。helper 走 `/var/jb` 的三条候选路径，各自失败在已记录的崩溃报告里。** GPU 的 `Library not loaded: @rpath/WebKit.framework/WebKit` 把三条候选逐条写了：相对路径 `errno=2`，另两条被文件系统沙盒拦在 `mmap()`。第一条与第二、三条的失败原因不同：前者是路径算错，后两者是同一堵沙盒墙的两个入口。三条之外还有第四条独立路线，即 `/usr/lib` 通道，它是唯一已识别的可行路线。第四节逐条展开。
 
-**结论 4（设备实测）。在宿主进程内部无法靠加载顺序把身份抢过来。** 应用主二进制带 `LC_LOAD_DYLIB /System/Library/Frameworks/WebKit.framework/WebKit`，dyld 在 `main` 之前就解析了它；隔离实验显示先加载 `/System` 那一份之后，`CFBundleGetBundleWithIdentifier("com.apple.WebKit")` 与 ObjC 类归属都锁在 `/System`，后加载的 `/var/jb` 那份拿不走。反向顺序（先 `/var/jb`）则两者都落在 `/var/jb`。所以宿主侧能达成「两代并存 + 链上 18.3」，但拿不到「`/System` 请求被 18.3 应答」。第五、六节给出两组对照读数。
+**结论 4（设备实测）。在宿主进程内部无法靠加载顺序把身份抢过来。** 应用主二进制带 `LC_LOAD_DYLIB /System/Library/Frameworks/WebKit.framework/WebKit`，dyld 在 `main` 之前就解析了它；隔离实验显示先加载 `/System` 那一份之后，`CFBundleGetBundleWithIdentifier("com.apple.WebKit")` 与 ObjC 类归属都锁在 `/System`，后加载的 `/var/jb` 那份拿不走。反向顺序（先 `/var/jb`）则两者都落在 `/var/jb`。所以宿主侧能达成「两代并存 + 链上 18.3」，但拿不到「`/System` 请求被 18.3 应答」。第五节给出两组对照读数。
 
-**结论 5（设备实测）。当前 `.fakelib` 是出厂形态，13 条通道不在场。** `/var/jb/basebin/.fakelib` 18 个成员、零 `.framework`，与 `scripts/link-gpu-usr-lib-channel.sh` 的 `CHANNEL_ENTRIES` 十三个条目不相交。helper 侧要推进只能重建这条通道；那是 M264 的范围，本文不实现。
+**结论 5（设备实测）。当前 `.fakelib` 是出厂形态，13 条通道不在场。** `/var/jb/basebin/.fakelib` 18 个成员、零 `.framework`，与 `../../scripts/link-gpu-usr-lib-channel.sh` 的 `CHANNEL_ENTRIES` 十三个条目不相交。helper 侧要推进只能重建这条通道；那是 M264 的范围，本文不实现。
 
 ---
 
@@ -38,7 +38,7 @@
 | 6 | WebGPU | 0 | `0326BC20-52D9-32C2-9C5B-22E5F38D7F93` |
 | 7 | WebKit | 2 | `3C7CFBA2-BA3D-3EA1-8C0A-C98AACBAA9D0` |
 
-同一份记录里 `systemWebKitUuid=743EAFB4-D052-3C44-9307-9246B559B7C0`、`systemWebCoreUuid=D243ECF0-FBC2-3695-9B5A-6F661CAAE5C0`、`systemJavaScriptCoreUuid=D309AA36-B494-3228-BE7D-44E5674ED663`，与第 7、4、1 步的 uuid 完全不同。**探针读的 uuid 来自已映射的头部，不是盘上的文件**（`src/load_chain.c` 的 `image_header_at` 按 dyld 记录的名字找头，再从头部读 `LC_UUID`），所以这组数字是「哪一代真的在场」的答案。
+同一份记录里 `systemWebKitUuid=743EAFB4-D052-3C44-9307-9246B559B7C0`、`systemWebCoreUuid=D243ECF0-FBC2-3695-9B5A-6F661CAAE5C0`、`systemJavaScriptCoreUuid=D309AA36-B494-3228-BE7D-44E5674ED663`，与第 7、4、1 步的 uuid 完全不同。**探针读的 uuid 来自已映射的头部，不是盘上的文件**（`tools/idevice-webkit/src/load_chain.c` 的 `image_header_at` 按 dyld 记录的名字找头，再从头部读 `LC_UUID`），所以这组数字是「哪一代真的在场」的答案。
 
 ### 2.2 独立的 `image list` 复核（本文实测）
 
@@ -55,13 +55,15 @@ Chrome pid 10842，`lldb -b -o 'process attach --pid 10842' -o 'image list' -o d
 
 六个基地址互不重叠，两代各自独立映射。索引本身也是证据：`/System` 那一套在 20/166/167，`/var/jb` 那一套在 901/904/908，**前者先于后者进场**，与第五节的身份归属一致。`TweakInject` 计数为 6。
 
+**判据是「六条基地址互不重叠」，不是那六个绝对值。** 共享缓存里的 `/System` 三条基地址每次开机固定，`/var/jb` 那三条带 ASLR slide，**每次重新加载都会变**。2026-12-03 复核时同一个 Chrome 换成 pid 14918，`/System` 三条仍是 `0x1a0429000`/`0x1a110c000`/`0x19dd8e000`，`/var/jb` 三条变成 `0x118c38000`/`0x1209c0000`/`0x126324000`，索引 20/166/167/901/904/908 与六个 uuid 则完全不变。**索引与 uuid 是可复跑的判据，基地址绝对值不是。**
+
 微信 pid 2069 同形：`/System` 在 36（JSC）、42（WebKit）、299（WebCore），`/var/jb` 在 939、942、945；`TweakInject` 计数 8。
 
 Safari pid 2902 是第三种形态：`TweakInject` 计数 0，三个镜像只有 `/System` 那一套。它与本任务无关，下文不再涉及。
 
 ### 2.3 为什么 `images=1` 曾被读反
 
-`src/load_chain.h` 对 `load_step.images` 的定义原文是：
+`tools/idevice-webkit/src/load_chain.h` 对 `load_step.images` 的定义原文是：
 
 ```
      images    how many images the process gained across this step. 1 means the
@@ -71,13 +73,15 @@ Safari pid 2902 是第三种形态：`TweakInject` 计数 0，三个镜像只有
                not the one asked for.
 ```
 
-`src/load_chain.c` 的实现同样如此：
+`tools/idevice-webkit/src/load_chain.c` 的实现同样如此：
 
 ```c
   step->images = after > before ? after - before : 0;
 ```
 
 所以第 1 步 JavaScriptCore 的 `images=1` 配 `uuid=39762ECD`（`/var/jb` 那一份）正是「新增了 18.3 镜像」。把它读成 dedup，会与 2.2 的直接读数矛盾。**判据：`images` 是增量，不是「同代数量」；`0` 才是 dedup。**
+
+**这组非空 uuid 的出处必须一起读。** 2.1 那七个 `uuid` 是 M262 修的 `same_image_path` 比较写出来的，那份修复在内层提交 `9b03a8a`，**不在本分支**。本分支 HEAD 的 `tools/idevice-webkit/src/load_chain.c` 仍是旧版 `text_equal` 比较（`:69`、`:78`），因为 `dladdr` 返回的是 preboot 解析后的真实路径，与 `/var/jb` 字面量不相等，所以 checkout 本分支跑同一份 plist 只会得到七个空 `uuid`。**`images` 与 `uuid` 是两个独立读数：`images` 在本分支就能复现，`uuid` 不能。** 评审侧独立复现了这个依赖：05:30 装的 170464 字节旧 dylib 写出七个空 `uuid`，05:53 换 170544 字节（`sha256 2fca4e5f…`）后同一份 plist 出现那三个 `uuid`。2.2 的 `image list` 不依赖这条修复，它直接读进程的镜像表。
 
 ---
 
@@ -113,7 +117,7 @@ $ ps -Ao pid,lstart,comm | grep com.apple.WebKit
 
 ### 3.3 为什么 helper 不跟着 UI 走
 
-`docs/ios16-dyld-override-gate-20261202.md` 结论 2 已经给出根因：launchd 选中哪个 stub 由 `/System/Library/xpc/launchd.plist` 的 `SystemLibraryTreeState` 决定，那张表 1902 条里以 `WebKit.framework/WebKit` 结尾的只有一条系统路径，四条 `_serviceBundles` 的 `_executablePath` 全是 `/System/.../XPCServices/*.xpc/*`，没有任何 `/var/jb` 或 `procursus` 前缀的键。本文复读确认该表仍是 1902 条、只有一个匹配键。helper 的可执行路径因此与 UI 进程加载了哪一代无关。
+`../../docs/ios16-dyld-override-gate-20261202.md` 结论 2 已经给出根因：launchd 选中哪个 stub 由 `/System/Library/xpc/launchd.plist` 的 `SystemLibraryTreeState` 决定，那张表 1902 条里以 `WebKit.framework/WebKit` 结尾的只有一条系统路径，四条 `_serviceBundles` 的 `_executablePath` 全是 `/System/.../XPCServices/*.xpc/*`，没有任何 `/var/jb` 或 `procursus` 前缀的键。本文复读确认该表仍是 1902 条、只有一个匹配键。helper 的可执行路径因此与 UI 进程加载了哪一代无关。
 
 ---
 
@@ -152,9 +156,9 @@ usr/
 
 这解释了为什么报告里第 2 条被拦的是 procursus 下的真实路径而不是 `WebKitOverride` 路径：沙盒报的是解析后的目标。
 
-**唯一已识别的可行路线是 `/usr/lib` 通道。** `/usr/lib` 在本机是 `…/procursus/basebin/.fakelib` 的 bindfs 只读挂载（`mount` 原文：`…/basebin/.fakelib on /usr/lib (bindfs, local, nosuid, read-only, nobrowse)`），落在 GPU profile 放行的 `/usr/lib` 里，所以同一份 18.3 二进制放在那里就不再被拦。这条通道的内容由 `scripts/link-gpu-usr-lib-channel.sh` 的 `CHANNEL_ENTRIES` 定义，十三个条目是五个 framework 二进制、`libWebKitSwift.dylib`、`libwebrtc.dylib`、`libANGLE-shared.dylib`，加五个 `Info.plist`。
+**唯一已识别的可行路线是 `/usr/lib` 通道。** `/usr/lib` 在本机是 `…/procursus/basebin/.fakelib` 的 bindfs 只读挂载（`mount` 原文：`…/basebin/.fakelib on /usr/lib (bindfs, local, nosuid, read-only, nobrowse)`），落在 GPU profile 放行的 `/usr/lib` 里，所以同一份 18.3 二进制放在那里就不再被拦。这条通道的内容由 `../../scripts/link-gpu-usr-lib-channel.sh` 的 `CHANNEL_ENTRIES` 定义，十三个条目是五个 framework 二进制、`libWebKitSwift.dylib`、`libwebrtc.dylib`、`libANGLE-shared.dylib`，加五个 `Info.plist`。
 
-`Info.plist` 必须在通道里，因为 GPU 的崩溃栈里 `CFBundleGetBundleWithIdentifier(CFSTR("com.apple.WebKit"))` 对只含二进制的目录返回 `NULL`，随后 `CFBundleGetFunctionPointerForName(NULL, …)` 在 `_CFGetNonObjCTypeID` 里读 `0x8`（`build-state.md`「三方 helper 全部换成 18.3」§二）。这一条是 2026-11-30 的实测，不是推断。
+`Info.plist` 必须在通道里，因为 GPU 的崩溃栈里 `CFBundleGetBundleWithIdentifier(CFSTR("com.apple.WebKit"))` 对只含二进制的目录返回 `NULL`，随后 `CFBundleGetFunctionPointerForName(NULL, …)` 在 `_CFGetNonObjCTypeID` 里读 `0x8`（`../../build-state.md`「三方 helper 全部换成 18.3」§二）。这一条是 2026-11-30 的实测，不是推断。
 
 ### 4.1 当前 `.fakelib` 是出厂形态
 
@@ -264,12 +268,12 @@ bundle=/private/preboot/<PREBOOT>/dopamine-ML13U0/procursus/Library/Frameworks/W
 # 两代并存的基地址
 PID=$(ps -Ao pid,comm | grep 'stable.app/Chrome$' | awk '{print $1}' | head -1)
 /var/jb/usr/bin/lldb -b -o "process attach --pid $PID" -o "image list" -o detach -o quit \
-  | grep -E " (WebKit|WebCore|JavaScriptCore) "
+  | grep -E "/(WebKit|WebCore|JavaScriptCore) *$"
 
 # helper 的镜像
 HPID=$(ps -Ao pid,comm | grep 'com.apple.WebKit.WebContent$' | awk '{print $1}' | head -1)
 /var/jb/usr/bin/lldb -b -o "process attach --pid $HPID" -o "image list" -o detach -o quit \
-  | grep -E " (WebKit|WebCore|JavaScriptCore) "
+  | grep -E "/(WebKit|WebCore|JavaScriptCore) *$"
 
 # tweak 报告
 python3 -c "
@@ -297,5 +301,5 @@ ls -A /var/jb/basebin/.fakelib | wc -l
 ## 八、未验证项
 
 1. **浏览器派生的 helper 是否走第四节那三条路径。** 那条崩溃报告的 `parentProc=zsh`，是手工 exec。要证明，需要在 Chrome 打开页面的瞬间对派生的 helper 取 `comm` 与 `image list`；本文没有做到，因为 Chrome 的导航在本轮没有产生可见的 WebContent 生命周期变化（`uiopen "googlechrome://open?url=…"` 返回 0 但页面没有加载）。这一条不影响第 3.1、3.2 的读数（helper 只加载 `/System` 是直接观测），只影响「失败点是哪三条路径」的归因。
-2. **`.fakelib` 重建后 GPU 是否只需十三条目。** 2026-11-30 的实测是八条二进制加五个 `Info.plist` 后 GPU 存活，`CHANNEL_ENTRIES` 现在是十三条（多一个 `libWebKitSwift.dylib`），没有独立验证十三条目足以让今天这个形态的 GPU 存活。
-3. **非 GPU helper 的沙盒是否同样只放行 `/System` 与 `/usr/lib`。** WebContent 与 Networking 的 profile 没有在本轮复读；`build-state.md` 只记了 GPU 的。
+2. **`.fakelib` 重建后 GPU 是否只需十三条目。** 2026-11-30 的实测是八条二进制加五个 `Info.plist` 后 GPU 存活，`CHANNEL_ENTRIES` 现在是十三条。这个拆法有据：`09749a2`（11-27）的八条里已含 `libWebKitSwift.dylib`，`05e94c8`（11-30）再加五个 `Info.plist` 得到十三，即 13 = 8 + 5。没有独立验证十三条目足以让今天这个形态的 GPU 存活。
+3. **非 GPU helper 的沙盒是否同样只放行 `/System` 与 `/usr/lib`。** WebContent 与 Networking 的 profile 没有在本轮复读；`../../build-state.md` 只记了 GPU 的。
