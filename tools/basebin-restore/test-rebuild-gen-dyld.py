@@ -15,6 +15,7 @@ Usage: python3 test-rebuild-gen-dyld.py
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.util
 import os
@@ -619,7 +620,7 @@ class OutputGuard(unittest.TestCase):
         loader_before = self.sha(self.in_use)
         self.prepare_apply()
         work = self.work()
-        os.makedirs(work)
+        os.makedirs(work, 0o700)
         os.symlink(self.in_use, os.path.join(work, "dyld.inflight"))
         result = self.apply(self.output(), work=work, skip_verify=True)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -634,7 +635,7 @@ class OutputGuard(unittest.TestCase):
         loader_before = self.sha(self.in_use)
         self.prepare_apply()
         work = self.work()
-        os.makedirs(work)
+        os.makedirs(work, 0o700)
         os.symlink(self.in_use, os.path.join(work, "dyld.merged"))
         result = self.apply(self.output(), work=work, skip_verify=True)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -644,7 +645,7 @@ class OutputGuard(unittest.TestCase):
 
     def test_a_work_dir_another_user_owns_is_refused(self):
         work = self.work()
-        os.makedirs(work)
+        os.makedirs(work, 0o700)
         real_geteuid = os.geteuid
         os.geteuid = lambda: real_geteuid() + 1
         try:
@@ -673,9 +674,219 @@ class OutputGuard(unittest.TestCase):
         self.assertEqual(os.listdir(elsewhere), [],
                          "the intermediates were written through the symlink")
 
+    def test_an_existing_work_dir_keeps_its_mode_and_is_refused_instead(self):
+        """The caller may have named a directory other things use; rewriting its
+        mode would narrow access the run has no business changing.
+
+        The mode is set with an explicit chmod after makedirs: makedirs applies the
+        umask, so under umask 077 it would create 0700 and this case would test
+        nothing.
+        """
+        self.prepare_apply()
+        work = self.work()
+        os.makedirs(work)
+        os.chmod(work, 0o755)
+        result = self.apply(self.output(), work=work)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("exists with mode 0755, not 0700", result.stdout)
+        self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o755,
+                         "the mode of the caller's directory was rewritten")
+        self.assertEqual(os.listdir(work), [], "the run wrote into the directory")
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_that_is_refused(self):
+        """Same promise as the output directory: exit 0 means the apply path would
+        get past this point, so an existing work dir either accepts both or neither."""
+        self.prepare_apply()
+        work = self.work()
+        os.makedirs(work)
+        os.chmod(work, 0o755)
+        dry = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--work-dir", work, "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        applied = self.apply(self.output(), work=work)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        self.assertIn("exists with mode 0755, not 0700", dry.stdout)
+        self.assertIn("exists with mode 0755, not 0700", applied.stdout)
+        self.assertEqual(os.listdir(work), [], "a run wrote into the directory")
+
+    def test_dry_run_accepts_a_work_dir_it_would_create(self):
+        """A path that does not exist yet is not a refusal: --apply creates it 0700,
+        and the dry run only promises the inputs and the layout are usable."""
+        self.prepare_apply()
+        work = self.work()
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--work-dir", work, "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("wrote            nothing (dry run)", result.stdout)
+        self.assertFalse(os.path.exists(work), "the dry run created the work dir")
+
+    def test_dry_run_refuses_an_existing_work_dir_that_is_a_symlink(self):
+        self.prepare_apply()
+        elsewhere = os.path.join(self.directory.name, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, self.work())
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--work-dir", self.work(), "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("is a symlink", result.stdout)
+
+    def dry(self, extra):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--signer", self.stub_signer()] + extra,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_with_a_missing_parent(self):
+        """Nothing creates `--work-dir`'s parent either, so the dry run has to reach
+        the refusal `--apply` reaches instead of reporting rc=0."""
+        self.prepare_apply()
+        work = os.path.join(self.directory.name, "nodir", "w")
+        dry = self.dry(["--work-dir", work])
+        applied = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        message = "cannot create %s: its directory %s is not a directory" % (
+            work, os.path.dirname(work))
+        self.assertIn(message, dry.stdout)
+        self.assertIn(message, applied.stdout)
+        self.assertFalse(os.path.exists(os.path.dirname(work)),
+                         "a run created the parent it was told not to")
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_that_is_a_regular_file(self):
+        self.prepare_apply()
+        work = self.work()
+        with open(work, "w") as handle:
+            handle.write("not a directory")
+        dry = self.dry(["--work-dir", work])
+        applied = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        self.assertIn("%s exists and is not a directory" % work, dry.stdout)
+        self.assertIn("%s exists and is not a directory" % work, applied.stdout)
+        self.assertTrue(os.path.isfile(work), "the run replaced the caller's file")
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_under_a_regular_file(self):
+        """A parent that exists but is not a directory makes `lstat` fail with
+        ENOTDIR, not ENOENT; that must reach the same refusal, not a stat error."""
+        self.prepare_apply()
+        parent = os.path.join(self.directory.name, "plainfile")
+        with open(parent, "w") as handle:
+            handle.write("not a directory")
+        work = os.path.join(parent, "w")
+        dry = self.dry(["--work-dir", work])
+        applied = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        message = "cannot create %s: its directory %s is not a directory" % (work, parent)
+        self.assertIn(message, dry.stdout)
+        self.assertIn(message, applied.stdout)
+        self.assertNotIn("cannot stat", dry.stdout)
+        self.assertNotIn("cannot stat", applied.stdout)
+
+    def test_dry_run_and_apply_agree_about_an_output_that_is_a_directory(self):
+        """`os.replace` onto a directory fails after the staging file is already
+        written, so both branches refuse the shape up front instead: same rc, and
+        no full-sized `<output>.tmp` left outside the work directory."""
+        self.prepare_apply()
+        output = self.output()
+        os.makedirs(output)
+        dry = self.dry(["--output", output, "--force"])
+        applied = self.apply(output, skip_verify=True)
+        self.assertEqual(dry.returncode, 1, dry.stdout)
+        self.assertEqual(applied.returncode, 1, applied.stdout)
+        message = "%s is a directory; pass another --output" % output
+        self.assertIn(message, dry.stdout)
+        self.assertIn(message, applied.stdout)
+        self.assertFalse(os.path.exists(output + ".tmp"),
+                         "a run left a staging file outside the work dir")
+        self.assertTrue(os.path.isdir(output), "the run replaced the caller's directory")
+
+    def test_a_failed_move_removes_the_staging_file_it_wrote(self):
+        """The staging file sits beside `--output`, so the failure message's promise
+        that nothing outside the work directory was written has to hold even when
+        the rename is the step that fails.
+
+        `os.replace` is made to fail here rather than through the CLI: the shape
+        that used to reach it (a directory at `--output`) is now refused before any
+        bytes are written, so a renaming fault is the only way to exercise it.
+        """
+        staging = os.path.join(self.directory.name, "staged.tmp")
+        output = os.path.join(self.directory.name, "staged")
+        with open(staging, "wb") as handle:
+            handle.write(b"x" * 10)
+        real_replace = os.replace
+        os.replace = lambda source, target: (_ for _ in ()).throw(
+            OSError(errno.EBUSY, os.strerror(errno.EBUSY)))
+        try:
+            with self.assertRaises(rebuild.Failure) as caught:
+                rebuild.publish(staging, output)
+        finally:
+            os.replace = real_replace
+        self.assertEqual(caught.exception.code, 5)
+        message = str(caught.exception)
+        self.assertIn("cannot move %s to %s" % (staging, output), message)
+        self.assertIn("; removed %s" % staging, message)
+        self.assertFalse(os.path.exists(staging), "the staging file outlived the failure")
+        self.assertFalse(os.path.exists(output))
+
+    def test_a_staging_file_that_cannot_be_removed_is_named_in_the_failure(self):
+        """Best effort: when even the unlink fails, the text must name the file
+        rather than claim the tree is clean."""
+        staging = os.path.join(self.directory.name, "unremovable.tmp")
+        os.makedirs(staging)
+        with open(os.path.join(staging, "keep"), "w") as handle:
+            handle.write("x")
+        message = rebuild.discard_staging(staging)
+        self.assertIn("%s was left behind" % staging, message)
+        self.assertTrue(os.path.isdir(staging))
+
+    def test_a_directory_at_the_staging_name_does_not_wait_for_the_move(self):
+        """`cannot clear` happens in `write_bytes()` before any bytes land, so the
+        staging name is checked for leftovers on that path too."""
+        self.prepare_apply()
+        output = self.output()
+        os.makedirs(output + ".tmp")
+        result = self.apply(output, skip_verify=True)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("cannot clear %s" % (output + ".tmp"), result.stdout)
+        self.assertFalse(os.path.exists(output), "the output was written anyway")
+
+    def test_apply_reports_a_missing_output_directory_by_name(self):
+        self.prepare_apply()
+        missing = os.path.join(self.basebin, "nodir", "dyld.new")
+        result = self.apply(missing, skip_verify=True)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("its directory %s is not a directory" % os.path.dirname(missing),
+                      result.stdout)
+        self.assertFalse(os.path.exists(os.path.dirname(missing)),
+                         "the run created the directory it was told not to")
+
+    def test_dry_run_and_apply_agree_about_a_missing_output_directory(self):
+        """The dry run promises it answers "can this device rebuild now", so it has
+        to reach the same verdict as the path that would actually write."""
+        self.prepare_apply()
+        missing = os.path.join(self.basebin, "nodir", "dyld.new")
+        dry = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--output", missing, "--work-dir", self.work(),
+             "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertIn("not a directory", dry.stdout)
+        applied = self.apply(missing, skip_verify=True)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        self.assertIn("not a directory", applied.stdout)
+
     def test_a_directory_at_the_inflight_name_is_a_failure_not_a_traceback(self):
         self.prepare_apply()
         work = self.work()
+        os.makedirs(work, 0o700)
         os.makedirs(os.path.join(work, "dyld.inflight"))
         result = self.apply(self.output(), work=work)
         self.assertEqual(result.returncode, 5, result.stdout)
