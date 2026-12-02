@@ -78,6 +78,13 @@ SIGNATURE_IDENTIFIER = "com.apple.dyld"
 
 STEPS = 7
 
+# Both subprocesses are bounded: --apply is meant to be safe to leave alone, and a
+# MachOMerger or signer waiting on something that never arrives would otherwise hold
+# the run open with no output. A dyld merge takes seconds; the signer is a local
+# Security.framework call.
+MERGER_TIMEOUT = 120
+SIGNER_TIMEOUT = 120
+
 
 class Failure(Exception):
     """A step cannot proceed. `code` is the exit status this maps to."""
@@ -357,12 +364,15 @@ def signer_command(program, python_bin):
     return [program]
 
 
-def execute(command, code, what):
+def execute(command, code, what, timeout):
     try:
         result = subprocess.run(command, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, universal_newlines=True)
+                                stderr=subprocess.STDOUT, universal_newlines=True,
+                                timeout=timeout)
     except OSError as error:
         raise Failure(code, "%s could not start: %s" % (what, error.strerror))
+    except subprocess.TimeoutExpired:
+        raise Failure(code, "%s did not finish within %d seconds" % (what, timeout))
     if result.returncode != 0:
         output = (result.stdout or "").strip()
         raise Failure(code, "%s exited %d%s" % (
@@ -503,7 +513,7 @@ def step_merge(run, basebin, inflight, dylib_path, merged, hooks):
         run.detail("post-condition", "every %s* symbol the dylib defines must appear "
                                      "in the merged output" % HOOK_SYMBOL_PREFIX)
         return
-    execute(command, 3, "MachOMerger")
+    execute(command, 3, "MachOMerger", MERGER_TIMEOUT)
     os.chmod(merged, 0o755)
     run.did(merged)
     merged_hooks = set(MachO.load(merged).defined_symbol_names(HOOK_SYMBOL_PREFIX))
@@ -552,7 +562,7 @@ def step_sign(run, resigner, python_bin, merged):
     run.would("sign %s in place and chmod 0755" % merged)
     if not run.apply_changes:
         return
-    execute(command, 4, "the resigner")
+    execute(command, 4, "the resigner", SIGNER_TIMEOUT)
     os.chmod(merged, 0o755)
     run.did(merged)
 
@@ -599,8 +609,45 @@ def verify_output(macho, version, hooks):
     return signature, problems
 
 
-def step_install(run, merged, output, version, hooks, force, skip_verify):
+def in_use_dyld(basebin):
+    """The path launchd's exec actually opens: `.fakelib/dyld`, not `gen/dyld`."""
+    return os.path.join(basebin, "gen", "dyld")
+
+
+def same_file(left, right):
+    """Whether two paths name the same file, following symlinks and hard links."""
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return os.path.realpath(left) == os.path.realpath(right)
+
+
+def refuse_unprotected_output(output, basebin, source):
+    """Refuse an --output that would overwrite the loader or the script's own input.
+
+    `gen/dyld` is what launchd's exec goes through, by way of the
+    `<basebin>/.fakelib/dyld` symlink, so writing it here would replace the running
+    loader with no `gen/dyld.old` behind it and no trustcache entry in front of it.
+    `gen/dyld.orig` is the one-time source copy `basebin_generate_internal()` makes
+    and never rewrites; overwriting it with a patched result makes every later
+    reproduction meaningless. Both comparisons resolve symlinks, so `--output` may
+    not reach either file through `.fakelib/dyld`, a relative path or a hard link.
+    """
+    protected = [
+        (in_use_dyld(basebin), "the dyld in use; replacing it needs gen/dyld.old "
+                               "and a trustcache upload this script does not do"),
+        (os.path.join(basebin, "gen", "dyld.old"),
+         "the rollback copy of the previously patched dyld"),
+        (source, "this run's own source dyld"),
+    ]
+    for path, reason in protected:
+        if same_file(output, path):
+            raise Failure(1, "--output resolves to %s, which is %s" % (path, reason))
+
+
+def step_install(run, merged, output, basebin, source, version, hooks, force, skip_verify):
     run.head("verify and write the result")
+    refuse_unprotected_output(output, basebin, source)
     if os.path.exists(output) and not force:
         raise Failure(1, "%s already exists; pass --force to replace it" % output)
     if not run.apply_changes:
@@ -647,20 +694,22 @@ def step_trustcache(run, basebin, cdhash):
              "trustcache_file_build_from_cdhashes + trustcache_file_upload_with_uuid, "
              "which has no CLI.")
     run.note("`jbctl trustcache add` is the nearest CLI, and it is NOT equivalent: it "
-             "calls jb_trustcache_add_cdhashes (libjailbreak/src/trustcache_fs.c), "
-             "which appends to the jailbreak trustcache marked JB_MAGIC with hash_type "
-             "1, rather than uploading a file keyed by DYLD_TRUSTCACHE_UUID with the "
-             "cdhash's own hash_type 2. Whether the kernel admits the image from the "
-             "JB_MAGIC list on iOS 16.1 is NOT verified.")
+             "calls jb_trustcache_add_cdhashes (libjailbreak/src/tc.c:225), which "
+             "appends to the jailbreak trustcache marked JB_MAGIC with hash_type 1 "
+             "(tc.c:230), rather than uploading a file keyed by DYLD_TRUSTCACHE_UUID "
+             "with the cdhash's own hash_type 2. Whether the kernel admits the image "
+             "from the JB_MAGIC list on iOS 16.1 is NOT verified.")
     run.detail("run these", "%s trustcache info" % jbctl)
     run.detail("", "%s trustcache add %s" % (jbctl, shown))
     run.detail("", "%s trustcache info" % jbctl)
-    run.note("compare the two info listings: the new cdhash must appear, and the "
-             "listing names the UUID it landed under. If it appears under "
-             "DYLD_TRUSTCACHE_UUID, that is what DOJailbreaker.m does; if it does not "
-             "appear at all, this path cannot supply the trustcache and the step is "
-             "missing rather than done. `jbctl trustcache add` needs root, so a dry "
-             "run cannot perform the comparison.")
+    run.note("`jbctl trustcache info` reads jb_trustcache_info (tc.c:252), which "
+             "enumerates only the caches carrying JB_MAGIC (tc.c:140-159), and "
+             "trustcache_file_upload() never writes that magic into the UUID-keyed "
+             "cache it creates (tc.c:301-370). A DYLD_TRUSTCACHE_UUID cache therefore "
+             "cannot appear in that listing, so it can show whether the jbctl add "
+             "landed in the JB_MAGIC list and nothing more; it cannot show what "
+             "Dopamine's own upload does. `jbctl trustcache info` needs root, so a "
+             "dry run cannot read it either.")
 
 
 def main(argv):
@@ -717,27 +766,34 @@ def main(argv):
     print("")
 
     try:
+        refuse_unprotected_output(output, basebin, source)
         dyld = MachO.load(source)
         version, dylib_path, hooks = step_platform(run, basebin, dyld, assumed)
         step_copy(run, source, inflight)
         step_patch(run, inflight, dyld.data, version)
         step_merge(run, basebin, inflight, dylib_path, merged, hooks)
         step_sign(run, find_resigner(args.signer), args.python, merged)
-        cdhash = step_install(run, merged, output, version, hooks, args.force,
-                              args.skip_verify)
+        cdhash = step_install(run, merged, output, basebin, source, version, hooks,
+                              args.force, args.skip_verify)
         step_trustcache(run, basebin, cdhash)
     except Failure as failure:
         print("\nFAILED: %s" % failure)
         print("\nA failed run writes nothing outside the work directory %s." % work)
         return failure.code
 
+    touched = [path for path in run.written if in_use_dyld(basebin) == path
+               or same_file(path, in_use_dyld(basebin))]
     print("\nsummary")
     if run.written:
         print("  wrote            %s" % ", ".join(sorted(set(run.written))))
     else:
         print("  wrote            nothing (dry run)")
         print("  would write      %s, %s, %s" % (inflight, merged, output))
-    print("  in-use dyld      %s untouched" % os.path.join(basebin, "gen", "dyld"))
+    if touched:
+        print("  in-use dyld      %s WAS REPLACED (this should be unreachable)"
+              % in_use_dyld(basebin))
+    else:
+        print("  in-use dyld      %s not written by this run" % in_use_dyld(basebin))
     print("  next             replace gen/dyld yourself once the trustcache holds the "
           "new cdhash; keep the replaced file as gen/dyld.old (basebin_gen.m:162-166)")
     return 0

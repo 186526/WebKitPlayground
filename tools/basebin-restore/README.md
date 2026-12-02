@@ -138,13 +138,13 @@ the step, because an unsigned dyld will not boot.
 CLI.
 
 The nearest CLI is `jbctl trustcache add <cdhash>`, and it is a different function:
-it calls `jb_trustcache_add_cdhashes()` (`libjailbreak/src/trustcache_fs.c:77`),
-which appends to the jailbreak trustcache marked `JB_MAGIC` with `hash_type` 1,
-rather than to a UUID-keyed trustcache with the cdhash's own `hash_type` 2. Whether
-the kernel admits the image from that list on iOS 16.1 is **not verified**.
+it calls `jb_trustcache_add_cdhashes()` (`BaseBin/libjailbreak/src/tc.c:225`),
+which appends to the jailbreak trustcache marked `JB_MAGIC` with `hash_type` 1
+(`tc.c:230`), rather than to a UUID-keyed trustcache with the cdhash's own
+`hash_type` 2. Whether the kernel admits the image from that list on iOS 16.1 is
+**not verified**.
 
-The script prints the three commands to run and requires the caller to decide from
-their output:
+The script prints the three commands to run:
 
 ```sh
 /var/jb/basebin/jbctl trustcache info                    # note the baseline
@@ -152,9 +152,20 @@ their output:
 /var/jb/basebin/jbctl trustcache info                    # diff
 ```
 
-If the new cdhash appears under `DYLD_TRUSTCACHE_UUID` (`44594c4400...`), that is
-what Dopamine does. If it appears under a different UUID, or not at all, then this
-path cannot supply the trustcache and the step is missing rather than done.
+**What those listings can and cannot show.** `jbctl trustcache info` reads
+`jb_trustcache_info()` (`tc.c:252`), which enumerates through
+`_jb_trustcache_enumerate()`, and that filter keeps only caches whose magic is
+`JB_MAGIC` (`tc.c:140-159`). `trustcache_file_upload()` never writes that magic
+into the UUID-keyed cache it creates (`tc.c:301-370`); only
+`_jb_trustcache_grow()` writes it (`tc.c:176`), and a same-UUID hit on a JB cache
+is refused outright (`tc.c:320-323`). A `DYLD_TRUSTCACHE_UUID` cache therefore
+**cannot** appear in that listing.
+
+So the `info → add → info` diff answers one question only: did the cdhash land in
+the `JB_MAGIC` list. It cannot show what Dopamine's own upload does, and the
+absence of the cdhash is not evidence that the step is missing — it is evidence
+that this command inspects a different list. Confirming `DYLD_TRUSTCACHE_UUID`
+needs the in-process upload, or a kernel-side read this repository has no tool for.
 
 ## Replacing the live file
 
@@ -212,12 +223,22 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   without `--force` exits 1, a missing dylib exits 1, and handing the already
   patched `gen/dyld` as the source is caught (MachOMerger then fails on the
   second merge and the run exits 3).
+- `--output` pointed at any protected path is refused with exit 1 before any step
+  runs, and the file it named is unchanged afterwards:
+  `gen/dyld` by its own path, through the `.fakelib/dyld` symlink, through a
+  relative path and through a dangling link all give the same refusal with the
+  30-byte sentinel's sha256 `3e372ccd…` unchanged; `gen/dyld.orig` stays at
+  `7eb2e72f…` / 926240 bytes. The default `gen/dyld.new` is still written, and
+  reproduces `486620f0…` byte for byte.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 21 assertions over
-synthetic Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat
-refusal), the dyldhook name for all six platform combinations, the verifier (one
-image per refusal), and the CLI contract (dry run writes nothing, platform is not
-guessed off a device, a named signer that is not there stops the chain).
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 32 tests over synthetic
+Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
+special slots counted before `hashOffset`), the dyldhook name for all six platform
+combinations, the verifier (one image per refusal), the output guard (an `--output`
+reaching the loader through its own path, the `.fakelib` symlink, a relative path
+or a dangling link, or reaching the source or the rollback copy, is refused and the
+file is left alone), and the CLI contract (dry run writes nothing, platform is not
+guessed off a device, a signer that is not there stops `--apply`).
 
 **Not verified:** that the kernel admits a dyld whose cdhash was added through
 `jbctl trustcache add` rather than `DYLD_TRUSTCACHE_UUID`; and that the replaced

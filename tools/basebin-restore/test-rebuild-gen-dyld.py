@@ -66,23 +66,36 @@ rebuild = load_script()
 
 
 def build_code_directory(identifier, code_limit, code_slots,
-                         text_hashes, hash_type=HASH_TYPE_SHA256):
-    """A CodeDirectory with the fields the reader checks, and real page hashes."""
+                         text_hashes, hash_type=HASH_TYPE_SHA256,
+                         special_slots=0):
+    """A CodeDirectory with the fields the reader checks, and real page hashes.
+
+    `special_slots` puts filler hashes immediately *before* hashOffset, which is
+    where the real layout keeps them: the device's own CodeDirectory has
+    nSpecialSlots = 1 and hashOffset = 135 with the first code slot at 135, so a
+    reader that counts the special slots after hashOffset instead reads every page
+    one slot off and reports the whole seal broken.
+    """
     identifier_bytes = identifier.encode() + b"\0"
     header_length = 44
     header_length = (header_length + 3) // 4 * 4
     ident_offset = header_length
-    hash_offset = (ident_offset + len(identifier_bytes) + 3) // 4 * 4
+    first_slot = (ident_offset + len(identifier_bytes) + 3) // 4 * 4
+    hash_offset = first_slot + special_slots * HASH_SIZE
     total = hash_offset + code_slots * HASH_SIZE
     body = bytearray(total)
     struct.pack_into(">II", body, 0, CSMAGIC_CODEDIRECTORY, total)
     struct.pack_into(">IIIIIII", body, 8, 0x20400, 0x2, hash_offset, ident_offset,
-                     0, code_slots, code_limit)
+                     special_slots, code_slots, code_limit)
     body[36] = HASH_SIZE
     body[37] = hash_type
     body[38] = 0
     body[39] = PAGE_BITS
     body[ident_offset:ident_offset + len(identifier_bytes)] = identifier_bytes
+    for index in range(special_slots):
+        position = first_slot + index * HASH_SIZE
+        body[position:position + HASH_SIZE] = hashlib.sha256(
+            b"special %d" % index).digest()
     for index in range(code_slots):
         if index < len(text_hashes):
             body[hash_offset + index * HASH_SIZE:
@@ -104,7 +117,7 @@ def build_superblob(code_directories):
 
 def build_dyld(path, get_amfi_vmaddr=0x1000, uuid=UUIDS["source"],
                identifier="com.apple.darwin.ignition", hooks=(),
-               broken_page=None, patched=False):
+               broken_page=None, patched=False, special_slots=0):
     """A thin arm64e Mach-O shaped like the dyld the script reads.
 
     __TEXT is mapped 1:1 from file offset 0, so getAMFI at get_amfi_vmaddr is also
@@ -161,7 +174,8 @@ def build_dyld(path, get_amfi_vmaddr=0x1000, uuid=UUIDS["source"],
     blank = [b"\0" * HASH_SIZE] * code_slots
     preview = build_superblob([(CSSLOT_CODEDIRECTORY,
                                 build_code_directory(identifier, code_limit, code_slots,
-                                                     blank))])
+                                                     blank,
+                                                     special_slots=special_slots))])
     struct.pack_into("<II", image, 32 + sizeofcmds - signature_size + 8,
                      code_limit, len(preview))
 
@@ -172,7 +186,8 @@ def build_dyld(path, get_amfi_vmaddr=0x1000, uuid=UUIDS["source"],
             chunk += b"x"
         page_hashes.append(hashlib.sha256(chunk).digest())
 
-    code_directory = build_code_directory(identifier, code_limit, code_slots, page_hashes)
+    code_directory = build_code_directory(identifier, code_limit, code_slots, page_hashes,
+                                          special_slots=special_slots)
     signature = build_superblob([(CSSLOT_CODEDIRECTORY, code_directory)])
     assert len(signature) == len(preview)
     image += signature
@@ -236,6 +251,43 @@ class MachOReader(unittest.TestCase):
         image = rebuild.MachO.load(build_dyld(self.path(), broken_page=1))
         signature = rebuild.Signature(image)
         self.assertEqual(signature.primary.unmatched_pages(signature.data), [1])
+
+    def test_special_slots_do_not_shift_the_page_hashes(self):
+        """The device's own CodeDirectory has nSpecialSlots=1 at hashOffset 135.
+
+        Special slots are stored immediately *before* hashOffset, so a reader that
+        counts them after it reads every page one slot off. This asserts the
+        consequence rather than the layout: the seal of a well-formed image has to
+        come back clean with special slots present and non-zero.
+        """
+        image = rebuild.MachO.load(build_dyld(self.path("special"), patched=True,
+                                              special_slots=1))
+        code_directory = rebuild.Signature(image).primary
+        self.assertEqual(code_directory.special_slots, 1)
+        self.assertGreater(code_directory.hash_offset, 0)
+        self.assertNotEqual(code_directory.blob[code_directory.hash_offset:],
+                            b"\0" * (len(code_directory.blob) - code_directory.hash_offset),
+                            "the code slots must hold the fixture's real page hashes")
+        self.assertEqual(code_directory.unmatched_pages(image.data), [])
+
+    def test_the_special_slot_bug_would_show_as_a_clean_image_failing(self):
+        """Pin the direction: with the old offset the seal reads as broken."""
+        image = rebuild.MachO.load(build_dyld(self.path("special2"), patched=True,
+                                              special_slots=1))
+        code_directory = rebuild.Signature(image).primary
+        page = 1 << code_directory.page_bits
+        shifted = []
+        for index in range(code_directory.code_slots):
+            start = index * page
+            stored_at = code_directory.hash_offset + (1 + index) * code_directory.hash_size
+            stored = code_directory.blob[stored_at:stored_at + code_directory.hash_size]
+            expected = hashlib.sha256(
+                image.data[start:min(start + page, code_directory.code_limit)]).digest()
+            if expected[:code_directory.hash_size] != stored:
+                shifted.append(index)
+        self.assertTrue(shifted, "counting the special slots after hashOffset must "
+                                 "disagree with the stored hashes, or this fixture "
+                                 "cannot catch the bug")
 
     def test_alternate_code_directory_is_preferred(self):
         """A dual-CodeDirectory image must report the 0x1000 slot's cdhash."""
@@ -416,6 +468,109 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(result.returncode, 4, result.stdout)
         self.assertIn("no resigner found", result.stdout)
         self.assertIn("no system CLI", result.stdout)
+
+
+class OutputGuard(unittest.TestCase):
+    """The two files --output must never reach, and the one it must."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.basebin = os.path.join(self.directory.name, "basebin")
+        os.makedirs(os.path.join(self.basebin, "gen"))
+        self.source = build_dyld(os.path.join(self.basebin, "gen", "dyld.orig"))
+        self.in_use = os.path.join(self.basebin, "gen", "dyld")
+        with open(self.in_use, "wb") as handle:
+            handle.write(b"s" * 31)
+        os.makedirs(os.path.join(self.basebin, ".fakelib"))
+        os.symlink(self.in_use, os.path.join(self.basebin, ".fakelib", "dyld"))
+
+    def stub_signer(self):
+        path = os.path.join(self.directory.name, "signer")
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\nexit 0\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def sha(self, path):
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+
+    def refuse(self, output):
+        with self.assertRaises(rebuild.Failure) as caught:
+            rebuild.refuse_unprotected_output(output, self.basebin, self.source)
+        self.assertEqual(caught.exception.code, 1)
+        return str(caught.exception)
+
+    def test_refuses_the_loader_by_its_own_path(self):
+        self.assertIn("the dyld in use", self.refuse(self.in_use))
+
+    def test_refuses_the_loader_through_the_fakelib_symlink(self):
+        """launchd's exec reaches gen/dyld through .fakelib/dyld; a path compare
+        alone would miss this."""
+        message = self.refuse(os.path.join(self.basebin, ".fakelib", "dyld"))
+        self.assertIn("the dyld in use", message)
+
+    def test_refuses_the_loader_through_a_relative_path(self):
+        cwd = os.getcwd()
+        os.chdir(self.basebin)
+        try:
+            self.assertIn("the dyld in use", self.refuse("gen/./dyld"))
+        finally:
+            os.chdir(cwd)
+
+    def test_refuses_the_source_it_reads(self):
+        self.assertIn("this run's own source", self.refuse(self.source))
+
+    def test_refuses_the_rollback_copy(self):
+        old = os.path.join(self.basebin, "gen", "dyld.old")
+        with open(old, "wb") as handle:
+            handle.write(b"o" * 31)
+        self.assertIn("rollback copy", self.refuse(old))
+
+    def test_allows_the_default_staging_name(self):
+        rebuild.refuse_unprotected_output(os.path.join(self.basebin, "gen", "dyld.new"),
+                                          self.basebin, self.source)
+
+    def test_apply_pointed_at_the_loader_leaves_it_alone(self):
+        """End to end: the refusal has to happen before the write, not after."""
+        before = self.sha(self.in_use)
+        with open(os.path.join(self.basebin, ".version"), "w") as handle:
+            handle.write("3.0.13\n")
+        with open(os.path.join(self.basebin, "MachOMerger"), "w") as handle:
+            handle.write('#!/bin/sh\ncp "$1" "$3"\n')
+        os.chmod(os.path.join(self.basebin, "MachOMerger"), 0o755)
+        build_dyld(os.path.join(self.basebin, rebuild.dyldhook_name(True, (16, 1))))
+        source_before = self.sha(self.source)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--apply", "--force", "--output", self.in_use,
+             "--work-dir", os.path.join(self.directory.name, "work"),
+             "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the dyld in use", result.stdout)
+        self.assertEqual(self.sha(self.in_use), before, "the loader was rewritten")
+        self.assertEqual(os.path.getsize(self.in_use), 31)
+        self.assertEqual(self.sha(self.source), source_before)
+
+    def test_apply_pointed_at_the_source_leaves_it_alone(self):
+        source_before = self.sha(self.source)
+        with open(os.path.join(self.basebin, ".version"), "w") as handle:
+            handle.write("3.0.13\n")
+        with open(os.path.join(self.basebin, "MachOMerger"), "w") as handle:
+            handle.write('#!/bin/sh\ncp "$1" "$3"\n')
+        os.chmod(os.path.join(self.basebin, "MachOMerger"), 0o755)
+        build_dyld(os.path.join(self.basebin, rebuild.dyldhook_name(True, (16, 1))))
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--apply", "--force", "--output", self.source,
+             "--work-dir", os.path.join(self.directory.name, "work"),
+             "--signer", self.stub_signer()],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("this run's own source", result.stdout)
+        self.assertEqual(self.sha(self.source), source_before)
 
 
 if __name__ == "__main__":
