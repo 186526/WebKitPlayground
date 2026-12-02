@@ -167,17 +167,38 @@ them faults.
 
 ```
 ARCH=arm64  ./build.sh     # build/arm64/WebSafeWebKit.dylib, on any host with clang and ld64.lld
-ARCH=arm64e ./build.sh     # build/arm64e/WebSafeWebKit.dylib, on the device
+ARCH=arm64e ./build.sh     # build/arm64e/WebSafeWebKit.dylib, on the device or a macOS host
 ```
 
 The arm64e slice cannot be linked on a Linux host. `ld64.lld` refuses
 `-fixup_chains` for an arm64e target (`error: -fixup_chains is only supported on
 x86_64 and arm64 targets`) and writes `LC_DYLD_INFO_ONLY` without it; the device
-loads such an image and runs no constructor. The arm64e slice is linked on the
-device with Apple ld64 (`/var/jb/usr/bin/ld64`) and the SDK in
-`/var/jb/usr/share/SDKs/iPhoneOS.sdk`, which produces `cpusubtype 0x80000002`,
+loads such an image and runs no constructor. The arm64e slice is therefore
+linked with Apple's linker, which produces `cpusubtype 0x80000002`,
 `LC_DYLD_CHAINED_FIXUPS` and a non-empty `__init_offsets`. `build.sh` fails
 rather than writing an arm64e-named slice with any other properties.
+
+There are two hosts with that linker. On the device it is
+`/var/jb/usr/bin/ld64` with the SDK in `/var/jb/usr/share/SDKs/iPhoneOS.sdk`. On
+a macOS host it is `ld-classic`, or `ld` when the Xcode ships only ld-prime —
+`ld64` is the project name and not a file in the toolchain:
+
+```
+ARCH=arm64e \
+CLANG="xcrun -sdk iphoneos clang" \
+LD64="$(xcrun --find ld-classic 2>/dev/null || xcrun --find ld)" \
+SDKROOT="$(xcrun --show-sdk-path --sdk iphoneos)" \
+  ./build.sh
+```
+
+Pass `SDKROOT` on that line only. A bare `clang` on macOS with `SDKROOT`
+exported uses it as its sysroot, and the host test binaries here would then
+fail on `-Wincompatible-sysroot`.
+
+`.github/workflows/idevice-webkit.yml` runs exactly that on a `macos-15` runner,
+because the device's own build is a manual session and the slice has to be
+rebuilt whenever `src/` changes: the `build/arm64e/WebSafeWebKit.dylib` in this
+tree stopped at 2026-11-22 and so carries none of the later fixes.
 
 `package-deb.sh` signs each slice on its own under the install name
 `WebSafeWebKitFilter.dylib`, joins the two with `lipo`, and checks the fat file
@@ -192,6 +213,51 @@ identifier is the install name and the flags word is `0x0`.
 and no `_dyld_`/`___dyld_` undefined name. It parses the Mach-O itself, because
 the device carries no `llvm-objdump` to run the checks `tests/run.sh` makes on
 the arm64 slice.
+
+## Getting the slices onto the build host
+
+The macOS job produces two thin slices and no package. `package-deb.sh` needs
+`lipo`, `dpkg-deb` and `ldid`, and `dpkg-deb` does not exist on a macOS runner,
+so the .deb is built on the Linux host from the downloaded slices.
+
+The steps below run from `tools/idevice-webkit/`, like every other command
+block in this file, so the four of them can be pasted in order.
+
+1. Dispatch the workflow and download the `idevice-webkit-slices` artifact. It
+   holds `arm64/WebSafeWebKit.dylib` and `arm64e/WebSafeWebKit.dylib` at its top
+   level. `actions/upload-artifact@v4` trims the longest common directory of the
+   uploaded paths, which here is `tools/idevice-webkit/build`, so the zip does
+   not repeat that prefix.
+2. Put them back where `package-deb.sh` reads them, keeping the names:
+
+   ```
+   unzip -o idevice-webkit-slices.zip -d /tmp/idevice-webkit-slices
+   mkdir -p build/arm64 build/arm64e
+   cp /tmp/idevice-webkit-slices/arm64/WebSafeWebKit.dylib  \
+      build/arm64/
+   cp /tmp/idevice-webkit-slices/arm64e/WebSafeWebKit.dylib \
+      build/arm64e/
+   ```
+
+   The `mkdir` is not redundant. `build/` is git-ignored, so a fresh checkout has
+   none of it, and on Linux nothing creates it: `ARCH=arm64e ./build.sh` exits at
+   its ld64 check before it makes an output directory.
+
+3. `LIPO=llvm-lipo ./package-deb.sh`. On Linux `lipo` is `llvm-lipo`, and ldid
+   is taken from `LDID`, then `PATH`, then `/tmp/ldid-src/ldid`.
+
+`build/` is ignored by git, so the slices are transferred as files and never
+committed. The `idevice-webkit-diagnostics` artifact holds the audit record
+(`slices.txt`: sha256, `LC_BUILD_VERSION` minos, `LC_DYLD_CHAINED_FIXUPS`,
+`LC_RPATH` and `LC_ID_DYLIB` counts, `__init_offsets`, and the
+`sharedJscStatus` string count) plus the C suite log, and is what to attach to a
+review of a delivered package.
+
+The `sharedJscStatus` count is the check that decides whether a slice carries
+the shared-JSC status field, which `src/dylib_report.c` writes into the report
+document. It is a string in the slice's string table, so a slice built from the
+current sources has one and a slice built before that field existed has none.
+The workflow fails when the arm64e slice's count is zero.
 
 ## The seven images are claimed in a fixed order
 
