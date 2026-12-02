@@ -14,9 +14,9 @@
 
 **结论 2（设备实测）。helper 只加载 `/System` 那一份。** `ps` 里所有 `com.apple.WebKit.*` 的 `comm` 都是 `/System/Library/Frameworks/WebKit.framework/XPCServices/...`；对 WebContent（pid 2187）做 `image list`，三个镜像全部是 `/System`，没有任何 `/var/jb` 前缀的条目。3.2 节附完整读数。
 
-**结论 3（设备实测）。helper 走 `/var/jb` 的三条候选路径，各自失败在已记录的崩溃报告里。** GPU 的 `Library not loaded: @rpath/WebKit.framework/WebKit` 把三条候选逐条写了：相对路径 `errno=2`，另两条被文件系统沙盒拦在 `mmap()`。第一条与第二、三条的失败原因不同：前者是路径算错，后两者是同一堵沙盒墙的两个入口。三条之外还有第四条独立路线，即 `/usr/lib` 通道，它是唯一已识别的可行路线。第四节逐条展开。
+**结论 3（设备实测）。helper 走 `/var/jb` 的三条候选路径，各自失败在已记录的崩溃报告里。** GPU 的 `Library not loaded: @rpath/WebKit.framework/WebKit` 把三条候选逐条写了：相对路径 `errno=2`，另两条被文件系统沙盒拦在 `mmap()`。第一条与第二、三条的失败原因不同：前者是路径算错，后两者是同一堵沙盒墙的两个入口。三条之外还有第四条独立路线，即 `/usr/lib` 通道，它是当前唯一在场、可立即重建的路线。`/var/jb` 树里的 `.xpc` stub 是另一条独立路线，它在 2026-11-30 曾经跑通过，今天不在场；3.3 节给出那天的读数与今天回到 `/System` 的原因。第四节逐条展开前三条与 `/usr/lib` 通道。
 
-**结论 4（设备实测）。在宿主进程内部无法靠加载顺序把身份抢过来。** 应用主二进制带 `LC_LOAD_DYLIB /System/Library/Frameworks/WebKit.framework/WebKit`，dyld 在 `main` 之前就解析了它；隔离实验显示先加载 `/System` 那一份之后，`CFBundleGetBundleWithIdentifier("com.apple.WebKit")` 与 ObjC 类归属都锁在 `/System`，后加载的 `/var/jb` 那份拿不走。反向顺序（先 `/var/jb`）则两者都落在 `/var/jb`。所以宿主侧能达成「两代并存 + 链上 18.3」，但拿不到「`/System` 请求被 18.3 应答」。第五节给出两组对照读数。
+**结论 4（设备实测）。在宿主进程内部无法靠加载顺序把身份抢过来。** Chrome 与微信的主二进制带 `LC_LOAD_DYLIB /System/Library/Frameworks/WebKit.framework/WebKit`，且它们的 `allowEnvVarsPath` 为假，于是 dyld 在 `main` 之前只按这条写死的路径命中缓存那份 16.1；隔离实验显示先加载 `/System` 那一份之后，`CFBundleGetBundleWithIdentifier("com.apple.WebKit")` 与 ObjC 类归属都锁在 `/System`，后加载的 `/var/jb` 那份拿不走。反向顺序（先 `/var/jb`）则两者都落在 `/var/jb`。所以宿主侧能达成「两代并存 + 链上 18.3」，但拿不到「`/System` 请求被 18.3 应答」。静态绑定只是必要条件：Feedback Assistant 同样写死 `/System` 路径却一份 `/System` 都不剩，差别在 `allowEnvVarsPath`（`../../docs/ios16-webkit-18.3-diagnosis-2026-11-26.md` §4.2）。第五节给出两组对照读数。
 
 **结论 5（设备实测）。当前 `.fakelib` 是出厂形态，13 条通道不在场。** `/var/jb/basebin/.fakelib` 18 个成员、零 `.framework`，与 `../../scripts/link-gpu-usr-lib-channel.sh` 的 `CHANNEL_ENTRIES` 十三个条目不相交。helper 侧要推进只能重建这条通道；那是 M264 的范围，本文不实现。
 
@@ -117,7 +117,21 @@ $ ps -Ao pid,lstart,comm | grep com.apple.WebKit
 
 ### 3.3 为什么 helper 不跟着 UI 走
 
-`../../docs/ios16-dyld-override-gate-20261202.md` 结论 2 已经给出根因：launchd 选中哪个 stub 由 `/System/Library/xpc/launchd.plist` 的 `SystemLibraryTreeState` 决定，那张表 1902 条里以 `WebKit.framework/WebKit` 结尾的只有一条系统路径，四条 `_serviceBundles` 的 `_executablePath` 全是 `/System/.../XPCServices/*.xpc/*`，没有任何 `/var/jb` 或 `procursus` 前缀的键。本文复读确认该表仍是 1902 条、只有一个匹配键。helper 的可执行路径因此与 UI 进程加载了哪一代无关。
+`../../docs/ios16-dyld-override-gate-20261202.md` 结论 2 已经给出今天这条路径的根因：launchd 选中哪个 stub 由 `/System/Library/xpc/launchd.plist` 的 `SystemLibraryTreeState` 决定，那张表 1902 条里以 `WebKit.framework/WebKit` 结尾的只有一条系统路径，四条 `_serviceBundles` 的 `_executablePath` 全是 `/System/.../XPCServices/*.xpc/*`，没有任何 `/var/jb` 或 `procursus` 前缀的键。本文复读确认该表仍是 1902 条、只有一个匹配键。helper 的可执行路径因此与 UI 进程加载了哪一代无关。
+
+**这条推导只解释「镜像从覆盖目录拿」这一种形态，不解释「helper 自身就在 `/var/jb` 树里」这一种。** 2026-11-30 18:36:57 起的一组读数与今天的形态相反（`../../build-state.md`「三方 helper 全部换成 18.3」§一）：
+
+- `ps -Ao pid,ppid,comm` 里所有 `com.apple.WebKit.*` 的 `ppid` 都是 1，可执行文件路径已经是 `<PREBOOT>/…/procursus/Library/Frameworks/WebKit.framework/XPCServices/…`，不是 `/System`；`launchd.log` 同一时段逐字有 `xpcproxy spawned with pid 71823`、`Successfully spawned Networking[71823] because ipc (mach)`。
+- 同一节 §七·一的读数是 WebContent ×3、GPU ×1、Networking ×1 全部落在 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/…`，18.3；`../../build-state.md:2017` 写「三方 helper 全部不再是 `/System` 的 16.1」。
+- 该节据此把「launchd 命名通道走不通」这个判断推翻，原标题就是「launchd 命名通道本来就是通的」。
+
+所以 `SystemLibraryTreeState` 的键不是无法匹配 `/var/jb` 路径，而是**键必须等于进程实际加载镜像的绝对路径**，这是 `AGENTS.md` 判据索引里「helper 报 `error = 3`」那一行的写法。11-30 那天 helper 自身就在 procursus 树里，`launchd.plist` 的服务表直接指向 procursus 路径，键能对上；今天 helper 的可执行文件是 `/System/.../XPCServices/…`，于是键落回那唯一一条系统路径。
+
+**今天回到 `/System` 的原因。** `/var/jb` 下那五个 `.xpc` 目录来自 deb 载荷，路径是 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/`（`../../docs/ios16-20261127-device-install-and-pac-crash.md:75` 记明载荷里有五个，剪掉的是覆盖目录里那一份而非 `/var/jb` 下这一份）。`/var/jb` 是 preboot 下 procursus 目录的符号链接，`/var/jb/basebin` 不跨重新越狱存活：2026-12-02 12:59 那次 userspace reboot 把 `basebin` 整包还原成出厂形态（`../../docs/ios16-basebin-persistence-20261202.md:28-39`，`gen/dyld` 974016 / `1 0 0 1` / `486620f0…`，目录 mtime `12:59:50-51`）。本文 3.1 的 `ps` 读数取自 2026-12-02 23:14 之后，六个 helper 全是 `/System` 路径，与那次还原一致。
+
+**这一段里有一个缺口要如实写出来。** 本轮没有设备读数证明「`/var/jb/Library/Frameworks/WebKit.framework/XPCServices` 下今天仍有可执行的 `.xpc` stub」，也没有读数证明 12:59 那次还原删掉了它们；本轮不碰设备（塔台指令），所以这两条都记为未验证。可以确认的只是：11-30 的读数里 helper 确实从 `/var/jb` 树启动过，而 12-02 那次还原确实重写了 `basebin` 整包。把「还原 → stub 不在 → helper 回到 `/System`」这条因果当成结论之前，需要在设备上对那五个目录跑一次 `ls -l`。
+
+**由此得到 helper 侧两条已识别路线，都不是今天的现成路径。** 一条是 11-30 跑通过的 `/var/jb` stub 本身，它要求 `/var/jb` 树下有可执行 stub 且 `SystemLibraryTreeState` 能按该路径命中；另一条是第四节的 `/usr/lib` 通道，它不依赖 stub 路径，只要求在 `.fakelib` 里放十三个条目。
 
 ---
 
@@ -156,7 +170,7 @@ usr/
 
 这解释了为什么报告里第 2 条被拦的是 procursus 下的真实路径而不是 `WebKitOverride` 路径：沙盒报的是解析后的目标。
 
-**唯一已识别的可行路线是 `/usr/lib` 通道。** `/usr/lib` 在本机是 `…/procursus/basebin/.fakelib` 的 bindfs 只读挂载（`mount` 原文：`…/basebin/.fakelib on /usr/lib (bindfs, local, nosuid, read-only, nobrowse)`），落在 GPU profile 放行的 `/usr/lib` 里，所以同一份 18.3 二进制放在那里就不再被拦。这条通道的内容由 `../../scripts/link-gpu-usr-lib-channel.sh` 的 `CHANNEL_ENTRIES` 定义，十三个条目是五个 framework 二进制、`libWebKitSwift.dylib`、`libwebrtc.dylib`、`libANGLE-shared.dylib`，加五个 `Info.plist`。
+**当前唯一在场、可立即重建的路线是 `/usr/lib` 通道。** `/usr/lib` 在本机是 `…/procursus/basebin/.fakelib` 的 bindfs 只读挂载（`mount` 原文：`…/basebin/.fakelib on /usr/lib (bindfs, local, nosuid, read-only, nobrowse)`），落在 GPU profile 放行的 `/usr/lib` 里，所以同一份 18.3 二进制放在那里就不再被拦。这条通道的内容由 `../../scripts/link-gpu-usr-lib-channel.sh` 的 `CHANNEL_ENTRIES` 定义，十三个条目是五个 framework 二进制、`libWebKitSwift.dylib`、`libwebrtc.dylib`、`libANGLE-shared.dylib`，加五个 `Info.plist`。
 
 `Info.plist` 必须在通道里，因为 GPU 的崩溃栈里 `CFBundleGetBundleWithIdentifier(CFSTR("com.apple.WebKit"))` 对只含二进制的目录返回 `NULL`，随后 `CFBundleGetFunctionPointerForName(NULL, …)` 在 `_CFGetNonObjCTypeID` 里读 `0x8`（`../../build-state.md`「三方 helper 全部换成 18.3」§二）。这一条是 2026-11-30 的实测，不是推断。
 
@@ -227,14 +241,20 @@ pid=10717 first=/var/jb
 
 两次运行前 `WKWebView` 都是 `NULL`，说明类表由第一个加载的 WebKit 建立。
 
-**为什么这不足以改变宿主。** 应用主二进制的静态绑定决定了顺序。Chrome 的 `LC_LOAD_DYLIB` 里有：
+**为什么这不足以改变宿主。** Chrome 的主二进制带静态绑定，`LC_LOAD_DYLIB` 里有：
 
 ```
 $ rabin2 -l /var/containers/Bundle/Application/…/stable.app/Chrome | grep -E "WebKit|WebCore|JavaScriptCore"
 /System/Library/Frameworks/WebKit.framework/WebKit
 ```
 
-dyld 在 `main` 之前解析这条边，注入的 constructor 只能在那之后运行，所以 `/System` 那份必然先进场（2.2 的索引 20 早于 901 正是这个形态）。**注入层能让 18.3 进场，不能让 18.3 接替身份。** 这一条与 `rewrite-payload.py` 文件头「WHY THE IDENTITY IS NOT REWRITTEN」一致，第 2.2 的读数给了它一个直接对照。
+dyld 在 `main` 之前解析这条边，注入的 constructor 只能在那之后运行，所以 `/System` 那份在 `main` 之前就命中缓存镜像（2.2 的索引 20 早于 901 正是这个形态）。
+
+**静态绑定是必要条件，不是充分条件。** 对 Chrome 与微信，`allowEnvVarsPath` 为假，`Loader::getLoader` 的候选列表只剩主二进制写死的 `/System` 路径，`forEachPathVariant` 连 `DYLD_FRAMEWORK_PATH` 的候选都不产生，于是缓存那份先进场。成因与判据见 `../../docs/ios16-webkit-18.3-diagnosis-2026-11-26.md` §4.2：`systemhook.dylib` 在这两个进程的 `image list` 里序号是 890 与 920，而 Safari 与 Feedback Assistant 是 2，序号 2 说明启动期 dyld 采纳了环境变量，890 说明没有采纳；同一条变量与 `DYLD_INSERT_LIBRARIES` 同处一个 `if ( security.allowEnvVarsPath )` 之下（dyld-1042.1 `dyld/DyldProcessConfig.cpp:1406`、`:1671`）。
+
+**Feedback Assistant 是同形反例。** 它同样在主二进制里写死 `/System/.../WebKit.framework/WebKit`，同样有那 5 条 DYLD 变量，`image list` 里却一份 `/System` 都不剩，全部来自 `<JB>/Library/Frameworks`（同文档 `:226`）；该文档因此明写「所以『写死绝对路径』不是原因」，并把成因归到 `allowEnvVarsPath` 的输入差异上，推论是 `LC_ENCRYPTION_INFO_64 cryptid` 标志（Chrome 与微信 `cryptid=1`，Safari 与 Feedback Assistant `cryptid=0`，同文档 `:228`）。同文档 `:58` 还用源码与设备读数双重推翻过「绝对路径不会被覆盖」这个说法：`dyld/Loader.cpp:713` 的 `forEachPath` 会把写死的 `/System` 路径按 `.framework/` 拆成 framework 名，再用 `DYLD_FRAMEWORK_PATH` 的每个目录重拼。
+
+**`rewrite-payload.py` 文件头的原话带同一个限定。** 它写的是「so **in an application that arrives first** and the dedup answers with the 16.1 image」，并且紧接着声明「This script establishes the first property only」，即「install name 保留 `/System` 名」这一条性质。它没有主张静态绑定单独足以决定结果。**注入层能让 18.3 进场，不能让 18.3 接替身份**这句结论对 Chrome 与微信成立，依据是 §2.2 的索引顺序加 §4.2 的 `allowEnvVarsPath`，不是静态绑定本身。
 
 **由此得到的判据。** 想验证「身份是否已被 `/var/jb` 接管」不能只看两份都在场，要看 `CFBundleGetBundleWithIdentifier("com.apple.WebKit")` 的 `bundlePath`。在一个干净进程里先 `dlopen` `/var/jb` 的 WebKit，读数是：
 
@@ -252,11 +272,11 @@ bundle=/private/preboot/<PREBOOT>/dopamine-ML13U0/procursus/Library/Frameworks/W
 | --- | --- | --- |
 | `/var/jb` 的 WebKit/WebCore/JSC 被映射进宿主 | 达成 | 2.2 六条基地址；2.1 三个 uuid |
 | 链上七个镜像都读 `/var/jb` 那一代 | 达成 | 2.1，`chainLoaded=7`、`chainStopped=0` |
-| `com.apple.WebKit` 身份归 `/var/jb` | 未达成，且静态绑定使注入层改不了 | 第五节两组对照 + Chrome 的 `LC_LOAD_DYLIB` |
-| helper 从 `/var/jb` 的 XPC stub 启动 | 未达成 | 3.1 `ps`、3.3 launchd 服务表 |
+| `com.apple.WebKit` 身份归 `/var/jb` | 未达成；对 Chrome 与微信，`allowEnvVarsPath` 为假使 `/System` 先命中缓存 | §2.2 索引顺序 + 11-26 §4.2 的 `allowEnvVarsPath`（Feedback Assistant 为同形反例） |
+| helper 从 `/var/jb` 的 XPC stub 启动 | 今天未达成；2026-11-30 曾达成 | 3.1 `ps`（今天全 `/System`）；`../../build-state.md`「三方 helper 全部换成 18.3」§一、§七·一（11-30 全 `/var/jb`） |
 | helper 从 `/usr/lib` 通道启动 | 当前不可用 | 4.1 `.fakelib` 零 `.framework` |
 
-宿主侧的三条已经不需要再实现，本文也不重复实现；helper 侧的第三条是唯一已识别的路线，属于 M264。
+宿主侧的前三条已经不需要再实现，本文也不重复实现。helper 侧有两条已识别路线：`/usr/lib` 通道是当前唯一在场、可立即重建的一条，属 M264；`/var/jb` 的 `.xpc` stub 是 11-30 跑通过、今天不在场的一条。两条都没有在今天的形态下验证过。
 
 ---
 
@@ -303,3 +323,4 @@ ls -A /var/jb/basebin/.fakelib | wc -l
 1. **浏览器派生的 helper 是否走第四节那三条路径。** 那条崩溃报告的 `parentProc=zsh`，是手工 exec。要证明，需要在 Chrome 打开页面的瞬间对派生的 helper 取 `comm` 与 `image list`；本文没有做到，因为 Chrome 的导航在本轮没有产生可见的 WebContent 生命周期变化（`uiopen "googlechrome://open?url=…"` 返回 0 但页面没有加载）。这一条不影响第 3.1、3.2 的读数（helper 只加载 `/System` 是直接观测），只影响「失败点是哪三条路径」的归因。
 2. **`.fakelib` 重建后 GPU 是否只需十三条目。** 2026-11-30 的实测是八条二进制加五个 `Info.plist` 后 GPU 存活，`CHANNEL_ENTRIES` 现在是十三条。这个拆法有据：`09749a2`（11-27）的八条里已含 `libWebKitSwift.dylib`，`05e94c8`（11-30）再加五个 `Info.plist` 得到十三，即 13 = 8 + 5。没有独立验证十三条目足以让今天这个形态的 GPU 存活。
 3. **非 GPU helper 的沙盒是否同样只放行 `/System` 与 `/usr/lib`。** WebContent 与 Networking 的 profile 没有在本轮复读；`../../build-state.md` 只记了 GPU 的。
+4. **`/var/jb` 树下今天是否仍有可执行的 `.xpc` stub。** 3.3 节把「12-02 12:59 重新越狱还原 `basebin` 之后 stub 不再存在」写成一个需要在设备上核实的环节，本轮没有对 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/` 下五个目录跑 `ls -l`。要核实，跑：`ls -l /var/jb/Library/Frameworks/WebKit.framework/XPCServices/*/*`，看五个 `.xpc` 里的可执行文件是否存在、是否可执行、签名是否还在。
