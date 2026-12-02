@@ -13,8 +13,9 @@ build does.
 
 The cases are the ones that decide whether a boot-time daemon is safe to ship:
 
-  * a factory basebin with a good patched source -> both libraries replaced,
-    the live bytes are the patched ones, and the previous bytes are parked
+  * a factory basebin with a good patched source -> the three restored files
+    replaced, the live bytes are the patched ones, and the previous bytes are
+    parked
   * a second run with the patched state already in place -> exit 0, no write
     (checked by inode and mtime, not by the script's own report)
   * no source at all -> exit 4 and both live files untouched
@@ -24,7 +25,9 @@ The cases are the ones that decide whether a boot-time daemon is safe to ship:
   * a non-root run -> exit 1 and no write
   * --rebuild-dyld --install-rebuilt-dyld without the override variable ->
     exit 3 and gen/dyld untouched
-  * --rollback -> the parked bytes are live again, and the live dyld goes back
+  * --rollback -> the parked bytes are live again, and gen/dyld is only touched
+    when CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1 is set; --rollback --dry-run
+    writes nothing, staging included
   * --check on a patched tree -> exit 0; on a factory tree -> exit 3
 
 Exit status is 0 when every case held, 1 otherwise.
@@ -485,6 +488,7 @@ def main(argv):
     code, _ = invoke(root)
     patched_live = open(root.live("dyldhook_merge.arm64e.iOS16-17.dylib"), "rb").read()
     inode_before = os.stat(root.live("dyldhook_merge.arm64e.iOS16-17.dylib")).st_ino
+    staging_before = sorted(os.listdir(root.staging)) if os.path.isdir(root.staging) else []
     code, output = invoke(root, "--rollback", "--dry-run")
     case.held(code == 0, "exit %d\n%s" % (code, output))
     case.held("dry run" in output, "the output does not say it was a dry run")
@@ -492,6 +496,10 @@ def main(argv):
               == patched_live, "a dry-run rollback wrote the live library")
     case.held(os.stat(root.live("dyldhook_merge.arm64e.iOS16-17.dylib")).st_ino
               == inode_before, "a dry-run rollback replaced the live inode")
+    staging_after = sorted(os.listdir(root.staging)) if os.path.isdir(root.staging) else []
+    case.held(staging_after == staging_before,
+              "a dry-run rollback wrote into staging: %r -> %r"
+              % (staging_before, staging_after))
     cases.append(case)
 
     # 8b. rollback does not touch gen/dyld without the override, and keeps

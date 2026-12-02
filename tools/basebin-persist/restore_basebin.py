@@ -77,9 +77,12 @@ PATCHED_LIBRARIES = (
 )
 
 # `basebin.tc` is restored too.  Dopamine uploads this file as the basebin
-# trustcache and never recomputes it (DOJailbreaker.m:347-355), so leaving the
-# factory one beside a patched `systemhook.dylib` leaves that patched file with
-# no cdhash in the cache the kernel reads, and it does not load.
+# trustcache and never recomputes it (DOJailbreaker.m:347-355), so restoring the
+# two dylibs alone would leave the cache describing the factory files instead of
+# the ones on disk.  The restore keeps the pair consistent with what Dopamine
+# itself would upload; it is not measured to gate library loading on this device
+# (the composed `gen/dyld` carries Dopamine's `getAMFI` stub, and a tampered and
+# a never-signed dylib both mapped through DYLD_INSERT_LIBRARIES).
 #
 # The bytes here are NOT the `basebin.tc` from the patched tar.  That one
 # describes all 16 members of that tar, and restoring two of them beside it
@@ -795,11 +798,12 @@ def restore_libraries(layout, journal, state, tar_paths, dry_run, factory_tar):
     if not pending:
         return []
 
-    # The trustcache has to describe the patched systemhook before anything is
-    # replaced; otherwise the kernel keeps a cache naming a file that is not
-    # there and the patched systemhook is never trusted.  The cdhashes to expect
-    # are derived from the systemhook that will be on disk after this run, which
-    # is the pending one when it is being installed and the live one otherwise.
+    # The trustcache describes the patched systemhook that will be on disk after
+    # this run, so it is written in the same pass as the libraries.  The cdhashes
+    # to expect are derived from that systemhook, which is the pending one when
+    # it is being installed and the live one otherwise.  This keeps the cache
+    # consistent with the files Dopamine itself would upload; it is not measured
+    # to gate library loading (see the note above PATCHED_LIBRARIES).
     trustcache_blob = dict(pending).get(TRUSTCACHE_NAME)
     if trustcache_blob is None:
         trustcache_blob = read_file(layout.basebin_file(TRUSTCACHE_NAME))
@@ -884,12 +888,11 @@ def install_rebuilt_dyld(layout, journal, staged, dry_run):
     """Swap the verified rebuild over the live gen/dyld, keeping the old one aside.
 
     Refused unconditionally unless CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1 is set
-    in the environment.  Every recorded attempt to put a different file at the
-    path `/usr/lib/dyld` resolves to - five kernel panics in nine minutes, four
-    of them `pmap_mark_page_as_ppl_page_internal: page still has mappings
-    @pmap_data.c:1101` (build-state.md, 第十二轮 §3).  Nothing in this repository
-    has a successful run of it, so the default is to refuse and the code below
-    stays as the mechanism, not as a supported operation.
+    in the environment.  Four `pmap_mark_page_as_ppl_page_internal: page still
+    has mappings @pmap_data.c:1101` panics happened during replacements of the
+    path `/usr/lib/dyld` resolves to (build-state.md, 第十二轮 §3), and this tool
+    has not replaced that path successfully, so the default is to refuse and the
+    code below stays as the mechanism, not as a supported operation.
     """
     if not live_dyld_swap_allowed(journal, "gen/dyld rebuild install", staged):
         raise Refused(3, "refusing to replace the live gen/dyld; see the line above")
@@ -975,7 +978,7 @@ def run_restore(layout, journal, args, tar_paths):
         journal.line("restored %d library file(s): %s"
                      % (len(replaced), ", ".join(replaced)))
     else:
-        journal.line("both libraries already match the pinned patched build")
+        journal.line("the restored files already match the pinned patched build")
 
     if state.dyld_ok():
         journal.line("gen/dyld already carries hooks %s" % list(TARGET_TUPLE))
@@ -1058,6 +1061,10 @@ def run_rollback(layout, journal, args):
             blob = read_file(previous_path)
             journal.line("%s: restoring %d bytes / %s from %s"
                          % (name, len(blob), digest_of(blob)[:16], previous_path))
+            if args.dry_run:
+                journal.line("dry run: would stage and swap %s" % name)
+                restored.append(name)
+                continue
             staged = write_staged(layout.staging, name, blob)
             swap(staged, live_path, previous_path + ".rolled-forward", name)
             restored.append(name)
@@ -1077,6 +1084,10 @@ def run_rollback(layout, journal, args):
                     break
             if blob is None:
                 journal.line("%s: no factory bytes found; left as it is" % name)
+                continue
+            if args.dry_run:
+                journal.line("dry run: would stage and swap %s" % name)
+                restored.append(name)
                 continue
             staged = write_staged(layout.staging, name, blob)
             swap(staged, layout.basebin_file(name),
