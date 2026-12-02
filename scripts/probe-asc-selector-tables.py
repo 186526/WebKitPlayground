@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dump the Objective-C method tables of the three AuthenticationServicesCore classes this patch guards.
+"""Dump the Objective-C method tables of the AuthenticationServicesCore classes this check relies on.
 
 Run it on the device, not on the host, because the answer is a property of the installed OS:
 
@@ -17,12 +17,12 @@ are dropped, because an inherited NSObject method says nothing about whether the
 selector. Every class is walked along that chain so that a selector a 16.x class inherits still
 counts as present.
 
-The three classes live in /System/Library/PrivateFrameworks/AuthenticationServicesCore.framework,
+The classes live in /System/Library/PrivateFrameworks/AuthenticationServicesCore.framework,
 which is not linked into python3, so each is dlopen'd before the runtime is asked. Without that,
 objc_getClass returns NULL and every class reads as absent.
 
-This is the probe behind the table embedded in scripts/test-asc-guards.py; re-run it after an OS
-update and diff against that table to see whether the guards still have work to do.
+This is the probe behind the table embedded in scripts/check-asc-selector-guards.py; re-run it after
+an OS update and diff against that table to see whether the guards still have work to do.
 """
 import ctypes
 import sys
@@ -36,6 +36,9 @@ CLASSES = (
     "ASCPublicKeyCredentialAssertionOptions",
     "ASCPublicKeyCredentialCreationOptions",
     "ASCCredentialRequestContext",
+    "ASCSecurityKeyPublicKeyCredentialLoginChoice",
+    "ASCPlatformPublicKeyCredentialLoginChoice",
+    "ASCAppleIDCredential",
 )
 
 

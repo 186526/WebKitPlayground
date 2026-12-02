@@ -11,11 +11,15 @@ The cases pin the ways the crash can come back and the ways the check could pass
   the unpatched file must fail, because that is the build whose UI process aborted;
   the patched file must pass;
   a guard that names the wrong selector must fail;
+  a guard anchored on the other presenter class must not satisfy this site, because both presenter
+  sites send the same selector;
   a fallback selector that 16.1 does not implement must fail, because it aborts like the send;
   a guard placed after the send must fail;
   a missing WebCore::buildClientDataJsonHash call must fail, because that fallback would hash nothing;
   a fallback that dereferences the Ref ( *clientDataJson ) must fail, because WTF::Ref has no
   operator* and nothing local compiles the file, so that class of error would otherwise reach CI;
+  a tree that already sends the identifier: form needs no patch, because the send pattern must not
+  match any initWithName:;
   the --needs-guard answers, including a file with none of the three functions (a 16.x tag).
 
 Usage: python3 scripts/test-asc-guards.py
@@ -134,6 +138,20 @@ void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult 
         m_credentialRequestHandler(adoptNS([WebKit::allocASCAppleIDCredentialInstance() initWithUser:@"" identityToken:adoptNS([[NSData alloc] init]).get() state:nil]).get(), nil);
     }
     [m_presenter dismissWithError:nil];
+}
+"""
+
+
+PRESENTER_IDENTIFIER_ONLY = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    RetainPtr<NSUUID> operationUUID = adoptNS([[NSUUID alloc] init]);
+    if (source == WebAuthenticationSource::External) {
+        for (auto& response : responses) {
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]);
+        }
+        return;
+    }
 }
 """
 
@@ -454,6 +472,47 @@ def main():
 
     case("presenter unpatched needs the patch", PRESENTER_UNPATCHED, 0, "--needs-guard")
     case("presenter patched needs no patch", PRESENTER_PATCHED, 3, "--needs-guard")
+
+    # The two presenter sites send the same selector, so a guard found by selector name alone would
+    # let the security-key guard stand in for the platform one. Removing either site's own guard must
+    # fail, and the failure must name the site's class-anchored guard.
+    platform_guard_replaced = PRESENTER_PATCHED.replace(
+        "[getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]",
+        "(YES)",
+        1,
+    )
+    case(
+        "presenter platform guard replaced by YES fails",
+        platform_guard_replaced,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+    security_key_guard_replaced = PRESENTER_PATCHED.replace(
+        "[getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]",
+        "(YES)",
+        1,
+    )
+    case(
+        "presenter security-key guard replaced by YES fails",
+        security_key_guard_replaced,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+    case(
+        "presenter platform guard replaced by YES needs the patch",
+        platform_guard_replaced,
+        0,
+        "--needs-guard",
+    )
+
+    # A tree that already sends the identifier: form needs no patch: the old send pattern matched any
+    # initWithName: and would have demanded the patch here, hard-failing a precheck loop.
+    case(
+        "presenter identifier only needs no patch",
+        PRESENTER_IDENTIFIER_ONLY,
+        3,
+        "--needs-guard",
+    )
 
     failures = 0
     for name, source, expected, extra, mention in CASES:

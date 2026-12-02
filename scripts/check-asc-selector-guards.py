@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Require the three AuthenticationServicesCore sends in WebAuthenticatorCoordinatorProxy.mm to be guarded.
+"""Require the AuthenticationServicesCore sends this tree makes at a 16.1 deployment target to be guarded.
 
-Each of the three sends names a selector that a 16.1 AuthenticationServicesCore does not implement:
+Two files are checked, selected by the function names they define:
+
+  WebAuthenticatorCoordinatorProxy.mm   three sends (see below)
+  AuthenticatorPresenterCoordinator.mm  two login-choice sends, plus a pin on one send that needs no guard
+
+The three sends in WebAuthenticatorCoordinatorProxy.mm each name a selector a 16.1
+AuthenticationServicesCore does not implement:
 
   configureRegistrationRequestContext  -[ASCPublicKeyCredentialCreationOptions setClientDataJSON:]
   configureAssertionOptions            -[ASCPublicKeyCredentialAssertionOptions
@@ -16,6 +22,18 @@ each, and a fallback that a 16.1 class does answer: -setClientDataHash: for the 
 the assertion options, both fed WebCore::buildClientDataJsonHash of the clientDataJSON ArrayBuffer. If
 neither assertion initializer exists the function returns nil, and its caller turns nil into a
 NotAllowedError reply, so a request is failed rather than dropped.
+
+The two sends in AuthenticatorPresenterCoordinator.mm's selectAssertionResponse name
+-initWithName:displayName:userHandle: on ASCSecurityKeyPublicKeyCredentialLoginChoice and
+ASCPlatformPublicKeyCredentialLoginChoice. A 16.1 class implements that selector neither; it implements
+-initWithName:displayName:identifier:publicKeyCredentialOperationUUID: (security key) and
+-initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID: (platform).
+patches/ios16-asc-presenter-login-choice-guards.patch guards each with a capability test on its own
+class and builds the identifier: arguments from response->rawId() plus one NSUUID per call, skipping the
+entry when the credential id is empty. The third presenter send, dimissPresenter's
+-[ASCAppleIDCredential initWithUser:identityToken:state:], needs no guard because 16.1 implements that
+selector and the tree already passes state:; the check pins that arity instead, because M240 reported
+that site as a defect and a future edit could drop state:.
 
 These three are not the only sends with this shape. A fourth sits at
 performRequestLegacy's silent branch: configureRegistrationRequestContext sets
@@ -116,7 +134,11 @@ ASCAppleIDCredential initWithUser:identityToken:state:
 PRESENTER_SITES = (
     {
         "function": "selectAssertionResponse",
-        "send": re.compile(r"allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:"),
+        "send": re.compile(r"allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^\]]*?userHandle\s*:"),
+        "guard": re.compile(
+            r"getASCSecurityKeyPublicKeyCredentialLoginChoiceClass\s*\(\s*\)\s*"
+            r"instancesRespondToSelector\s*:\s*@selector\s*\(\s*initWithName:displayName:userHandle:\s*\)"
+        ),
         "selector": "initWithName:displayName:userHandle:",
         "class": "ASCSecurityKeyPublicKeyCredentialLoginChoice",
         "fallback": re.compile(r"identifier\s*:\s*\(\s*WBSPublicKeyCredentialIdentifier\s*\*\s*\)\s*identifier\.get\s*\(\s*\)\s*publicKeyCredentialOperationUUID\s*:"),
@@ -124,7 +146,11 @@ PRESENTER_SITES = (
     },
     {
         "function": "selectAssertionResponse",
-        "send": re.compile(r"allocASCPlatformPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:"),
+        "send": re.compile(r"allocASCPlatformPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^\]]*?userHandle\s*:"),
+        "guard": re.compile(
+            r"getASCPlatformPublicKeyCredentialLoginChoiceClass\s*\(\s*\)\s*"
+            r"instancesRespondToSelector\s*:\s*@selector\s*\(\s*initWithName:displayName:userHandle:\s*\)"
+        ),
         "selector": "initWithName:displayName:userHandle:",
         "class": "ASCPlatformPublicKeyCredentialLoginChoice",
         "fallback": re.compile(r"identifier\s*:\s*\(\s*WBSPublicKeyCredentialIdentifier\s*\*\s*\)\s*identifier\.get\s*\(\s*\)\s*relyingPartyIdentifier\s*:\s*nullptr\s*publicKeyCredentialOperationUUID\s*:"),
@@ -136,7 +162,6 @@ PRESENTER_SITES = (
 APPLEID_SITE = {
     "function": "dimissPresenter",
     "send": re.compile(r"allocASCAppleIDCredentialInstance\s*\(\s*\)\s*initWithUser\s*:"),
-    "two_argument": re.compile(r"\[\s*WebKit::allocASCAppleIDCredentialInstance\s*\(\s*\)\s*initWithUser\s*:[^\]]*?identityToken\s*:[^\]]*?\]"),
     "selector": "initWithUser:identityToken:state:",
     "class": "ASCAppleIDCredential",
 }
@@ -245,6 +270,19 @@ def guard_positions(body, selector):
     return [m.start() for m in GUARD.finditer(body) if (m.group("plain") or m.group("str")) == selector]
 
 
+def site_guard_positions(body, site):
+    """Guard offsets for one site: the site's own anchor when it has one, otherwise by selector.
+
+    Both presenter sites send the same selector, so selecting guards by selector name alone would let
+    the security-key guard satisfy the platform site. A site that names its guard pins the receiving
+    class; the other sites have distinct selectors and use the name.
+    """
+    pattern = site.get("guard")
+    if pattern is None:
+        return guard_positions(body, site["selector"])
+    return [m.start() for m in pattern.finditer(body)]
+
+
 def check(text):
     """Return a list of failure strings; empty means the file satisfies every guard."""
     skeleton = mask(text)
@@ -305,7 +343,7 @@ def check(text):
             )
 
         # The guard has to come before every send: a test after the send cannot un-send it.
-        guards = guard_positions(body, site["selector"])
+        guards = site_guard_positions(body, site)
         if not guards or min(guards) > min(sends):
             failures.append(
                 "%s:%d sends %s with no respondsToSelector: test naming it before the send"
@@ -398,7 +436,7 @@ def main(argv=None):
             sends = [m.start() for m in site["send"].finditer(body)]
             if not sends:
                 continue
-            guards = guard_positions(body, site["selector"])
+            guards = site_guard_positions(body, site)
             if not guards or min(guards) > min(sends):
                 unguarded.append(site["selector"])
         if orphans:
