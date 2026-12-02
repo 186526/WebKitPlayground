@@ -532,22 +532,45 @@ class OutputGuard(unittest.TestCase):
         rebuild.refuse_unprotected_output(os.path.join(self.basebin, "gen", "dyld.new"),
                                           self.basebin, self.source)
 
-    def test_apply_pointed_at_the_loader_leaves_it_alone(self):
-        """End to end: the refusal has to happen before the write, not after."""
-        before = self.sha(self.in_use)
+    def test_refuses_the_source_copy_even_when_the_dyld_is_another_file(self):
+        """`--dyld elsewhere` must not turn gen/dyld.orig into a legal --output."""
+        elsewhere = os.path.join(self.directory.name, "elsewhere-dyld.orig")
+        build_dyld(elsewhere, uuid=bytes(range(16)))
+        orig = os.path.join(self.basebin, "gen", "dyld.orig")
+        before = self.sha(orig)
+        with self.assertRaises(rebuild.Failure) as caught:
+            rebuild.refuse_unprotected_output(orig, self.basebin, elsewhere)
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("the one-time source copy", str(caught.exception))
+        self.assertEqual(self.sha(orig), before)
+
+    def prepare_apply(self):
+        """Everything --apply needs that the test tree does not already have."""
         with open(os.path.join(self.basebin, ".version"), "w") as handle:
             handle.write("3.0.13\n")
         with open(os.path.join(self.basebin, "MachOMerger"), "w") as handle:
             handle.write('#!/bin/sh\ncp "$1" "$3"\n')
         os.chmod(os.path.join(self.basebin, "MachOMerger"), 0o755)
         build_dyld(os.path.join(self.basebin, rebuild.dyldhook_name(True, (16, 1))))
+
+    def apply(self, output, source=None, skip_verify=False):
+        command = [sys.executable, str(SCRIPT), "--basebin", self.basebin,
+                   "--assume-ios", "16.1", "--apply", "--force", "--output", output,
+                   "--work-dir", os.path.join(self.directory.name, "work"),
+                   "--signer", self.stub_signer()]
+        if source:
+            command += ["--dyld", source]
+        if skip_verify:
+            command += ["--skip-verify"]
+        return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True)
+
+    def test_apply_pointed_at_the_loader_leaves_it_alone(self):
+        """End to end: the refusal has to happen before the write, not after."""
+        before = self.sha(self.in_use)
+        self.prepare_apply()
         source_before = self.sha(self.source)
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
-             "16.1", "--apply", "--force", "--output", self.in_use,
-             "--work-dir", os.path.join(self.directory.name, "work"),
-             "--signer", self.stub_signer()],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        result = self.apply(self.in_use)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("the dyld in use", result.stdout)
         self.assertEqual(self.sha(self.in_use), before, "the loader was rewritten")
@@ -556,21 +579,45 @@ class OutputGuard(unittest.TestCase):
 
     def test_apply_pointed_at_the_source_leaves_it_alone(self):
         source_before = self.sha(self.source)
-        with open(os.path.join(self.basebin, ".version"), "w") as handle:
-            handle.write("3.0.13\n")
-        with open(os.path.join(self.basebin, "MachOMerger"), "w") as handle:
-            handle.write('#!/bin/sh\ncp "$1" "$3"\n')
-        os.chmod(os.path.join(self.basebin, "MachOMerger"), 0o755)
-        build_dyld(os.path.join(self.basebin, rebuild.dyldhook_name(True, (16, 1))))
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
-             "16.1", "--apply", "--force", "--output", self.source,
-             "--work-dir", os.path.join(self.directory.name, "work"),
-             "--signer", self.stub_signer()],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.prepare_apply()
+        result = self.apply(self.source)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("this run's own source", result.stdout)
         self.assertEqual(self.sha(self.source), source_before)
+
+    def test_apply_does_not_write_through_a_planted_staging_link(self):
+        """`<output>.tmp` is a predictable name; a link planted there must not be
+        followed into the loader.
+
+        --skip-verify is the script's own escape hatch for reaching the write in a
+        test: the stub signer leaves the synthetic image unverifiable, so without it
+        the run stops before the staging write this case is about.
+        """
+        loader_before = self.sha(self.in_use)
+        self.prepare_apply()
+        output = os.path.join(self.basebin, "gen", "dyld.new")
+        os.symlink(self.in_use, output + ".tmp")
+        result = self.apply(output, skip_verify=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.sha(self.in_use), loader_before,
+                         "the write followed the planted staging link")
+        self.assertEqual(os.path.getsize(self.in_use), 31)
+        self.assertFalse(os.path.islink(output + ".tmp"),
+                         "the planted link survived as the staging name")
+        self.assertIn("not written by this run", result.stdout)
+
+    def test_apply_reports_a_staging_path_it_cannot_create(self):
+        """A directory at the staging name cannot be replaced or opened; that is a
+        Failure(5), not a traceback."""
+        self.prepare_apply()
+        output = os.path.join(self.basebin, "gen", "dyld.new")
+        os.makedirs(output + ".tmp")
+        with open(os.path.join(output + ".tmp", "keep"), "w") as handle:
+            handle.write("x")
+        result = self.apply(output, skip_verify=True)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("cannot clear %s" % (output + ".tmp"), result.stdout)
+        self.assertFalse(os.path.exists(output), "the output was written anyway")
 
 
 if __name__ == "__main__":

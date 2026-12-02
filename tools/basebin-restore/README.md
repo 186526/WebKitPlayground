@@ -63,7 +63,14 @@ failure is attributable to one step:
 | 2 | the `getAMFI` / `LC_UUID` patch step failed (return 2 upstream) |
 | 3 | `MachOMerger` could not run or the merge lost a hook (return 3 upstream) |
 | 4 | no resigner, or the resigner failed (return 4 upstream) |
-| 5 | the produced file did not verify |
+| 5 | the produced file did not verify, or the staging file could not be created |
+
+`--output` may not name `gen/dyld`, `gen/dyld.old`, `gen/dyld.orig` or the file
+`--dyld` reads; the first three are refused by path, whatever `--dyld` points at,
+and the comparison resolves symlinks, relative paths and hard links. The result is
+staged at `<output>.tmp`, and that name is cleared before the write and then opened
+with `O_EXCL|O_NOFOLLOW`, so a symlink planted there is replaced rather than
+followed.
 
 ## Prerequisites
 
@@ -228,17 +235,29 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   `gen/dyld` by its own path, through the `.fakelib/dyld` symlink, through a
   relative path and through a dangling link all give the same refusal with the
   30-byte sentinel's sha256 `3e372ccd…` unchanged; `gen/dyld.orig` stays at
-  `7eb2e72f…` / 926240 bytes. The default `gen/dyld.new` is still written, and
-  reproduces `486620f0…` byte for byte.
+  `7eb2e72f…` / 926240 bytes, including when `--dyld` names a different file. The
+  default `gen/dyld.new` is still written, and reproduces `486620f0…` byte for
+  byte.
+- `--dyld elsewhere-dyld.orig --output gen/dyld.orig` is refused by that same
+  path rule, with `gen/dyld.orig` still at `7eb2e72f…` / 926240 bytes: the guard
+  names the location, not only whichever file `--dyld` happens to read.
+- A symlink planted at the staging name `<output>.tmp` is unlinked rather than
+  followed: with `dyld.new.tmp` pointing at a 31-byte `gen/dyld` sentinel
+  (`55ee740f…`), the run wrote `gen/dyld.new` and exited 0, the sentinel still read
+  `55ee740f…` / 31 bytes, and the staging name was gone. A directory at the staging
+  name instead stops the run with exit 5 and `cannot clear …dyld.new.tmp`, leaving
+  no `gen/dyld.new` behind.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 32 tests over synthetic
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 35 tests over synthetic
 Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
 special slots counted before `hashOffset`), the dyldhook name for all six platform
 combinations, the verifier (one image per refusal), the output guard (an `--output`
 reaching the loader through its own path, the `.fakelib` symlink, a relative path
-or a dangling link, or reaching the source or the rollback copy, is refused and the
-file is left alone), and the CLI contract (dry run writes nothing, platform is not
-guessed off a device, a signer that is not there stops `--apply`).
+or a dangling link, or reaching the source, the one-time source copy or the
+rollback copy, is refused and the file is left alone; a planted staging link is not
+followed, and a staging path that cannot be created exits 5 instead of raising),
+and the CLI contract (dry run writes nothing, platform is not guessed off a device,
+a signer that is not there stops `--apply`).
 
 **Not verified:** that the kernel admits a dyld whose cdhash was added through
 `jbctl trustcache add` rather than `DYLD_TRUSTCACHE_UUID`; and that the replaced

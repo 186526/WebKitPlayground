@@ -28,11 +28,12 @@ Exit status:
   2  the getAMFI patch step failed, as basebin_generate_internal returns 2
   3  the MachOMerger step could not run or failed, as it returns 3
   4  no resigner is available, or it failed, as it returns 4
-  5  the produced file did not verify
+  5  the produced file did not verify, or the staging file could not be created
 """
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import os
 import shutil
@@ -212,9 +213,30 @@ class MachO(object):
         return bytes(self.data[self.uuid_offset:self.uuid_offset + 16])
 
     def write(self, path, mode=0o755):
-        with open(path, "wb") as handle:
-            handle.write(self.data)
-        os.chmod(path, mode)
+        """Create `path` fresh, refusing to write through anything already there.
+
+        The staging name is predictable, so a link planted at it beforehand would
+        otherwise redirect the write. Removing whatever is there first drops a
+        planted link itself rather than following it, and O_EXCL|O_NOFOLLOW covers
+        the remaining window.
+        """
+        try:
+            os.unlink(path)
+        except OSError as error:
+            if error.errno != errno.ENOENT:
+                raise Failure(5, "cannot clear %s: %s" % (path, error.strerror))
+        try:
+            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             mode)
+        except OSError as error:
+            raise Failure(5, "cannot create %s: %s" % (path, error.strerror))
+        try:
+            with os.fdopen(handle, "wb") as stream:
+                stream.write(self.data)
+                stream.flush()
+                os.fchmod(stream.fileno(), mode)
+        except OSError as error:
+            raise Failure(5, "cannot write %s: %s" % (path, error.strerror))
 
 
 class CodeDirectory(object):
@@ -630,8 +652,9 @@ def refuse_unprotected_output(output, basebin, source):
     loader with no `gen/dyld.old` behind it and no trustcache entry in front of it.
     `gen/dyld.orig` is the one-time source copy `basebin_generate_internal()` makes
     and never rewrites; overwriting it with a patched result makes every later
-    reproduction meaningless. Both comparisons resolve symlinks, so `--output` may
-    not reach either file through `.fakelib/dyld`, a relative path or a hard link.
+    reproduction meaningless, so it is refused whether or not `--dyld` happens to
+    name it. Every comparison resolves symlinks, so `--output` may not reach any of
+    them through `.fakelib/dyld`, a relative path or a hard link.
     """
     protected = [
         (in_use_dyld(basebin), "the dyld in use; replacing it needs gen/dyld.old "
@@ -639,6 +662,8 @@ def refuse_unprotected_output(output, basebin, source):
         (os.path.join(basebin, "gen", "dyld.old"),
          "the rollback copy of the previously patched dyld"),
         (source, "this run's own source dyld"),
+        (os.path.join(basebin, "gen", "dyld.orig"),
+         "the one-time source copy every later reproduction reads"),
     ]
     for path, reason in protected:
         if same_file(output, path):
