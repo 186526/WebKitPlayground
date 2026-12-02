@@ -325,16 +325,19 @@ def main(argv):
     source = source.replace(
         "12bdb75e696230aa89c941a1e045158341582fb904f27831f42acb8a59878739",
         digest_of(factory_tc))
-    # The rollback's factory-tar fallback accepts only members whose digest
-    # equals the pinned factory value.  Root.put_factory writes synthetic
-    # factory blobs, so those two digests are rewritten as well; every root
-    # builds them from the same deterministic fills.
+    # The rollback's factory-tar fallback accepts only members whose size and
+    # digest equal the pinned factory values.  Root.put_factory writes synthetic
+    # factory blobs, so those two digests and their two sizes are rewritten as
+    # well, from the same deterministic fills every root uses; without the sizes
+    # the size gate would reject both dylibs before the dry-run guard is reached.
     source = source.replace(
         "1e90c5a3840534de61afb78e07308656bb1d63ddbf05eec4383136c61aa7735f",
         digest_of(synthetic_macho(HOOK_NAMES, b"\x02")))
     source = source.replace(
         "6f16c545abda8b0eabfdf8b03542f90587956b825d9500df67889c98c50df432",
         digest_of(synthetic_systemhook(b"\x03")))
+    source = source.replace("74352,", "%d," % len(synthetic_macho(HOOK_NAMES, b"\x02")))
+    source = source.replace("233520,", "%d," % len(synthetic_systemhook(b"\x03")))
     # Replace through placeholders: the factory and patched hashes may
     # overlap in ordering, and a direct replace can rewrite a value twice.
     constants = ("14d05a3f395a5f28d69a2f61e02a9042fe7d5750",
@@ -537,6 +540,13 @@ def main(argv):
     case.held(code == 0, "exit %d\n%s" % (code, output))
     case.held("factory bytes from %s" % factory_tar in output,
               "the rollback did not reach the factory-tar fallback\n%s" % output)
+    # All three members must reach the fallback; the two dylibs are the leg the
+    # size-and-digest gate would reject first if the fixture drifted.
+    case.held(output.count("factory bytes from %s" % factory_tar) == 3,
+              "only %d of the three members reached the fallback\n%s"
+              % (output.count("factory bytes from %s" % factory_tar), output))
+    case.held("no factory bytes found" not in output,
+              "a member was rejected before the fallback\n%s" % output)
     for name, digest in live_before.items():
         case.held(digest_of(open(root.live(name), "rb").read()) == digest,
                   "a dry-run fallback rollback wrote %s" % name)
