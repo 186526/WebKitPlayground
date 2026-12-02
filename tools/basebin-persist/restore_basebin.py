@@ -942,10 +942,10 @@ def run_check(layout, journal, state, target_reached_code, libraries_only):
     """Report the four readings.  With `libraries_only`, only the restored files count.
 
     The default daemon restores the two dylibs and the recomputed trustcache and
-    deliberately leaves `gen/dyld` at the factory hooks until the next jailbreak
-    recomposes it, so requiring `1 1 1 1` on `gen/dyld` would make the install
-    gate fail on the very state it targets.  That is what `--libraries-only` is
-    for: it requires the three restored files, not the live dyld.
+    leaves `gen/dyld` at the factory hooks, which is where every boot composes
+    it, so requiring `1 1 1 1` on `gen/dyld` would make the install gate fail on
+    the very state it targets.  That is what `--libraries-only` is for: it
+    requires the three restored files, not the live dyld.
     """
     journal.line("jailbreak root %s%s"
                  % (layout.jb_root, " (libraries only)" if libraries_only else ""))
@@ -1120,7 +1120,7 @@ def parse_arguments(argv):
                         help="with --check, require the restored files (the two dylibs "
                              "and the recomputed trustcache) to be the pinned patched "
                              "build; gen/dyld is expected to stay at the factory hooks "
-                             "until the next jailbreak")
+                             "on every boot")
     mode.add_argument("--rollback", action="store_true",
                       help="undo this tool's writes without rebooting")
     parser.add_argument("--jb", default="/var/jb", help="jailbreak root (default /var/jb)")
@@ -1128,7 +1128,7 @@ def parse_arguments(argv):
                         help="print every action and write nothing")
     parser.add_argument("--rebuild-dyld", action="store_true",
                         help="also rebuild gen/dyld and stage it (off by default; the "
-                             "next jailbreak recomposes it by itself)")
+                             "composition uses a hook this tool cannot change)")
     parser.add_argument("--install-rebuilt-dyld", action="store_true",
                         help="with --rebuild-dyld, also move the verified rebuild over "
                              "the live gen/dyld after gen/dyld.old is confirmed")
