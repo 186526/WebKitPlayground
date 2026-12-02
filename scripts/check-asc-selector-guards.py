@@ -127,6 +127,15 @@ ASCAppleIDCredential initWithUser:identityToken:state:
 # A 16.1 class implements neither -initWithName:displayName:userHandle: initializer; it implements the
 # identifier: forms listed in SIXTEEN_ONE_METHODS, so the patch puts a capability test in front of
 # each send and builds the identifier: arguments when the userHandle: form is absent.
+#
+# The send patterns stop at the first semicolon, because a send carries none: that is what lets them
+# span a nested message send in an argument (displayName:[response->displayName() copy]). Two shapes
+# fall outside that: an argument holding a block literal with a `;` in it no longer matches at all,
+# and check() then reports `no longer sends ...`, which is a hard failure rather than a silent pass;
+# an unrelated `userHandle:` message earlier in the same statement makes --needs-guard answer 0, so
+# the patch is demanded where none is needed, which is the safe direction. Neither shape occurs in
+# the three refs this pipeline builds (18.3, 18.2, 17.5): every one of these sends is a single
+# statement whose labels carry no semicolon. The test file pins both boundaries.
 # The AppleID call at dimissPresenter is listed so the check pins it: a 16.1 ASCAppleIDCredential
 # implements -initWithUser:identityToken:state:, which is exactly the selector the 18.3 tree already
 # sends (state:nil), so that site needs no guard. If the tree ever drops to the two-argument form the

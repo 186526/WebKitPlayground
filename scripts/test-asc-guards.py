@@ -174,6 +174,22 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
 """
 
 
+PRESENTER_IDENTIFIER_THEN_STASH = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]), stash = [m_presenter userHandle:userHandle.get()];
+        }
+        return;
+    }
+}
+"""
+
+
 PRESENTER_IDENTIFIER_ONLY = """\
 void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
 {
@@ -557,6 +573,17 @@ def main():
     case(
         "presenter unpatched bracketed send needs the patch",
         PRESENTER_UNPATCHED_BRACKETED,
+        0,
+        "--needs-guard",
+    )
+
+    # The send pattern stops at the first `;`, so a statement that sends the identifier: form and
+    # then an unrelated `userHandle:` message before the semicolon reads as an unguarded send. That
+    # answer demands the patch where none fits, which is the safe direction; the case pins it so a
+    # later edit that makes the pattern stop earlier cannot turn the same shape into a silent pass.
+    case(
+        "presenter same-statement userHandle still needs the patch",
+        PRESENTER_IDENTIFIER_THEN_STASH,
         0,
         "--needs-guard",
     )
