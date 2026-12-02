@@ -100,4 +100,4 @@ xcrun simctl launch 4EB1CA33-F5EC-47E0-8098-9935621B225D com.apple.mobilesafari
 
 ## scripts/check-asc-selector-guards.py 的已知边界
 
-`PRESENTER_SITES` 的 `send` 正则在语句内第一个分号处停止，因此参数里嵌带分号的块字面量会匹配不到，此时 `check()` 报 `no longer sends ...` 并以 1 退出；同一语句里分号前另有 `userHandle:` 消息时，`--needs-guard` 会多判「需要补丁」，方向安全。三个真实 ref（18.3、18.2、17.5）都不命中这两种形态。
+`PRESENTER_SITES` 的 `send` 正则在语句内第一个分号处停止。参数里嵌带分号的块字面量时该站点匹配不到：`--needs-guard` 返回 3，补丁的 hunk 因该行被改写而无法应用，应用循环走跳过分支，构建后门禁也返回 3，因此这条形态在 CI 上不被覆盖；`check()` 只有补丁已应用时才执行，那种情况下不存在。同一语句里分号前另有 `userHandle:` 消息时，`--needs-guard` 会多判「需要补丁」，方向安全。三个真实 ref（18.3、18.2、17.5）都不写这两种形态。测试分别钉住两侧的当前答案。

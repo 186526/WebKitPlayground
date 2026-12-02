@@ -130,12 +130,20 @@ ASCAppleIDCredential initWithUser:identityToken:state:
 #
 # The send patterns stop at the first semicolon, because a send carries none: that is what lets them
 # span a nested message send in an argument (displayName:[response->displayName() copy]). Two shapes
-# fall outside that: an argument holding a block literal with a `;` in it no longer matches at all,
-# and check() then reports `no longer sends ...`, which is a hard failure rather than a silent pass;
-# an unrelated `userHandle:` message earlier in the same statement makes --needs-guard answer 0, so
-# the patch is demanded where none is needed, which is the safe direction. Neither shape occurs in
-# the three refs this pipeline builds (18.3, 18.2, 17.5): every one of these sends is a single
-# statement whose labels carry no semicolon. The test file pins both boundaries.
+# fall outside them, and both are known limits rather than silent passes the pipeline catches.
+#
+# An argument holding a block literal with a `;` in it does not match the send pattern at all. In CI
+# that is an uncovered shape: --needs-guard answers 3 (a site with no matching send is skipped, not
+# counted as unguarded), the patch's hunks cannot apply to the altered line, and the apply loop takes
+# the skip branch, so the precheck flag stays 0 and the built-tree gate also answers 3. check() does
+# report `no longer sends ...` and exits 1 for this shape, but it only runs after the patch has been
+# applied; here the patch was skipped, so it never runs. None of the three refs this pipeline builds
+# (18.3, 18.2, 17.5) writes a block literal in these arguments.
+#
+# An unrelated `userHandle:` message earlier in the same statement makes --needs-guard answer 0, so
+# the patch is demanded where none is needed, which is the safe direction. The test file pins that
+# side; the block-literal side is pinned at its current answer of 3, so a pattern change that starts
+# matching it has to update the comment instead of silently gaining coverage nobody wrote down.
 # The AppleID call at dimissPresenter is listed so the check pins it: a 16.1 ASCAppleIDCredential
 # implements -initWithUser:identityToken:state:, which is exactly the selector the 18.3 tree already
 # sends (state:nil), so that site needs no guard. If the tree ever drops to the two-argument form the

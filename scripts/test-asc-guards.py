@@ -190,6 +190,22 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
 """
 
 
+PRESENTER_BLOCK_LITERAL_ARGUMENT = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:^{ auto name = response->displayName(); return name; }() userHandle:userHandle.get()]);
+        }
+        return;
+    }
+}
+"""
+
+
 PRESENTER_IDENTIFIER_ONLY = """\
 void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
 {
@@ -585,6 +601,17 @@ def main():
         "presenter same-statement userHandle still needs the patch",
         PRESENTER_IDENTIFIER_THEN_STASH,
         0,
+        "--needs-guard",
+    )
+
+    # The other side of the semicolon boundary: a block literal inside an argument hides the send, so
+    # --needs-guard answers 3 and the pipeline skips the patch without a word. That shape is not
+    # covered, and this case pins the current answer so a pattern change that starts matching it has
+    # to be written down instead of quietly gaining coverage.
+    case(
+        "presenter block-literal argument is not matched, so no patch is demanded",
+        PRESENTER_BLOCK_LITERAL_ARGUMENT,
+        3,
         "--needs-guard",
     )
 
