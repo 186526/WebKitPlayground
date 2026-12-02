@@ -28,7 +28,7 @@ Exit status:
   2  the getAMFI patch step failed, as basebin_generate_internal returns 2
   3  the MachOMerger step could not run or failed, as it returns 3
   4  no resigner is available, or it failed, as it returns 4
-  5  the produced file did not verify, or the staging file could not be created
+  5  a file could not be written safely, or the produced file did not verify
 """
 
 import argparse
@@ -36,7 +36,7 @@ import ctypes
 import errno
 import hashlib
 import os
-import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -213,30 +213,85 @@ class MachO(object):
         return bytes(self.data[self.uuid_offset:self.uuid_offset + 16])
 
     def write(self, path, mode=0o755):
-        """Create `path` fresh, refusing to write through anything already there.
+        return write_bytes(path, self.data, mode)
 
-        The staging name is predictable, so a link planted at it beforehand would
-        otherwise redirect the write. Removing whatever is there first drops a
-        planted link itself rather than following it, and O_EXCL|O_NOFOLLOW covers
-        the remaining window.
-        """
-        try:
-            os.unlink(path)
-        except OSError as error:
-            if error.errno != errno.ENOENT:
-                raise Failure(5, "cannot clear %s: %s" % (path, error.strerror))
-        try:
-            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                             mode)
-        except OSError as error:
-            raise Failure(5, "cannot create %s: %s" % (path, error.strerror))
-        try:
-            with os.fdopen(handle, "wb") as stream:
-                stream.write(self.data)
-                stream.flush()
-                os.fchmod(stream.fileno(), mode)
-        except OSError as error:
-            raise Failure(5, "cannot write %s: %s" % (path, error.strerror))
+
+class Write(object):
+    """A file this run created, as the run found it right after writing.
+
+    Identified by device and inode rather than by path: a planted link can make two
+    paths name one file, and `gen/dyld` may be replaced under a path this run never
+    wrote.
+    """
+
+    def __init__(self, path, device, inode):
+        self.path = path
+        self.device = device
+        self.inode = inode
+
+    def describes(self, other):
+        return other is not None and (self.device, self.inode) == other
+
+
+def write_bytes(path, data, mode=0o755):
+    """Create `path` fresh, refusing to write through anything already there.
+
+    Every intermediate and every result goes through here: the names are
+    predictable and the work directory sits under a world-writable parent, so a
+    link planted at one of them would otherwise redirect the write into another
+    file. Removing whatever is there first drops a planted link itself rather than
+    following it, and O_EXCL|O_NOFOLLOW covers the remaining window.
+    """
+    try:
+        os.unlink(path)
+    except OSError as error:
+        if error.errno != errno.ENOENT:
+            raise Failure(5, "cannot clear %s: %s" % (path, error.strerror))
+    try:
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         mode)
+    except OSError as error:
+        raise Failure(5, "cannot create %s: %s" % (path, error.strerror))
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fchmod(stream.fileno(), mode)
+    except OSError as error:
+        raise Failure(5, "cannot write %s: %s" % (path, error.strerror))
+    return Write(path, *identify(path))
+
+
+def identify(path):
+    try:
+        found = os.lstat(path)
+    except OSError as error:
+        raise Failure(5, "cannot stat %s: %s" % (path, error.strerror))
+    return found.st_dev, found.st_ino
+
+
+def identify_or_none(path):
+    """(device, inode) of `path`, or None when nothing is there."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def from_scratch(path):
+    """Remove whatever is at `path` so a child process creates it anew.
+
+    MachOMerger and the signer both open their target for writing, so a planted
+    link or a hard link there would redirect them the same way a plain open()
+    would redirect us. Nothing can be a legitimate earlier result at this point:
+    each of them is given a path this run has not filled yet.
+    """
+    try:
+        os.unlink(path)
+    except OSError as error:
+        if error.errno != errno.ENOENT:
+            raise Failure(5, "cannot clear %s: %s" % (path, error.strerror))
 
 
 class CodeDirectory(object):
@@ -386,6 +441,37 @@ def signer_command(program, python_bin):
     return [program]
 
 
+def record_written(path):
+    """A Write for a file a child process created, taken as soon as it lands."""
+    return Write(path, *identify(path))
+
+
+def prepare_work_dir(work):
+    """Create the directory the intermediates go in, and refuse a hostile one.
+
+    The default sits under world-writable `/private/var/tmp`, so a directory
+    another user created there, or a symlink pointing anywhere, would redirect
+    every file this run writes. A run that owns the directory and a mode of 0700
+    is the only state this accepts; anything that already exists is checked
+    rather than adopted.
+    """
+    try:
+        os.mkdir(work, 0o700)
+        return
+    except OSError as error:
+        if error.errno != errno.EEXIST:
+            raise Failure(5, "cannot create %s: %s" % (work, error.strerror))
+    if os.path.islink(work):
+        raise Failure(5, "%s is a symlink; refusing to write inside it" % work)
+    if not os.path.isdir(work):
+        raise Failure(5, "%s exists and is not a directory" % work)
+    owner = os.stat(work).st_uid
+    if owner != os.geteuid():
+        raise Failure(5, "%s is owned by uid %d, not by this run's uid %d"
+                      % (work, owner, os.geteuid()))
+    os.chmod(work, 0o700)
+
+
 def execute(command, code, what, timeout):
     try:
         result = subprocess.run(command, stdout=subprocess.PIPE,
@@ -421,9 +507,9 @@ class Run(object):
     def would(self, action):
         print("      %-18s %s" % ("would run" if not self.apply_changes else "run", action))
 
-    def did(self, path):
-        self.written.append(path)
-        print("      %-18s %s" % ("wrote", path))
+    def did(self, written):
+        self.written.append(written)
+        print("      %-18s %s" % ("wrote", written.path))
 
     def note(self, text):
         self.notes.append(text)
@@ -475,16 +561,12 @@ def step_platform(run, basebin, dyld, assumed):
     return version, dylib_path, hooks
 
 
-def step_copy(run, source, inflight):
+def step_copy(run, source, inflight, source_data):
     run.head("copy the source dyld to the inflight file")
     run.detail("source", "%s  (%d bytes)" % (source, os.path.getsize(source)))
-    run.would("mkdir -p %s" % os.path.dirname(inflight))
-    run.would("cp %s %s" % (source, inflight))
+    run.would("write %s from the bytes already read" % inflight)
     if run.apply_changes:
-        os.makedirs(os.path.dirname(inflight), exist_ok=True)
-        shutil.copyfile(source, inflight)
-        os.chmod(inflight, 0o755)
-        run.did(inflight)
+        run.did(write_bytes(inflight, source_data))
 
 
 def step_patch(run, inflight, source_data, version):
@@ -519,8 +601,7 @@ def step_patch(run, inflight, source_data, version):
     if run.apply_changes:
         macho.data[offset:offset + 8] = GET_AMFI_PATCH
         macho.data[macho.uuid_offset:macho.uuid_offset + len(prefix)] = prefix
-        macho.write(inflight)
-        run.did(inflight)
+        run.did(macho.write(inflight))
 
 
 def step_merge(run, basebin, inflight, dylib_path, merged, hooks):
@@ -535,16 +616,20 @@ def step_merge(run, basebin, inflight, dylib_path, merged, hooks):
         run.detail("post-condition", "every %s* symbol the dylib defines must appear "
                                      "in the merged output" % HOOK_SYMBOL_PREFIX)
         return
+    from_scratch(merged)
     execute(command, 3, "MachOMerger", MERGER_TIMEOUT)
+    written = record_written(merged)
     os.chmod(merged, 0o755)
-    run.did(merged)
-    merged_hooks = set(MachO.load(merged).defined_symbol_names(HOOK_SYMBOL_PREFIX))
+    run.did(written)
+    merged_macho = MachO.load(merged)
+    merged_hooks = set(merged_macho.defined_symbol_names(HOOK_SYMBOL_PREFIX))
     missing = [hook for hook in hooks if hook not in merged_hooks]
     if missing:
         raise Failure(3, "the merged dyld lost %d hook(s): %s"
                       % (len(missing), ", ".join(missing)))
     run.detail("hooks kept", "%d of %d" % (len(hooks), len(hooks)))
     run.detail("merged size", "%d bytes" % os.path.getsize(merged))
+    return bytes(merged_macho.data)
 
 
 MISSING_SIGNER = (
@@ -555,7 +640,7 @@ MISSING_SIGNER = (
     "/var/mobile/Documents/seccodesign")
 
 
-def step_sign(run, resigner, python_bin, merged):
+def step_sign(run, resigner, python_bin, merged, merged_data):
     """Report the missing signer, or sign.
 
     In a dry run a missing signer is a gap in the chain, not a reason to stop: the
@@ -581,12 +666,13 @@ def step_sign(run, resigner, python_bin, merged):
     run.detail("resigner", resigner)
     run.detail("command", " ".join(command))
     run.detail("arguments", "path, identifier, preserveMetadata -- resign_file's order")
-    run.would("sign %s in place and chmod 0755" % merged)
+    run.would("rewrite %s from the merged bytes, then sign it in place" % merged)
     if not run.apply_changes:
         return
+    run.did(write_bytes(merged, merged_data))
     execute(command, 4, "the resigner", SIGNER_TIMEOUT)
     os.chmod(merged, 0o755)
-    run.did(merged)
+    run.did(record_written(merged))
 
 
 def verify_output(macho, version, hooks):
@@ -701,11 +787,14 @@ def step_install(run, merged, output, basebin, source, version, hooks, force, sk
                              "prefix, %d hook symbols"
                    % (signature.primary.code_slots, len(hooks)))
 
-    os.makedirs(os.path.dirname(output), exist_ok=True)
     staging = output + ".tmp"
-    macho.write(staging)
-    os.replace(staging, output)
-    run.did(output)
+    written = macho.write(staging)
+    try:
+        os.replace(staging, output)
+    except OSError as error:
+        raise Failure(5, "cannot move %s to %s: %s"
+                      % (staging, output, error.strerror))
+    run.did(Write(output, written.device, written.inode))
     return signature.primary.cdhash.hex()
 
 
@@ -790,14 +879,18 @@ def main(argv):
         print("  %-12s %s" % (label, value))
     print("")
 
+    loader_before = identify_or_none(in_use_dyld(basebin))
+
     try:
         refuse_unprotected_output(output, basebin, source)
         dyld = MachO.load(source)
         version, dylib_path, hooks = step_platform(run, basebin, dyld, assumed)
-        step_copy(run, source, inflight)
+        if args.apply:
+            prepare_work_dir(work)
+        step_copy(run, source, inflight, bytes(dyld.data))
         step_patch(run, inflight, dyld.data, version)
-        step_merge(run, basebin, inflight, dylib_path, merged, hooks)
-        step_sign(run, find_resigner(args.signer), args.python, merged)
+        merged_data = step_merge(run, basebin, inflight, dylib_path, merged, hooks)
+        step_sign(run, find_resigner(args.signer), args.python, merged, merged_data)
         cdhash = step_install(run, merged, output, basebin, source, version, hooks,
                               args.force, args.skip_verify)
         step_trustcache(run, basebin, cdhash)
@@ -806,14 +899,16 @@ def main(argv):
         print("\nA failed run writes nothing outside the work directory %s." % work)
         return failure.code
 
-    touched = [path for path in run.written if in_use_dyld(basebin) == path
-               or same_file(path, in_use_dyld(basebin))]
     print("\nsummary")
     if run.written:
-        print("  wrote            %s" % ", ".join(sorted(set(run.written))))
+        print("  wrote            %s" % ", ".join(sorted(
+            set(written.path for written in run.written))))
     else:
         print("  wrote            nothing (dry run)")
         print("  would write      %s, %s, %s" % (inflight, merged, output))
+    loader_after = identify_or_none(in_use_dyld(basebin))
+    touched = (loader_after != loader_before
+               or any(written.describes(loader_before) for written in run.written))
     if touched:
         print("  in-use dyld      %s WAS REPLACED (this should be unreachable)"
               % in_use_dyld(basebin))

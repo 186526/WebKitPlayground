@@ -19,6 +19,7 @@ import hashlib
 import importlib.util
 import os
 import struct
+import stat
 import subprocess
 import sys
 import tempfile
@@ -553,10 +554,10 @@ class OutputGuard(unittest.TestCase):
         os.chmod(os.path.join(self.basebin, "MachOMerger"), 0o755)
         build_dyld(os.path.join(self.basebin, rebuild.dyldhook_name(True, (16, 1))))
 
-    def apply(self, output, source=None, skip_verify=False):
+    def apply(self, output, source=None, skip_verify=False, work=None):
         command = [sys.executable, str(SCRIPT), "--basebin", self.basebin,
                    "--assume-ios", "16.1", "--apply", "--force", "--output", output,
-                   "--work-dir", os.path.join(self.directory.name, "work"),
+                   "--work-dir", work or os.path.join(self.directory.name, "work"),
                    "--signer", self.stub_signer()]
         if source:
             command += ["--dyld", source]
@@ -564,6 +565,12 @@ class OutputGuard(unittest.TestCase):
             command += ["--skip-verify"]
         return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               universal_newlines=True)
+
+    def work(self):
+        return os.path.join(self.directory.name, "work")
+
+    def output(self):
+        return os.path.join(self.basebin, "gen", "dyld.new")
 
     def test_apply_pointed_at_the_loader_leaves_it_alone(self):
         """End to end: the refusal has to happen before the write, not after."""
@@ -605,6 +612,76 @@ class OutputGuard(unittest.TestCase):
         self.assertFalse(os.path.islink(output + ".tmp"),
                          "the planted link survived as the staging name")
         self.assertIn("not written by this run", result.stdout)
+
+    def test_apply_does_not_write_through_a_planted_inflight_link(self):
+        """dyld.inflight is written first, and step_copy used to reach it through
+        shutil.copyfile, which follows a link exactly like open("wb") does."""
+        loader_before = self.sha(self.in_use)
+        self.prepare_apply()
+        work = self.work()
+        os.makedirs(work)
+        os.symlink(self.in_use, os.path.join(work, "dyld.inflight"))
+        result = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.sha(self.in_use), loader_before,
+                         "the copy followed the planted inflight link")
+        self.assertEqual(os.path.getsize(self.in_use), 31)
+        self.assertIn("not written by this run", result.stdout)
+
+    def test_apply_does_not_write_through_a_planted_merged_link(self):
+        """dyld.merged is filled by MachOMerger and then rewritten in place by the
+        signer; both open their target, neither may inherit a planted link."""
+        loader_before = self.sha(self.in_use)
+        self.prepare_apply()
+        work = self.work()
+        os.makedirs(work)
+        os.symlink(self.in_use, os.path.join(work, "dyld.merged"))
+        result = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.sha(self.in_use), loader_before,
+                         "the merge followed the planted merged link")
+        self.assertEqual(os.path.getsize(self.in_use), 31)
+
+    def test_a_work_dir_another_user_owns_is_refused(self):
+        work = self.work()
+        os.makedirs(work)
+        real_geteuid = os.geteuid
+        os.geteuid = lambda: real_geteuid() + 1
+        try:
+            with self.assertRaises(rebuild.Failure) as caught:
+                rebuild.prepare_work_dir(work)
+        finally:
+            os.geteuid = real_geteuid
+        self.assertEqual(caught.exception.code, 5)
+        self.assertIn("is owned by uid", str(caught.exception))
+
+    def test_apply_creates_the_work_dir_with_no_group_or_other_access(self):
+        self.prepare_apply()
+        work = self.work()
+        result = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
+
+    def test_apply_refuses_a_work_dir_behind_a_symlink(self):
+        self.prepare_apply()
+        elsewhere = os.path.join(self.directory.name, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, self.work())
+        result = self.apply(self.output(), work=self.work())
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("is a symlink", result.stdout)
+        self.assertEqual(os.listdir(elsewhere), [],
+                         "the intermediates were written through the symlink")
+
+    def test_a_directory_at_the_inflight_name_is_a_failure_not_a_traceback(self):
+        self.prepare_apply()
+        work = self.work()
+        os.makedirs(os.path.join(work, "dyld.inflight"))
+        result = self.apply(self.output(), work=work)
+        self.assertEqual(result.returncode, 5, result.stdout)
+        self.assertIn("cannot clear", result.stdout)
+        self.assertNotIn("Traceback", result.stdout)
+        self.assertFalse(os.path.exists(self.output()))
 
     def test_apply_reports_a_staging_path_it_cannot_create(self):
         """A directory at the staging name cannot be replaced or opened; that is a

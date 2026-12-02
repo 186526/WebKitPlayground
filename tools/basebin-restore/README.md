@@ -47,7 +47,7 @@ On the device, as a user that can read the basebin tree:
 | `--basebin` | `/var/jb/basebin` | basebin root |
 | `--dyld` | `<basebin>/gen/dyld.orig` | source dyld |
 | `--output` | `<basebin>/gen/dyld.new` | where the verified result is written |
-| `--work-dir` | `/tmp/basebin-restore` | intermediates: `dyld.inflight`, `dyld.merged` |
+| `--work-dir` | `/tmp/basebin-restore` | intermediates: `dyld.inflight`, `dyld.merged`; created 0700 and refused if it exists as a symlink or belongs to another user |
 | `--signer` | first of four known paths | program standing in for `resign_file()` |
 | `--python` | `/var/jb/usr/bin/python3` | interpreter used for a `.py` signer |
 | `--force` | off | replace `--output` if it exists |
@@ -63,14 +63,22 @@ failure is attributable to one step:
 | 2 | the `getAMFI` / `LC_UUID` patch step failed (return 2 upstream) |
 | 3 | `MachOMerger` could not run or the merge lost a hook (return 3 upstream) |
 | 4 | no resigner, or the resigner failed (return 4 upstream) |
-| 5 | the produced file did not verify, or the staging file could not be created |
+| 5 | a file could not be written safely, or the produced file did not verify |
 
 `--output` may not name `gen/dyld`, `gen/dyld.old`, `gen/dyld.orig` or the file
 `--dyld` reads; the first three are refused by path, whatever `--dyld` points at,
-and the comparison resolves symlinks, relative paths and hard links. The result is
-staged at `<output>.tmp`, and that name is cleared before the write and then opened
-with `O_EXCL|O_NOFOLLOW`, so a symlink planted there is replaced rather than
-followed.
+and the comparison resolves symlinks, relative paths and hard links.
+
+Every file this run writes, including `dyld.inflight` and `dyld.merged`, is created
+the same way: the name is cleared first, then opened with `O_EXCL|O_NOFOLLOW`, so an
+entry planted there is dropped rather than followed. The two paths a child process
+fills — `dyld.merged` for `MachOMerger` and the signer — are cleared with the same
+call before the child runs. Because `--work-dir` defaults to `/tmp/basebin-restore`
+under the world-writable `/private/var/tmp`, the directory is created with mode
+0700, and an existing one is refused when it is a symlink, is not a directory, or
+belongs to another user. A path that cannot be created that way exits 5 instead of
+raising, so a directory sitting at `dyld.inflight` is an attributable failure and
+not a traceback.
 
 ## Prerequisites
 
@@ -234,7 +242,7 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   runs, and the file it named is unchanged afterwards:
   `gen/dyld` by its own path, through the `.fakelib/dyld` symlink, through a
   relative path and through a dangling link all give the same refusal with the
-  30-byte sentinel's sha256 `3e372ccd…` unchanged; `gen/dyld.orig` stays at
+  31-byte sentinel's sha256 `3e372ccd…` unchanged; `gen/dyld.orig` stays at
   `7eb2e72f…` / 926240 bytes, including when `--dyld` names a different file. The
   default `gen/dyld.new` is still written, and reproduces `486620f0…` byte for
   byte.
@@ -248,16 +256,18 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   name instead stops the run with exit 5 and `cannot clear …dyld.new.tmp`, leaving
   no `gen/dyld.new` behind.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 35 tests over synthetic
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 41 tests over synthetic
 Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
 special slots counted before `hashOffset`), the dyldhook name for all six platform
 combinations, the verifier (one image per refusal), the output guard (an `--output`
 reaching the loader through its own path, the `.fakelib` symlink, a relative path
 or a dangling link, or reaching the source, the one-time source copy or the
-rollback copy, is refused and the file is left alone; a planted staging link is not
-followed, and a staging path that cannot be created exits 5 instead of raising),
-and the CLI contract (dry run writes nothing, platform is not guessed off a device,
-a signer that is not there stops `--apply`).
+rollback copy, is refused and the file is left alone), the write guard (a link
+planted at `dyld.inflight`, `dyld.merged` or `<output>.tmp` is dropped rather than
+followed, a work directory that is a symlink or another user's is refused, the work
+directory is created 0700, and a directory at a write's name exits 5 instead of
+raising), and the CLI contract (dry run writes nothing, platform is not guessed off
+a device, a signer that is not there stops `--apply`).
 
 **Not verified:** that the kernel admits a dyld whose cdhash was added through
 `jbctl trustcache add` rather than `DYLD_TRUSTCACHE_UUID`; and that the replaced
