@@ -152,7 +152,10 @@ extern const char *const load_chain_paths[load_chain_count];
      uuid      the LC_UUID of the image dyld registered for this path, or empty
                when no image carries it. It is read from the mapped header, not
                from the file, so it answers which build is resident rather than
-               which build is on disk.
+               which build is on disk. "For this path" is the resolved file, not
+               the text dlopen was given: /var/jb is a symlink, dyld registers the
+               preboot path it resolved, and the comparison that finds the image
+               is same_image_path in load_chain.c rather than a text compare.
      error     dlerror's text when the load failed, empty otherwise
 
    A chain that reports seven loaded steps with seven distinct 18.3 uuids has

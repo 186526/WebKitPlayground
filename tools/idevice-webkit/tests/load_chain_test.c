@@ -42,7 +42,34 @@ static int recorded_count;
 /* Which step answers NULL, 1-based, and 0 for a chain that loads all seven. */
 static int failing_step;
 
+/* The device's own two names for one file, measured on 2026-12-03 with
+   `lldb -b -o "image list -o -f"` against Chrome pid 2797: dlopen is asked for
+   /var/jb/... and dyld registers the image under this prefix plus the same tail.
+   /var/jb is a symlink to it, which is why a text compare finds nothing.
+
+   A preboot record stands for the load below when record_as_preboot is set, so a
+   chain that asks for the /var/jb paths sees exactly the table the device
+   produced: one image per file, recorded under the resolved path. */
+
+#define device_preboot_prefix                                                                    \
+  "/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22DEC1CDCC29B90C60C18A22DD" \
+  "D057613BBD33717E603CEB/dopamine-ML13U0/procursus"
+
+#define test_jailbreak_root "/var/jb"
+
+static int record_as_preboot;
+
+/* The prefix recorded for a load. It is a variable so a case can name a
+   lookalike directory and hold the comparison to the real one. */
+static const char *preboot_prefix = device_preboot_prefix;
+
 static void register_image(const char *path);
+
+/* The preboot form of one of the seven: the device prefix plus the tail after
+   /var/jb. */
+static void recorded_preboot_form(const char *path, char *out, int capacity) {
+  snprintf(out, capacity, "%s%s", preboot_prefix, path + strlen(test_jailbreak_root));
+}
 
 static void *test_dlopen(const char *path, int mode) {
   if (recorded_count < record_capacity) {
@@ -55,7 +82,13 @@ static void *test_dlopen(const char *path, int mode) {
   }
   /* A load that succeeded maps an image, so the table grows the way dyld's does
      and the step's image count is read from it rather than assumed. */
-  register_image(path);
+  if (record_as_preboot) {
+    char recorded[256];
+    recorded_preboot_form(path, recorded, (int)sizeof(recorded));
+    register_image(recorded);
+  } else {
+    register_image(path);
+  }
   return (void *)1;
 }
 
@@ -144,6 +177,8 @@ static void reset(void) {
   recorded_count = 0;
   failing_step = 0;
   table_count = 0;
+  record_as_preboot = 0;
+  preboot_prefix = device_preboot_prefix;
 }
 
 /* Registers one image the way a load that mapped it would. */
@@ -265,6 +300,69 @@ int main(void) {
   check("every loaded step reports the uuid of the image registered for it",
         strcmp(result.steps[0].uuid, "787DFAB1-4DE3-3568-9923-C9409791B728") == 0);
   check("a step reports the single image it gained", result.steps[0].images == 1);
+
+  /* The device's own shape: dlopen is asked for the seven /var/jb paths, and
+     dyld registers each image under the resolved preboot path, because /var/jb
+     is a symlink. The comparison has to see the two names as one file or every
+     step reports an empty uuid, which is the report measured on 2026-12-03.
+
+     Three cases, the device data and two lookalikes, because a comparison that
+     answered «yes» to everything would pass the first one alone. */
+
+  reset();
+  record_as_preboot = 1;
+  load_chain_run(&result);
+  check("all seven load when dyld records the preboot form of each path",
+        result.loaded == load_chain_count && result.stopped == 0);
+  check("a preboot-recorded WebKit still reports its 18.3 uuid",
+        strcmp(result.steps[load_chain_count - 1].uuid,
+               "787DFAB1-4DE3-3568-9923-C9409791B728") == 0);
+  int every_preboot_uuid = 1;
+  for (u32 index = 0; index < load_chain_count; index++) {
+    if (result.steps[index].uuid[0] == 0) {
+      every_preboot_uuid = 0;
+    }
+  }
+  check("every preboot-recorded step reports a uuid, not the empty string",
+        every_preboot_uuid);
+
+  /* The same tail under the same preboot prefix but not the shared component:
+     the component is compared by name, so the last one names neither of these
+     and the step must not find its image. */
+
+  reset();
+  record_as_preboot = 1;
+  preboot_prefix = "/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22DEC"
+                   "1CDCC29B90C60C18A22DDD057613BBD33717E603CEB/dopamine-ML13U0/procursus-not";
+  load_chain_run(&result);
+  check("a preboot lookalike directory does not answer for the /var/jb path",
+        result.steps[load_chain_count - 1].uuid[0] == 0);
+
+  /* The comparison itself, on the string pairs a lookalike can be made of. A
+     comparison that answered «yes» to everything would pass the device case
+     above alone, so these hold it to the two parts that must be equal: the
+     component and the tail. */
+
+  char web_kit_preboot[256];
+  reset();
+  recorded_preboot_form(load_chain_paths[load_chain_count - 1], web_kit_preboot,
+                        (int)sizeof(web_kit_preboot));
+  check("the device's two names for WebKit are the same file",
+        same_image_path(web_kit_preboot, load_chain_paths[load_chain_count - 1]) &&
+            same_image_path(load_chain_paths[load_chain_count - 1], web_kit_preboot));
+  check("a preboot name with one more path component is a different file",
+        !same_image_path("/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22"
+                         "DEC1CDCC29B90C60C18A22DDD057613BBD33717E603CEB/dopamine-ML13U0"
+                         "/procursus/old/Library/Frameworks/WebKit.framework/WebKit",
+                         load_chain_paths[load_chain_count - 1]));
+  check("a preboot name ending in another component of the shared tail is a different file",
+        !same_image_path("/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22"
+                         "DEC1CDCC29B60C18A22DDD057613BBD33717E603CEB/dopamine-ML13U0"
+                         "/procursus/Library/Frameworks/WebKit.framework/WebKitX",
+                         load_chain_paths[load_chain_count - 1]));
+  check("a /System record is not the /var/jb file of the same name",
+        !same_image_path("/System/Library/Frameworks/WebKit.framework/WebKit",
+                         load_chain_paths[load_chain_count - 1]));
 
   /* The position helper the report uses to name a step. */
   check("a chain path answers its 1-based position",

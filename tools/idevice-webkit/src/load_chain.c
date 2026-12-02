@@ -56,17 +56,144 @@ static const char *image_path(u32 index) {
   return info.dli_fname;
 }
 
+/* Two names for one file.
+
+   load_chain_paths names the seven below /var/jb, because that is the tree the
+   package installs and the text dlopen is asked for. dyld does not record that
+   text. On the device /var/jb is a symlink:
+
+     /var/jb -> /private/preboot/<uuid>/dopamine-ML13U0/procursus/
+
+   so dladdr answers the path dyld resolved, and every one of the seven comes
+   back as /private/preboot/<uuid>/dopamine-ML13U0/procursus/Library/Frameworks/
+   WebKit.framework/WebKit. text_equal over the two strings is false for all
+   seven, which is why the report carried seven loaded steps with seven empty
+   uuids: each step loaded, and none of them could name what it had loaded.
+
+   The comparison therefore asks whether the two names reach the same file
+   rather than whether they are the same bytes. Three checks, cheapest first:
+
+     1. the same text, which is the whole answer for a /System record and for
+        any host whose jailbreak root is a real directory;
+     2. the same file name and the same file, which realpath answers for a path
+        that exists; the literal text stands in when it does not, which is the
+        case for a /System path served from the shared cache;
+     3. the /private/preboot/<uuid>/<name>/procursus form of a /var/jb path, read
+        from the two strings alone. This one needs no filesystem, so it holds in
+        a process whose sandbox refuses to resolve the symlink, and it is the
+        rule tests/load_chain_test.c can pin with the device's own two strings.
+
+   The file name is compared before either of the last two, so a walk or a
+   branch happens only for an image that could possibly be the one asked for:
+   the seven all have distinct names, and a process holds one image per name. */
+
+#define image_path_capacity 1024
+
+/* The jailbreak root, and the directory the symlink names on the root
+   filesystem. The device's /var/jb is the first and dladdr answers the second. */
+
+#define jailbreak_root "/var/jb"
+#define jailbreak_tree_prefix "/private/preboot/"
+#define jailbreak_tree_component "/procursus"
+
+extern char *realpath(const char *path, char *resolved);
+
+/* The last component of a path, which is the name a replacement could not
+   change: /var/jb/Library/Frameworks/WebKit.framework/WebKit and its preboot
+   form both end in WebKit. */
+
+static const char *file_name_of(const char *path) {
+  const char *name = path;
+  for (const char *scan = path; *scan != 0; scan++) {
+    if (*scan == '/') {
+      name = scan + 1;
+    }
+  }
+  return name;
+}
+
+static bool span_equals(const char *text, usize length, const char *literal) {
+  if (text_length(literal) != length) {
+    return false;
+  }
+  for (usize index = 0; index < length; index++) {
+    if (text[index] != literal[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* True when `tree` is the preboot form of `rooted`: `rooted` begins with
+   /var/jb, and `tree` is /private/preboot/<uuid>/<name>/procursus followed by
+   everything of `rooted` after /var/jb. The component before the shared tail is
+   compared by name, so /private/preboot/x/y/procursus-foo does not answer for
+   it. */
+
+static bool preboot_form_of(const char *tree, const char *rooted) {
+  usize rootedLength = text_length(rooted);
+  usize rootLength = text_length(jailbreak_root);
+  if (rootedLength <= rootLength || !text_begins_with(rooted, jailbreak_root) ||
+      rooted[rootLength] != '/') {
+    return false;
+  }
+  if (!text_begins_with(tree, jailbreak_tree_prefix)) {
+    return false;
+  }
+  const char *tail = rooted + rootLength;
+  usize tailLength = rootedLength - rootLength;
+  usize treeLength = text_length(tree);
+  usize componentLength = text_length(jailbreak_tree_component);
+  if (treeLength <= tailLength + componentLength) {
+    return false;
+  }
+  usize componentStart = treeLength - tailLength - componentLength;
+  return span_equals(tree + componentStart, componentLength, jailbreak_tree_component) &&
+         text_equal(tree + (treeLength - tailLength), tail);
+}
+
+/* The path with its symlinks resolved, or the literal text when the file is not
+   there to resolve. */
+
+static void resolved_path(const char *path, char *out, usize capacity) {
+  char resolved[image_path_capacity];
+  if (realpath(path, resolved) != NULL) {
+    text_copy(out, resolved, capacity);
+    return;
+  }
+  text_copy(out, path, capacity);
+}
+
+static bool same_image_path(const char *recorded, const char *requested) {
+  if (text_equal(recorded, requested)) {
+    return true;
+  }
+  if (!text_equal(file_name_of(recorded), file_name_of(requested))) {
+    return false;
+  }
+  if (preboot_form_of(recorded, requested) || preboot_form_of(requested, recorded)) {
+    return true;
+  }
+  char left[image_path_capacity];
+  char right[image_path_capacity];
+  resolved_path(recorded, left, sizeof(left));
+  resolved_path(requested, right, sizeof(right));
+  return text_equal(left, right);
+}
+
 /* The header of the image dyld registered under a path, found by comparing the
    path dyld recorded for each image. It is the mapped header, so the uuid read
    from it names the build that is resident. A process that already held an
    image under the same path answers that one, which is what makes this an
-   answer about residency rather than about the file on disk. */
+   answer about residency rather than about the file on disk. The two names that
+   reach one file are the same image, which is why the comparison is
+   same_image_path rather than text_equal. */
 
 static const void *image_header_at(const char *path) {
   u32 count = image_count();
   for (u32 index = 0; index < count; index++) {
     const char *name = image_path(index);
-    if (name != NULL && text_equal(name, path)) {
+    if (name != NULL && same_image_path(name, path)) {
       return _dyld_get_image_header(index);
     }
   }
