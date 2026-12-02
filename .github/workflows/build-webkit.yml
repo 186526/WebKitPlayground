@@ -408,6 +408,7 @@ jobs:
           ref_sends_ios17_trait_api=0
           ref_writes_proxy_configurations=0
           ref_needs_asc_selector_guards=0
+          ref_needs_presenter_login_choice_guards=0
           ref_needs_xpc_bootstrap_compat=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
@@ -536,6 +537,16 @@ jobs:
                 --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm; then
             ref_needs_asc_selector_guards=1
           fi
+          # patches/ios16-asc-presenter-login-choice-guards.patch guards the two login-choice
+          # initializers in AuthenticatorPresenterCoordinator.mm. A 16.x AuthenticationServicesCore
+          # implements the identifier: forms instead of -initWithName:displayName:userHandle:, and the
+          # 18.3 ref sends the userHandle: form unguarded, so it needs the patch. A ref that already
+          # guards the sends (or has no such function) answers 3, which is the skip case.
+          if [ -f WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm ] && \
+              python3 scripts/check-asc-selector-guards.py --needs-guard \
+                --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm; then
+            ref_needs_presenter_login_choice_guards=1
+          fi
           # patches/ios16-ipc-message-number-translation.patch is keyed by the job environment, and
           # the full explanation of that gate lives with the decision in the step above. Here the
           # value is only consumed: the loop has to stop when the patch stops applying to a ref the
@@ -551,6 +562,7 @@ jobs:
           echo "traitCollectionByModifyingTraits sent in ${WEBKIT_REF}: ${ref_sends_ios17_trait_api}"
           echo "unguarded proxyConfigurations write in ${WEBKIT_REF}: ${ref_writes_proxy_configurations}"
           echo "unguarded ASC selector send in ${WEBKIT_REF}: ${ref_needs_asc_selector_guards}"
+          echo "unguarded ASC presenter login-choice send in ${WEBKIT_REF}: ${ref_needs_presenter_login_choice_guards}"
           echo "the XPC bootstrap compat patch is required in ${WEBKIT_REF}: ${ref_needs_xpc_bootstrap_compat}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -664,6 +676,15 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-asc-presenter-login-choice-guards.patch)
+                  # Same rule for the two login-choice initializers in the presenter. A 16.1
+                  # AuthenticationServicesCore implements the identifier: forms; the 18.3 ref sends
+                  # the userHandle: form unguarded, so a skip there is a stale patch.
+                  if [ "$ref_needs_presenter_login_choice_guards" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
@@ -757,6 +778,13 @@ jobs:
             if [ "$(basename "$p")" = ios16-asc-publickeycredential-selector-guards.patch ]; then
               if ! python3 scripts/check-asc-selector-guards.py \
                   --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-asc-presenter-login-choice-guards.patch ]; then
+              if ! python3 scripts/check-asc-selector-guards.py \
+                  --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -1404,6 +1432,19 @@ jobs:
             fi
             if [ "$asc_status" = 1 ]; then
               echo '::error::The ASC selector guard check could not read the built source.'
+              exit 1
+            fi
+          fi
+          presenter_source="WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm"
+          if [ -f "$presenter_source" ]; then
+            presenter_status=0
+            python3 scripts/check-asc-selector-guards.py --needs-guard --source "$presenter_source" || presenter_status=$?
+            if [ "$presenter_status" = 0 ]; then
+              echo '::error::The built tree still sends an unguarded ASC login-choice initializer, so the 16.1 UI process would abort on the first WebAuthn assertion.'
+              exit 1
+            fi
+            if [ "$presenter_status" = 1 ]; then
+              echo '::error::The ASC presenter guard check could not read the built source.'
               exit 1
             fi
           fi

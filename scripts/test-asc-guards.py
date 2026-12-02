@@ -31,6 +31,112 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 CHECK = SCRIPTS / "check-asc-selector-guards.py"
 PATCH = SCRIPTS.parent / "patches" / "ios16-asc-publickeycredential-selector-guards.patch"
+PRESENTER_PATCH = SCRIPTS.parent / "patches" / "ios16-asc-presenter-login-choice-guards.patch"
+
+# The 18.3 shapes of the two presenter branches and the AppleID placeholder, trimmed to the sends and
+# the statements around them. The functions start in column 0 and end at a column-0 brace, which is
+# the scoping the checker uses.
+PRESENTER_UNPATCHED = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
+        for (auto& response : responses) {
+            if (!response->name())
+                continue;
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            [loginChoices addObject:loginChoice.get()];
+        }
+        [m_presenter updateInterfaceWithLoginChoices:loginChoices.get()];
+        return;
+    }
+    if (source == WebAuthenticationSource::Local) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            [m_context addLoginChoice:loginChoice.get()];
+        }
+        m_delayedPresentation();
+        return;
+    }
+}
+
+void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult result)
+{
+    if (result == WebAuthenticationResult::Succeeded && m_credentialRequestHandler) {
+        m_credentialRequestHandler(adoptNS([WebKit::allocASCAppleIDCredentialInstance() initWithUser:@"" identityToken:adoptNS([[NSData alloc] init]).get() state:nil]).get(), nil);
+    }
+    [m_presenter dismissWithError:nil];
+}
+"""
+
+PRESENTER_PATCHED = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    RetainPtr<NSUUID> operationUUID = adoptNS([[NSUUID alloc] init]);
+    auto identifierForResponse = [] (const Ref<AuthenticatorAssertionResponse>& response) -> RetainPtr<id> {
+        return nullptr;
+    };
+
+    if (source == WebAuthenticationSource::External) {
+        auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
+        for (auto& response : responses) {
+            if (!response->name())
+                continue;
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            RetainPtr<ASCSecurityKeyPublicKeyCredentialLoginChoice> loginChoice;
+            if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
+                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            else if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:identifier:publicKeyCredentialOperationUUID:)]) {
+                auto identifier = identifierForResponse(response);
+                if (!identifier)
+                    continue;
+                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]);
+            } else
+                continue;
+            [loginChoices addObject:loginChoice.get()];
+        }
+        [m_presenter updateInterfaceWithLoginChoices:loginChoices.get()];
+        return;
+    }
+    if (source == WebAuthenticationSource::Local) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            RetainPtr<ASCPlatformPublicKeyCredentialLoginChoice> loginChoice;
+            if ([getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
+                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+            else if ([getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:)]) {
+                auto identifier = identifierForResponse(response);
+                if (!identifier)
+                    continue;
+                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:operationUUID.get()]);
+            } else
+                continue;
+            [m_context addLoginChoice:loginChoice.get()];
+        }
+        m_delayedPresentation();
+        return;
+    }
+}
+
+void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult result)
+{
+    if (result == WebAuthenticationResult::Succeeded && m_credentialRequestHandler) {
+        m_credentialRequestHandler(adoptNS([WebKit::allocASCAppleIDCredentialInstance() initWithUser:@"" identityToken:adoptNS([[NSData alloc] init]).get() state:nil]).get(), nil);
+    }
+    [m_presenter dismissWithError:nil];
+}
+"""
+
 
 MODERN_ASSERTION = (
     "initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:"
@@ -286,8 +392,72 @@ def main():
         must_mention="anchors moved",
     )
 
+    # The presenter file. Its own patch has to carry the spellings the fixture uses, the same way the
+    # coordinator fixture is tied to its patch.
+    presenter_added = [
+        line[1:]
+        for line in PRESENTER_PATCH.read_text(encoding="utf8").splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    presenter_added_text = "\n".join(presenter_added)
+    for required in (
+        "instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)",
+        "instancesRespondToSelector:@selector(initWithName:displayName:identifier:publicKeyCredentialOperationUUID:)",
+        "instancesRespondToSelector:@selector(initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:)",
+        "identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:",
+        "identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:",
+        "NSClassFromString(@\"WBSPublicKeyCredentialIdentifier\")",
+        "adoptNS([[NSUUID alloc] init])",
+    ):
+        if required not in presenter_added_text:
+            raise AssertionError("presenter patch no longer adds %r" % required)
+
+    case("presenter unpatched fails", PRESENTER_UNPATCHED, 1, must_mention="initWithName:displayName:userHandle:")
+    case("presenter patched passes", PRESENTER_PATCHED, 0)
+
+    # Positive/negative pairs, one per new site.
+    security_key_wrong_guard = PRESENTER_PATCHED.replace(
+        "[getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]",
+        "[getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initAssertionPlaceholderChoice)]",
+        1,
+    )
+    case(
+        "presenter security-key guard names the wrong selector",
+        security_key_wrong_guard,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+
+    platform_wrong_fallback = PRESENTER_PATCHED.replace(
+        "identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:",
+        "identifier:(id)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:",
+        1,
+    )
+    case(
+        "presenter platform fallback is not the checked-in spelling",
+        platform_wrong_fallback,
+        1,
+        must_mention="initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:",
+    )
+
+    appleid_two_argument = PRESENTER_PATCHED.replace(
+        "initWithUser:@\"\" identityToken:adoptNS([[NSData alloc] init]).get() state:nil",
+        "initWithUser:@\"\" identityToken:adoptNS([[NSData alloc] init]).get()",
+        1,
+    )
+    case(
+        "presenter AppleID send without state: fails",
+        appleid_two_argument,
+        1,
+        must_mention="ASCAppleIDCredential",
+    )
+
+    case("presenter unpatched needs the patch", PRESENTER_UNPATCHED, 0, "--needs-guard")
+    case("presenter patched needs no patch", PRESENTER_PATCHED, 3, "--needs-guard")
+
     failures = 0
     for name, source, expected, extra, mention in CASES:
+
         code, output = run(source, *extra)
         problems = []
         if code != expected:

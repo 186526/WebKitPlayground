@@ -99,7 +99,48 @@ ASCCredentialRequestContext setPlatformKeyCredentialCreationOptions:
 ASCCredentialRequestContext setSecurityKeyCredentialCreationOptions:
 ASCCredentialRequestContext setPlatformKeyCredentialAssertionOptions:
 ASCCredentialRequestContext setSecurityKeyCredentialAssertionOptions:
+ASCSecurityKeyPublicKeyCredentialLoginChoice initWithName:displayName:identifier:publicKeyCredentialOperationUUID:
+ASCPlatformPublicKeyCredentialLoginChoice initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:
+ASCAppleIDCredential initWithUser:identityToken:state:
 """
+
+# The three presenter sends. AuthenticatorPresenterCoordinator.mm's selectAssertionResponse builds a
+# login choice per credential in two branches, and dimissPresenter builds one AppleID placeholder.
+# A 16.1 class implements neither -initWithName:displayName:userHandle: initializer; it implements the
+# identifier: forms listed in SIXTEEN_ONE_METHODS, so the patch puts a capability test in front of
+# each send and builds the identifier: arguments when the userHandle: form is absent.
+# The AppleID call at dimissPresenter is listed so the check pins it: a 16.1 ASCAppleIDCredential
+# implements -initWithUser:identityToken:state:, which is exactly the selector the 18.3 tree already
+# sends (state:nil), so that site needs no guard. If the tree ever drops to the two-argument form the
+# check fails, which is the defect M240 mistakenly reported.
+PRESENTER_SITES = (
+    {
+        "function": "selectAssertionResponse",
+        "send": re.compile(r"allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:"),
+        "selector": "initWithName:displayName:userHandle:",
+        "class": "ASCSecurityKeyPublicKeyCredentialLoginChoice",
+        "fallback": re.compile(r"identifier\s*:\s*\(\s*WBSPublicKeyCredentialIdentifier\s*\*\s*\)\s*identifier\.get\s*\(\s*\)\s*publicKeyCredentialOperationUUID\s*:"),
+        "fallback_selector": "initWithName:displayName:identifier:publicKeyCredentialOperationUUID:",
+    },
+    {
+        "function": "selectAssertionResponse",
+        "send": re.compile(r"allocASCPlatformPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:"),
+        "selector": "initWithName:displayName:userHandle:",
+        "class": "ASCPlatformPublicKeyCredentialLoginChoice",
+        "fallback": re.compile(r"identifier\s*:\s*\(\s*WBSPublicKeyCredentialIdentifier\s*\*\s*\)\s*identifier\.get\s*\(\s*\)\s*relyingPartyIdentifier\s*:\s*nullptr\s*publicKeyCredentialOperationUUID\s*:"),
+        "fallback_selector": "initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:",
+    },
+)
+
+# dimissPresenter's AppleID placeholder: no guard, a pin on the selector's arity instead.
+APPLEID_SITE = {
+    "function": "dimissPresenter",
+    "send": re.compile(r"allocASCAppleIDCredentialInstance\s*\(\s*\)\s*initWithUser\s*:"),
+    "two_argument": re.compile(r"\[\s*WebKit::allocASCAppleIDCredentialInstance\s*\(\s*\)\s*initWithUser\s*:[^\]]*?identityToken\s*:[^\]]*?\]"),
+    "selector": "initWithUser:identityToken:state:",
+    "class": "ASCAppleIDCredential",
+}
+
 
 # A send is located by the labels the source writes, not by the full selector string: the message
 # syntax interleaves arguments, so `initWithKind:kind relyingPartyIdentifier:rp clientDataJSON:...`
@@ -204,17 +245,19 @@ def guard_positions(body, selector):
     return [m.start() for m in GUARD.finditer(body) if (m.group("plain") or m.group("str")) == selector]
 
 
-def check(source_text):
+def check(text):
     """Return a list of failure strings; empty means the file satisfies every guard."""
-    skeleton = mask(source_text)
+    skeleton = mask(text)
     failures = []
     table = method_table(SIXTEEN_ONE_METHODS)
+    is_presenter = "AuthenticatorPresenterCoordinator::" in skeleton
+    sites = PRESENTER_SITES if is_presenter else SITES
 
     # Both fallbacks feed the hash of the clientDataJSON ArrayBuffer, through WebCore's own
     # buildClientDataJsonHash. Require both calls: a fallback that passes nothing to setClientDataHash:
     # or to the clientDataHash: initializer would leave 16.1 with an empty clientDataHash.
     hash_calls = len(HASH_CALL.findall(skeleton))
-    if hash_calls < 2:
+    if not is_presenter and hash_calls < 2:
         failures.append(
             "only %d WebCore::buildClientDataJsonHash call(s): both clientDataHash fallbacks need the JSON hash" % hash_calls
         )
@@ -241,7 +284,7 @@ def check(source_text):
             % line
         )
 
-    for site in SITES:
+    for site in sites:
         body, line = function_body(skeleton, site["function"])
         if body is None:
             failures.append("%s: no definition found" % site["function"])
@@ -283,12 +326,43 @@ def check(source_text):
                 % (site["function"], line, site["fallback_selector"])
             )
 
+    if is_presenter:
+        failures.extend(check_appleid(skeleton, table))
+
+    return failures
+
+
+def check_appleid(skeleton, table):
+    """Pin the AppleID placeholder's arity: the 16.1 initializer takes state:, so the send must too.
+
+    This site is the one M240 reported as a defect and the 18.3 tree does not commit: it already
+    passes state:nil. What a future edit could reintroduce is the two-argument form, which a 16.1
+    ASCAppleIDCredential does not answer. There is no fallback to guard, so the check asserts the
+    selector that a 16.1 class does implement is the one the tree sends.
+    """
+    failures = []
+    body, line = function_body(skeleton, APPLEID_SITE["function"])
+    if body is None:
+        return ["%s: no definition found" % APPLEID_SITE["function"]]
+    if (APPLEID_SITE["class"], APPLEID_SITE["selector"]) not in table:
+        failures.append(
+            "%s: %s is not implemented on 16.1, so the table no longer backs the assumption"
+            % (APPLEID_SITE["class"], APPLEID_SITE["selector"])
+        )
+    for send in APPLEID_SITE["send"].finditer(body):
+        end = body.find(";", send.start())
+        message = body[send.start() : end if end > 0 else len(body)]
+        if "state" not in message:
+            failures.append(
+                "%s:%d sends -initWithUser:identityToken: without state:, which a 16.1 ASCAppleIDCredential does not answer"
+                % (APPLEID_SITE["function"], line)
+            )
     return failures
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--source", required=True, type=Path, help="WebAuthenticatorCoordinatorProxy.mm")
+    parser.add_argument("--source", required=True, type=Path, help="WebAuthenticatorCoordinatorProxy.mm or AuthenticatorPresenterCoordinator.mm")
     parser.add_argument(
         "--needs-guard",
         action="store_true",
@@ -305,10 +379,11 @@ def main(argv=None):
     skeleton = mask(text)
 
     if args.needs_guard:
+        sites = PRESENTER_SITES if "AuthenticatorPresenterCoordinator::" in skeleton else SITES
         unguarded = []
         orphans = []
         found_any = False
-        for site in SITES:
+        for site in sites:
             body, _ = function_body(skeleton, site["function"])
             if body is None:
                 # A send whose function was renamed keeps the send but leaves no body to scan, so
@@ -344,7 +419,7 @@ def main(argv=None):
         for failure in failures:
             print("::error::%s" % failure)
         return 1
-    print("%s: all three sends are guarded and every fallback is implemented on 16.1" % args.source)
+    print("%s: every send in this file is guarded and every fallback is implemented on 16.1" % args.source)
     return 0
 
 
