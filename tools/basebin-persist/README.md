@@ -2,14 +2,23 @@
 
 On this device the patched basebin is gone after every jailbreak. Dopamine deletes the entire `/var/jb/basebin` tree and re-extracts it from the `basebin.tar` inside its own app bundle (`DOBootstrapper.m:340-381`), then recomposes `gen/dyld` from whatever `dyldhook_merge.*.dylib` is now on disk (`DOJailbreaker.m:434`). Nothing on that path compares versions or keeps an existing file.
 
-This tool restores the two library files that make the difference, from a copy the jailbreak never touches. It runs once per boot from a plain LaunchDaemon, so it also runs after every userspace reboot.
+This tool restores the three files that make the difference, from a copy the jailbreak never touches. It runs once per boot from a plain LaunchDaemon, so it also runs after every userspace reboot.
 
 | File | Size | SHA-256 | What it carries |
 | --- | --- | --- | --- |
 | `dyldhook_merge.arm64e.iOS16-17.dylib` | 75952 | `9fb3b9c0e2ae128b54ae3151b9f97505622140280152d01e3977a143513970c4` | the two framework-override hooks, `1 1 1 1` |
 | `systemhook.dylib` | 234336 | `d7045cd4850eb0c7498d0a63a4de797aeffc7577a21379fd774c4bc219fbe13f` | the four `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` writes |
+| `basebin.tc` | 640 | `2ff0e674cf4e4a874006273528dd3659abfe004b17e2af3ab83f71263a46ba96` | the trustcache that names the two dylibs above |
 
-Those two are the only members that differ between the factory tar and the patched tar in a way that touches the dyld layer; the other 16 differing members are unrelated to the override hooks, as `docs/ios16-basebin-persistence-20261202.md` §2 sets out. `gen/dyld` is not restored from a saved copy: it is recomposed by Dopamine itself on the next jailbreak from whichever `dyldhook_merge` is on disk at that moment.
+The two dylibs are the only members that differ between the factory tar and the patched tar in a way that touches the dyld layer; the other 16 differing members are unrelated to the override hooks, as `docs/ios16-basebin-persistence-20261202.md` §2 sets out (that document lives on the unmerged `feat/rs3-…` M258 branch, so the reference does not resolve until M258 and this branch meet on `main`). `gen/dyld` is not restored from a saved copy: it is recomposed by Dopamine itself on the next jailbreak from whichever `dyldhook_merge` is on disk at that moment.
+
+## Why the trustcache is restored too
+
+A dyld only loads a dylib whose cdhash the trustcache names. The patched `systemhook.dylib` has two slices and therefore two cdhashes, and neither is in the factory `basebin.tc`; that file names the two factory `systemhook` cdhashes instead. Restoring the two dylibs and leaving the factory trustcache in place puts a `systemhook.dylib` on disk that nothing will trust, so the override hooks never become loadable and the next jailbreak recomposes a dyld that still cannot be trusted into the process. That is why `basebin.tc` is the third file this tool writes.
+
+The trustcache the CI tar ships cannot be used for that. It describes 16 members, 24 of which are not on the device, and `tools/verify-basebin-trustcache.py` reports `24 uncovered / 24 orphan` against it. The file this tool restores is recomputed instead: take the factory file's 28 entries, drop the two factory `systemhook` cdhashes, add the two patched ones, and sort by cdhash. Every other entry is the factory one, unchanged, and the result is still 640 bytes (24-byte header + 28 entries of 22). The script pins both the recomputed digest and the two cdhash pairs, and refuses rather than writing a file that does not carry the patched pair and drop the factory pair.
+
+At the next jailbreak Dopamine re-extracts its own `basebin.tc` again; this daemon then replays the three files on that boot, exactly as it does for the two dylibs.
 
 ## The judgement, and why it is not a byte count
 
@@ -23,9 +32,11 @@ For the two libraries a size does help, but only beside the digest: `systemhook.
 
 Everything below is run from the device, as root. Nothing here touches `/System`, `Dopamine.app`, or a file the kernel has mapped.
 
-**Step 1: stage the two libraries where a jailbreak cannot reach them.**
+**Step 1: stage the two dylibs where a jailbreak cannot reach them.**
 
-`<JB>/usr/libexec/` sits outside the `basebin/` subtree the jailbreak deletes, so these two files survive a re-jailbreak. The source can be either the tar or the copy this tool saves on its first run.
+`<JB>/usr/libexec/` sits outside the `basebin/` subtree the jailbreak deletes, so these files survive a re-jailbreak. The source can be either a tar or the copy this tool saves on its first run.
+
+The two dylibs come from the patched tar:
 
 ```sh
 sudo mkdir -p /var/jb/usr/libexec/custombasebin/saved
@@ -37,11 +48,13 @@ sudo rmdir basebin
 sudo chmod 0644 dyldhook_merge.arm64e.iOS16-17.dylib systemhook.dylib
 ```
 
-Check the two digests against the table above before going further:
+Check the two dylib digests against the table above before going further:
 
 ```sh
 sha256sum /var/jb/usr/libexec/custombasebin/saved/*.dylib
 ```
+
+`basebin.tc` is not staged by hand and is never taken from the patched tar — that tar's own copy is the 16-member file described above. The script recomputes it on every run from a factory tar: it reads the factory `basebin.tc` out of `--factory-tar` or the `basebin.tar` inside the installed `Dopamine.app`, drops the two factory `systemhook` cdhashes, adds the two cdhashes it derives from the patched `systemhook.dylib` it is about to install, sorts, and requires the result to equal the pinned digest `2ff0e674…`. If no factory tar is readable, or the recomputed file does not match, the run refuses with exit 4 and replaces nothing.
 
 **Step 2: stage the script and the job.**
 
@@ -61,10 +74,11 @@ sudo install -o root -g wheel -m 0644 com.custombasebin.restore.plist \
 sudo /var/jb/usr/bin/python3 /var/jb/usr/libexec/custombasebin/restore_basebin.py \
   --jb /var/jb --log /var/jb/usr/libexec/custombasebin/restore.log
 sudo /var/jb/usr/bin/python3 /var/jb/usr/libexec/custombasebin/restore_basebin.py \
-  --check --jb /var/jb --log /var/jb/usr/libexec/custombasebin/restore.log
+  --check --libraries-only --jb /var/jb \
+  --log /var/jb/usr/libexec/custombasebin/restore.log
 ```
 
-The `--check` run must exit 0 and print `hooks [1, 1, 1, 1]` for both the two libraries and `gen/dyld`. If it prints `hooks [1, 0, 0, 1]`, the two libraries were not replaced.
+The `--check --libraries-only` run must exit 0: the default path restores the two dylibs and the trustcache but deliberately leaves `gen/dyld` at the factory bytes until the next jailbreak, so a plain `--check` exits 3 on that path by design. `--libraries-only` is the gate the install step needs. If the libraries were not replaced, `--check --libraries-only` exits 3 and names which file still carries the factory bytes; `hooks [1, 0, 0, 1]` on `gen/dyld` is the expected reading until the next jailbreak.
 
 **Step 4: load the job.**
 
@@ -106,7 +120,7 @@ A failed log write never changes the exit status. The default log is `<JB>/usr/l
 
 Every write this tool makes is a rename, never an in-place overwrite: the live file is renamed aside and the new one renamed in, which keeps the old inode of a file that may still be mapped reachable. That is what `basebin_gen.m:159-166` does for the same reason.
 
-The first run parks the pre-restore bytes of each library at `<JB>/usr/libexec/custombasebin/previous/`, and leaves that copy alone on later runs, so it always holds the state from before the first restore. `--rollback` puts them back by rename:
+The first run parks the pre-restore bytes of each of the three files at `<JB>/usr/libexec/custombasebin/previous/`, and leaves that copy alone on later runs, so it always holds the state from before the first restore. `--rollback` puts them back by rename:
 
 ```sh
 sudo launchctl bootout system/com.custombasebin.restore
@@ -115,7 +129,9 @@ sudo /var/jb/usr/bin/python3 /var/jb/usr/libexec/custombasebin/restore_basebin.p
 sudo rm /var/jb/Library/LaunchDaemons/com.custombasebin.restore.plist
 ```
 
-If there is no parked copy — the job was never run, or `previous/` was cleared — `--rollback` falls back to the factory members of the `basebin.tar` behind `--factory-tar` or the one inside the installed `Dopamine.app` bundle, and accepts only bytes that match the factory digests in the table at the top of this file.
+If there is no parked copy — the job was never run, or `previous/` was cleared — `--rollback` falls back to the factory members of the `basebin.tar` behind `--factory-tar` or the one inside the installed `Dopamine.app` bundle, and accepts only bytes that match the factory digests in the table at the top of this file. That fallback covers `basebin.tc` too, so a rollback from the factory tar restores the factory trustcache as well.
+
+`--rollback` does not touch `gen/dyld` unless `CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1` is set. Without it the dyld leg is refused, the rest of the rollback still completes, and `gen/dyld.old` is kept rather than consumed, so a second rollback still finds it. With the switch set, `gen/dyld.old` is renamed over the live `gen/dyld` and a copy of `dyld.old` is left in place. The same five-panic reason from the section below governs this leg.
 
 Then confirm the device is back to the factory state:
 
@@ -127,7 +143,7 @@ On a factory basebin that exits 3 and prints `hooks [1, 0, 0, 1]`. The rollback 
 
 ## What this does not do, and the five kernel panics
 
-**It does not rebuild `gen/dyld` by default.** Restoring the two libraries is enough for the next jailbreak to recompose a patched dyld by itself and upload its cdhash to the `DYLD` trustcache (`DOJailbreaker.m:442-453`). The cost is one jailbreak of latency: the dyld the current boot is running stays the factory one.
+**It does not rebuild `gen/dyld` by default.** Restoring the three files is enough for the next jailbreak to recompose a patched dyld by itself and upload its cdhash to the `DYLD` trustcache (`DOJailbreaker.m:442-453`). The cost is one jailbreak of latency: the dyld the current boot is running stays the factory one.
 
 `--rebuild-dyld` runs `tools/basebin-restore/rebuild-gen-dyld.py` and stages a verified rebuild. Moving it over the live `gen/dyld` needs a second switch, `--install-rebuilt-dyld`, and that switch refuses unless `CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1` is in the environment.
 
@@ -143,9 +159,9 @@ That refusal is not caution for its own sake. On 2026-11-25, replacing the file 
 
 The four `pmap` panics have four different addresses, so this is not one fixed page being re-referenced: the kernel is refusing to mark a page as PPL-protected while something still maps it. Every one of them happened while a different file was being put at the path the running dyld was loaded from. `pa` differs each time; the trigger does not. This repository has no successful run of that operation, so the switch exists to show the mechanism, not as a supported action.
 
-**It does not touch `launchdhook.dylib`.** The same nine minutes closed that path too: installing a patched `launchdhook.dylib` through `jbctl update basebin` is what put the device into the state where the first panic happened, and the only recovery was a manual re-jailbreak. This tool never opens that file, never writes under `<JB>/basebin/.fakelib`, and never touches launchd's service table. Only two file names are ever written under `<JB>/basebin/`: `dyldhook_merge.arm64e.iOS16-17.dylib` and `systemhook.dylib`.
+**It does not touch `launchdhook.dylib`.** The same nine minutes closed that path too: installing a patched `launchdhook.dylib` through `jbctl update basebin` is what put the device into the state where the first panic happened, and the only recovery was a manual re-jailbreak. This tool never opens that file, never writes under `<JB>/basebin/.fakelib`, and never touches launchd's service table. Exactly three file names are ever written under `<JB>/basebin/`: `dyldhook_merge.arm64e.iOS16-17.dylib`, `systemhook.dylib`, and `basebin.tc`.
 
-**It does not touch the trustcache.** `jbctl update basebin` is closed for the same reason as `launchdhook`, and the `DYLD` trustcache entry for a recomposed dyld is uploaded by Dopamine itself. `jbctl trustcache add` is not used: it appends to the jailbreak trustcache under `BASEBIN_TRUSTCACHE_UUID` with `hash_type = 1`, not to the one Dopamine builds under `DYLD_TRUSTCACHE_UUID` with `hash_type = 2` (`trustcache.c:218-229` against `:375-398`).
+**It writes `basebin.tc` as a file, and never uploads a trustcache to the kernel.** The file on disk is what the next jailbreak's Dopamine reads when it recomposes `gen/dyld` and uploads that dyld's cdhash to the `DYLD` trustcache itself (`DOJailbreaker.m:434`, `:442-453`). No `jbctl trustcache add` is used for anything: that call appends to the jailbreak trustcache under `BASEBIN_TRUSTCACHE_UUID` with `hash_type = 1`, not to the one Dopamine builds under `DYLD_TRUSTCACHE_UUID` with `hash_type = 2` (`trustcache.c:218-229` against `:375-398`). Nothing this tool does reaches the kernel's trustcache list during the current boot.
 
 **It does not mount anything.** No bindfs, no unionfs, no write to `/System`.
 
@@ -155,12 +171,14 @@ Reproducing the four-token reading by hand is one command; the script's `--check
 
 ```sh
 /var/jb/usr/bin/python3 -c "
-import re,hashlib,time
+import re,hashlib,struct,time
 names=[b'dlopen_from',b'isOverridablePath',b'isAlwaysOverridablePath',b'__fcntl']
 for p in ['/var/jb/basebin/gen/dyld','/var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib','/var/jb/basebin/systemhook.dylib']:
     d=open(p,'rb').read()
     t=re.findall(rb'_MACHOMERGER_HOOK_[A-Za-z0-9_\$]+', d)
     print(p.split('/')[-1], len(d), [sum(1 for x in t if n in x) for n in names], hashlib.sha256(d).hexdigest()[:16])
+d=open('/var/jb/basebin/basebin.tc','rb').read()
+print('basebin.tc', len(d), struct.unpack_from('<I', d, 20)[0], 'entries', hashlib.sha256(d).hexdigest()[:16])
 print('read_at', time.strftime('%Y-%m-%d %H:%M:%S %Z'))
 "
 ```
@@ -180,9 +198,9 @@ The three images must resolve to `/var/jb/Library/WebKitOverride` or `/var/jb/Li
 TMPDIR=<a writable dir> ./test_restore_basebin.py
 ```
 
-Nine cases, no device, no root, no make. The script under test takes its jailbreak root from `--jb`, so a temporary directory tree stands in for `/var/jb`. The cases are: a factory tree with a good source, an idempotent second run (checked by inode and mtime, not by the tool's own report), no source at all, a source with the right size and wrong bytes, an unwritable log file, a non-root run against an unwritable basebin, the refused live-dyld swap, `--rollback`, and `--check` on both states.
+Twelve cases, no device, no root, no make. The script under test takes its jailbreak root from `--jb`, so a temporary directory tree stands in for `/var/jb`. The cases are: a factory tree with a good source, an idempotent second run (checked by inode and mtime, not by the tool's own report), no source at all, a source with the right size and wrong bytes, an unwritable log file, a non-root run against an unwritable basebin, the refused live-dyld swap, `--rollback` (which also proves the trustcache goes back to the factory bytes), `--rollback --dry-run`, a rollback that leaves the live `gen/dyld` alone and keeps `gen/dyld.old`, `--check` on both states, and the trustcache recomputed from a factory tar with a tampered factory tar refused.
 
-By default the test runs synthetic Mach-O files and rewrites the two pinned digests in a copy of the script. Point `CUSTOMBASEBIN_PATCHED_DIR` at a directory holding the real two members (for example `artifacts/basebin/basebin-ci/basebin/`) to run the bytes the script actually pins:
+By default the test runs synthetic Mach-O files, and it always rewrites the trustcache digests and the four cdhash constants in a copy of the script: the trustcache this fixture builds is the recomputed 28-entry file, never the 16-member one the CI tar carries. Point `CUSTOMBASEBIN_PATCHED_DIR` at a directory holding the real two dylibs (for example `artifacts/basebin/basebin-ci/basebin/`) to run the bytes the script actually pins for those two; the trustcache is still built from their cdhashes:
 
 ```sh
 CUSTOMBASEBIN_PATCHED_DIR=<repo>/artifacts/basebin/basebin-ci/basebin ./test_restore_basebin.py
@@ -190,9 +208,9 @@ CUSTOMBASEBIN_PATCHED_DIR=<repo>/artifacts/basebin/basebin-ci/basebin ./test_res
 
 ## What is not verified
 
-The end-to-end result across two jailbreaks — restore the libraries, re-jailbreak, confirm the recomposed dyld carries `1 1 1 1` — has no device reading. It rests on the segment-by-segment comparison in `docs/ios16-basebin-persistence-20261202.md` §4.1 and on the trustcache upload at `DOJailbreaker.m:442-453`; both point to it working, but neither is a reading.
+The end-to-end result across two jailbreaks — restore the files, re-jailbreak, confirm the recomposed dyld carries `1 1 1 1` — has no device reading. It rests on the segment-by-segment comparison in `docs/ios16-basebin-persistence-20261202.md` §4.1 and on the trustcache upload at `DOJailbreaker.m:442-453`; both point to it working, but neither is a reading.
 
-The two library swaps and the `--rollback` swap were exercised on this host against staging trees, and the read-only readings (`--check`, `--dry-run`) were taken on the device on 2026-12-03 02:47 CST: it reported `gen/dyld` 974016 / `[1, 0, 0, 1]`, `dyldhook_merge` 74352 / `1e90c5a3…`, `systemhook` 233520 / `6f16c545…`, which is the factory state. Nothing was written to `/var/jb/basebin` and the job has not been installed.
+The two library swaps, the trustcache swap and the `--rollback` swap were exercised on this host against staging trees, and the whole path was then driven on the device against a throwaway jailbreak root under `/var/jb/tmp/` on 2026-12-03 04:00 CST: the factory files were taken from the installed `Dopamine.app/basebin.tar`, the restore recomputed `basebin.tc` from that tar's factory copy and produced `2ff0e674…`, `--check --libraries-only` exited 0, `--rollback` put all three back to `1e90c5a3…` / `6f16c545…` / `12bdb75e…`, and a plain `--check` then exited 3. The read-only `--check` against the real `/var/jb` on the same day still reports the factory state (`gen/dyld` 974016 / `[1, 0, 0, 1]`, `dyldhook_merge` 74352 / `1e90c5a3…`, `systemhook` 233520 / `6f16c545…`, `basebin.tc` 640 / `12bdb75e…`). Nothing was written to `/var/jb/basebin` and the job has not been installed.
 
 ## Files
 
@@ -200,4 +218,4 @@ The two library swaps and the `--rollback` swap were exercised on this host agai
 | --- | --- |
 | `restore_basebin.py` | the restore, `--check`, `--dry-run`, `--rollback` and the two opt-in rebuild switches |
 | `com.custombasebin.restore.plist` | the `RunAtLoad` LaunchDaemon, no `KeepAlive` |
-| `test_restore_basebin.py` | the nine-case host-side suite |
+| `test_restore_basebin.py` | the twelve-case host-side suite |
