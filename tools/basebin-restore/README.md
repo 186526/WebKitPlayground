@@ -47,7 +47,7 @@ On the device, as a user that can read the basebin tree:
 | `--basebin` | `/var/jb/basebin` | basebin root |
 | `--dyld` | `<basebin>/gen/dyld.orig` | source dyld |
 | `--output` | `<basebin>/gen/dyld.new` | where the verified result is written |
-| `--work-dir` | `/tmp/basebin-restore` | intermediates: `dyld.inflight`, `dyld.merged`; created 0700, and an existing one is refused unless it is a directory owned by this user with mode exactly 0700 |
+| `--work-dir` | `/tmp/basebin-restore` | intermediates: `dyld.inflight`, `dyld.merged`; created 0700, and an existing one is refused unless it is a directory owned by this user with mode exactly 0700; one that does not exist is refused when its parent is not a directory |
 | `--signer` | first of four known paths | program standing in for `resign_file()` |
 | `--python` | `/var/jb/usr/bin/python3` | interpreter used for a `.py` signer |
 | `--force` | off | replace `--output` if it exists |
@@ -89,11 +89,56 @@ run reports a missing or non-directory parent with exit 5, the same verdict
 
 `--work-dir` goes through the same read-only check in the dry run: a directory
 that exists is refused in both branches on the same four grounds, and one that
-does not exist yet passes, because `--apply` creates it 0700 and a dry run cannot
-tell whether that will succeed without trying. What the dry run cannot predict at
-all is writability: pointing `--output` at an existing directory the user cannot
-write to is exit 0 in a dry run and exit 5 under `--apply`, since the only reliable
-test is the write itself.
+does not exist yet is refused in both branches when its parent is not a
+directory — nothing creates that parent either.
+
+### Dry run and `--apply` reach the same verdict on every input
+
+Exit 0 in a dry run means `--apply` gets past every check that reads an input.
+The table lists each check that can stop a run, so a difference is either a
+documented design choice or a known limit, never an oversight.
+
+| 参数 | dry run 判定 | apply 判定 | 二者是否一致 | 依据的检查函数 |
+| --- | --- | --- | --- | --- |
+| `--assume-ios` 不是 `MAJOR.MINOR` | rc=1 | rc=1 | 是 | `main()` 里的格式解析 |
+| `--output` 指向受保护路径 | rc=1 | rc=1 | 是 | `refuse_unprotected_output()` |
+| `--output` 已存在且没给 `--force` | rc=1 | rc=1 | 是 | `step_install()` 的 `exists` 检查 |
+| `--output` 的父目录不是目录 | rc=5 | rc=5 | 是 | `refuse_missing_parent(output)` |
+| `--dyld` 不可读，或不是 thin 64 位 Mach-O | rc=1 | rc=1 | 是 | `MachO.load()` |
+| `<basebin>/.version` 缺失或为空 | rc=1 | rc=1 | 是 | `step_platform()` |
+| 该平台的 dyldhook dylib 不存在 | rc=1 | rc=1 | 是 | `step_platform()` |
+| `--work-dir` 是符号链接 | rc=5 | rc=5 | 是 | `check_work_dir()` |
+| `--work-dir` 已存在但不是目录 | rc=5 | rc=5 | 是 | `check_work_dir()` |
+| `--work-dir` 属主不是本次运行的 uid | rc=5 | rc=5 | 是 | `check_work_dir()` |
+| `--work-dir` 模式不是 0700 | rc=5 | rc=5 | 是 | `check_work_dir()` |
+| `--work-dir` 不存在，父目录不是目录 | rc=5 | rc=5 | 是 | `check_work_dir()` → `refuse_missing_parent(work, "create")` |
+| `--work-dir` 不存在，父目录是目录 | rc=0，不创建 | rc=0，建 0700 | 是（见下） | `check_work_dir()`，`prepare_work_dir()` 的 `mkdir` |
+| `<basebin>/MachOMerger` 不存在 | rc=3 | rc=3 | 是 | `step_merge()` |
+| 源 dyld 没有 `getAMFI`，或有多个 | rc=2 | rc=2 | 是 | `step_patch()` |
+| `DOPA<version>\0` 超出 `LC_UUID` | rc=2 | rc=2 | 是 | `step_patch()` |
+| `--signer` 未给，或该路径不存在 | rc=0，记 NOTE | rc=4 | 否，有意 | `step_sign()` 的 `gap` |
+| 合并后是否丢掉 hook 符号 | 不判定 | rc=3 | 否，无法预判 | `step_merge()` 的 `missing` |
+| 产物签名、封印、`LC_UUID` 前缀是否合格 | 不判定 | rc=5（`--skip-verify` 时降为 0） | 否，无法预判 | `verify_output()` |
+| 工作目录与输出目录是否可写 | 不判定 | rc=5 | 否，无法预判 | `write_bytes()`、`from_scratch()`、`mkdir`、`macho.write()`、`os.replace()` |
+
+The one row that passes in both branches without creating anything is the reason
+it is safe: `--apply` calls `mkdir(work, 0o700)` under a parent the dry run has
+already confirmed is a directory, so the only failures left are permission and
+exhaustion, which belong to the last row.
+
+The last four rows differ on purpose or by nature.
+
+- **Missing signer**: a dry run's job is to show what steps 6 and 7 would do and
+  where they would write, so the gap is recorded as a note and the run continues.
+  `--apply` stops with exit 4, because an unsigned dyld cannot replace the in-use
+  one. Making the dry run exit 4 would hide the rest of the plan.
+- **Hook retention, signature validity, writability**: each one is a property of
+  a result that does not exist until `--apply` builds it. A dry run can print the
+  postconditions it will be held to — it does, for hooks — but not the answer.
+
+`--output` pointed at an existing directory the user cannot write to is the
+writability row: exit 0 in a dry run and exit 5 under `--apply`, since the only
+reliable test is the write itself.
 
 ## Prerequisites
 
@@ -253,6 +298,16 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   without `--force` exits 1, a missing dylib exits 1, and handing the already
   patched `gen/dyld` as the source is caught (MachOMerger then fails on the
   second merge and the run exits 3).
+- Each `--work-dir` refusal was run twice, once as a dry run and once with
+  `--apply`, on a copy tree whose `gen/dyld` held 31 `A`s (`55ee740f…`): a path
+  under a missing parent (`cannot create …/nodir/w: its directory …/nodir is not
+  a directory`), a path under a regular file (`…/plainfile2/w`, same message
+  naming `…/plainfile2`), a regular file at the path itself (`… exists and is not
+  a directory`), and an existing 0755 directory (`… exists with mode 0755, not
+  0700`). Both runs gave the same exit status 5 and the same message in all four
+  pairs; `nodir` was never created, the plain file was left as a file, and the
+  0755 directory kept its mode with no entries. The sentinel stayed
+  `55ee740f…` / 31 bytes and no `gen/dyld.new` was produced.
 - `--output` pointed at any protected path is refused with exit 1 before any step
   runs, and the file it named is unchanged afterwards:
   `gen/dyld` by its own path, through the `.fakelib/dyld` symlink, through a
@@ -271,7 +326,7 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   name instead stops the run with exit 5 and `cannot clear …dyld.new.tmp`, leaving
   no `gen/dyld.new` behind.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 47 tests over synthetic
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 50 tests over synthetic
 Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
 special slots counted before `hashOffset`), the dyldhook name for all six platform
 combinations, the verifier (one image per refusal), the output guard (an `--output`
@@ -279,11 +334,14 @@ reaching the loader through its own path, the `.fakelib` symlink, a relative pat
 or a dangling link, or reaching the source, the one-time source copy or the
 rollback copy, is refused and the file is left alone), the write guard (a link
 planted at `dyld.inflight`, `dyld.merged` or `<output>.tmp` is dropped rather than
-followed, a work directory that is a symlink, another user's or not 0700 is refused
-and keeps its mode, the work directory is created 0700, a missing output directory
-and a refused work directory fail in the dry run as well as under `--apply`, a work
-directory that does not exist yet passes the dry run and is not created by it, and
-a directory at a write's name exits 5 instead of raising), and the CLI contract (dry run writes nothing, platform is not guessed off
+followed, a work directory that is a symlink, another user's, not 0700, a regular
+file, or under a parent that is missing or is itself a regular file is refused
+with the same exit status and message under `--apply` as in the dry run, and keeps
+its mode, the work directory is created 0700, a missing output directory and a
+refused work directory fail in the dry run as well as under `--apply`, a work
+directory that does not exist yet under an existing directory passes the dry run
+and is not created by it, and a directory at a write's name exits 5 instead of
+raising), and the CLI contract (dry run writes nothing, platform is not guessed off
 a device, a signer that is not there stops `--apply`).
 
 **Not verified:** that the kernel admits a dyld whose cdhash was added through

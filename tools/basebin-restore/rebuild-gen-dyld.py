@@ -455,15 +455,20 @@ def check_work_dir(work):
     mode is compared, never rewritten, because the caller may legitimately have
     named a directory that other things also use.
 
-    A path that does not exist yet passes: `--apply` creates it 0700, and a dry
-    run cannot tell whether that will succeed without trying.
+    A path that does not exist yet passes when its parent is a directory: `--apply`
+    creates it 0700 there, and a dry run cannot tell whether that will succeed
+    without trying. A parent that is not a directory fails both branches, because
+    `mkdir` cannot reach it either; `prepare_work_dir()` calls this first, so
+    `--apply` reports the same refusal instead of the bare `ENOENT` `mkdir` would
+    have raised.
     """
     try:
         found = os.lstat(work)
     except OSError as error:
-        if error.errno == errno.ENOENT:
-            return
-        raise Failure(5, "cannot stat %s: %s" % (work, error.strerror))
+        if error.errno not in (errno.ENOENT, errno.ENOTDIR):
+            raise Failure(5, "cannot stat %s: %s" % (work, error.strerror))
+        refuse_missing_parent(work, "create")
+        return
     if os.path.islink(work):
         raise Failure(5, "%s is a symlink; refusing to write inside it" % work)
     if not os.path.isdir(work):
@@ -771,16 +776,18 @@ def refuse_unprotected_output(output, basebin, source):
             raise Failure(1, "--output resolves to %s, which is %s" % (path, reason))
 
 
-def refuse_missing_parent(path):
+def refuse_missing_parent(path, verb="write"):
     """A missing parent fails the write itself, so the dry run must report it too.
 
     Nothing here creates directories: the caller owns the layout, and `--apply`
-    cannot stand in for a `mkdir` it was never told to make.
+    cannot stand in for a `mkdir` it was never told to make. `--work-dir` is the
+    one path this run does create, so it passes `create` and gets the same
+    refusal worded the same way.
     """
     parent = os.path.dirname(os.path.abspath(path))
     if not os.path.isdir(parent):
-        raise Failure(5, "cannot write %s: its directory %s is not a directory"
-                      % (path, parent))
+        raise Failure(5, "cannot %s %s: its directory %s is not a directory"
+                      % (verb, path, parent))
 
 
 def step_install(run, merged, output, basebin, source, version, hooks, force, skip_verify):

@@ -735,6 +735,59 @@ class OutputGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 5, result.stdout)
         self.assertIn("is a symlink", result.stdout)
 
+    def dry(self, extra):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--basebin", self.basebin, "--assume-ios",
+             "16.1", "--signer", self.stub_signer()] + extra,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_with_a_missing_parent(self):
+        """Nothing creates `--work-dir`'s parent either, so the dry run has to reach
+        the refusal `--apply` reaches instead of reporting rc=0."""
+        self.prepare_apply()
+        work = os.path.join(self.directory.name, "nodir", "w")
+        dry = self.dry(["--work-dir", work])
+        applied = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        message = "cannot create %s: its directory %s is not a directory" % (
+            work, os.path.dirname(work))
+        self.assertIn(message, dry.stdout)
+        self.assertIn(message, applied.stdout)
+        self.assertFalse(os.path.exists(os.path.dirname(work)),
+                         "a run created the parent it was told not to")
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_that_is_a_regular_file(self):
+        self.prepare_apply()
+        work = self.work()
+        with open(work, "w") as handle:
+            handle.write("not a directory")
+        dry = self.dry(["--work-dir", work])
+        applied = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        self.assertIn("%s exists and is not a directory" % work, dry.stdout)
+        self.assertIn("%s exists and is not a directory" % work, applied.stdout)
+        self.assertTrue(os.path.isfile(work), "the run replaced the caller's file")
+
+    def test_dry_run_and_apply_agree_about_a_work_dir_under_a_regular_file(self):
+        """A parent that exists but is not a directory makes `lstat` fail with
+        ENOTDIR, not ENOENT; that must reach the same refusal, not a stat error."""
+        self.prepare_apply()
+        parent = os.path.join(self.directory.name, "plainfile")
+        with open(parent, "w") as handle:
+            handle.write("not a directory")
+        work = os.path.join(parent, "w")
+        dry = self.dry(["--work-dir", work])
+        applied = self.apply(self.output(), work=work, skip_verify=True)
+        self.assertEqual(dry.returncode, 5, dry.stdout)
+        self.assertEqual(applied.returncode, 5, applied.stdout)
+        message = "cannot create %s: its directory %s is not a directory" % (work, parent)
+        self.assertIn(message, dry.stdout)
+        self.assertIn(message, applied.stdout)
+        self.assertNotIn("cannot stat", dry.stdout)
+        self.assertNotIn("cannot stat", applied.stdout)
+
     def test_apply_reports_a_missing_output_directory_by_name(self):
         self.prepare_apply()
         missing = os.path.join(self.basebin, "nodir", "dyld.new")
