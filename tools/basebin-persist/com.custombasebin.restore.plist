@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Puts the patched basebin back after every boot and every userspace reboot.
+
+  Install to <JB>/Library/LaunchDaemons/com.custombasebin.restore.plist.  That
+  directory is outside the `basebin/` subtree Dopamine deletes and re-extracts
+  on every jailbreak (DOBootstrapper.m:340-381), so this plist and the two saved
+  libraries beside it survive a re-jailbreak; launchdhook injects every plist in
+  it into launchd (daemon_hook.m:38-49).
+
+  RunAtLoad, no KeepAlive: one shot per boot, not a service.  The script is
+  idempotent - it compares SHA-256 and exits 0 without writing when the two
+  libraries already match - so a launchd restart re-running it costs two hashes.
+
+  Why not `jbctl internal startup`: that job does not touch basebin at all
+  (internal.m:172-186 only calls protection_set_active and uicache), and it
+  exits 255 on every run because its branch falls through to `return -1`
+  (internal.m:191).  It also runs once - `runs = 1` - so nothing can be hung
+  off it that has to repeat.
+
+  ProgramArguments[0] is the interpreter, not the script.  xpcproxy refuses to
+  posix_spawn a `#!` file, so naming the script first makes launchd fail with
+  `78: EX_CONFIG` before the script runs.  Measured both ways on this device in
+  docs/ios16-gpu-usr-lib-persistent-route.md.
+
+  The script writes its log to <JB>/usr/libexec/custombasebin/restore.log and
+  treats a failed log write as non-fatal.  StandardOutPath and StandardErrorPath
+  point at the same directory for the crash case; neither is on the code path
+  that decides the exit status.
+
+  No EnvironmentVariables are set, and no switch is passed: this job only
+  restores the two library files.  Rebuilding gen/dyld is the opt-in mode
+  described in README.md and is not part of the boot path.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.custombasebin.restore</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/var/jb/usr/bin/python3</string>
+        <string>/var/jb/usr/libexec/custombasebin/restore_basebin.py</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/var/jb/usr/libexec/custombasebin/restore.stdout.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/var/jb/usr/libexec/custombasebin/restore.stderr.log</string>
+</dict>
+</plist>
