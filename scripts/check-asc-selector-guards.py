@@ -134,7 +134,7 @@ ASCAppleIDCredential initWithUser:identityToken:state:
 PRESENTER_SITES = (
     {
         "function": "selectAssertionResponse",
-        "send": re.compile(r"allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^\]]*?userHandle\s*:"),
+        "send": re.compile(r"allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^;]*?userHandle\s*:"),
         "guard": re.compile(
             r"getASCSecurityKeyPublicKeyCredentialLoginChoiceClass\s*\(\s*\)\s*"
             r"instancesRespondToSelector\s*:\s*@selector\s*\(\s*initWithName:displayName:userHandle:\s*\)"
@@ -146,7 +146,7 @@ PRESENTER_SITES = (
     },
     {
         "function": "selectAssertionResponse",
-        "send": re.compile(r"allocASCPlatformPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^\]]*?userHandle\s*:"),
+        "send": re.compile(r"allocASCPlatformPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^;]*?userHandle\s*:"),
         "guard": re.compile(
             r"getASCPlatformPublicKeyCredentialLoginChoiceClass\s*\(\s*\)\s*"
             r"instancesRespondToSelector\s*:\s*@selector\s*\(\s*initWithName:displayName:userHandle:\s*\)"

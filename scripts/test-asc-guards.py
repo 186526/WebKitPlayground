@@ -142,6 +142,38 @@ void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult 
 """
 
 
+PRESENTER_UNPATCHED_BRACKETED = """\
+void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
+{
+    if (source == WebAuthenticationSource::External) {
+        auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
+        for (auto& response : responses) {
+            if (!response->name())
+                continue;
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:[response->displayName() copy] userHandle:userHandle.get()]);
+            [loginChoices addObject:loginChoice.get()];
+        }
+        [m_presenter updateInterfaceWithLoginChoices:loginChoices.get()];
+        return;
+    }
+    if (source == WebAuthenticationSource::Local) {
+        for (auto& response : responses) {
+            RetainPtr<NSData> userHandle;
+            if (response->userHandle())
+                userHandle = toNSData(response->userHandle()->span());
+            auto loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:[response->displayName() copy] userHandle:userHandle.get()]);
+            [m_context addLoginChoice:loginChoice.get()];
+        }
+        m_delayedPresentation();
+        return;
+    }
+}
+"""
+
+
 PRESENTER_IDENTIFIER_ONLY = """\
 void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<AuthenticatorAssertionResponse>>&& responses, WebAuthenticationSource source, CompletionHandler<void(AuthenticatorAssertionResponse*)>&& completionHandler)
 {
@@ -511,6 +543,21 @@ def main():
         "presenter identifier only needs no patch",
         PRESENTER_IDENTIFIER_ONLY,
         3,
+        "--needs-guard",
+    )
+
+    # The send pattern must survive a nested message send inside an argument. A pattern that stopped at
+    # the first `]` would read this unpatched tree as already guarded and wave it through the precheck.
+    case(
+        "presenter unpatched bracketed send fails",
+        PRESENTER_UNPATCHED_BRACKETED,
+        1,
+        must_mention="initWithName:displayName:userHandle:",
+    )
+    case(
+        "presenter unpatched bracketed send needs the patch",
+        PRESENTER_UNPATCHED_BRACKETED,
+        0,
         "--needs-guard",
     )
 
