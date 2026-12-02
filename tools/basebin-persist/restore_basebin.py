@@ -1,11 +1,19 @@
 #!/var/jb/usr/bin/python3
-"""Recover the patched basebin after every boot and every userspace reboot.
+"""Recover the patched basebin for the current booted session.
 
-Dopamine deletes the whole `/var/jb/basebin` tree and re-extracts it from the
-tar inside its own app bundle on every jailbreak (DOBootstrapper.m:340-381),
-then recomposes `gen/dyld` from whatever `dyldhook_merge.*.dylib` is now on
-disk (DOJailbreaker.m:434).  So the patched state does not survive a re-jailbreak
-on its own.  This script puts it back, from a copy that jailbreak never touches.
+Dopamine deletes the whole `/var/jb/basebin` tree on every jailbreak
+(`DOBootstrapper.m:341`, unconditional) and re-extracts it from the tar inside
+its own app bundle (`:381`).  Only after that does `basebin_gen.m:112` read the
+`dyldhook_merge.*.dylib` that extraction just put back and `:153` merge it into
+`gen/dyld`; `DOJailbreaker.m:724` ends the flow with a userspace reboot, so this
+daemon's `RunAtLoad` start is strictly later.
+
+The consequence is the reachable end state, and this tool does not change it:
+`gen/dyld` is composed from the factory hook on every jailbreak, so it is factory
+on every boot and the WebKit override never activates through this path.  What
+this script restores is `systemhook.dylib` and `basebin.tc` for the session that
+is already running; the two dylibs it puts in `<JB>/basebin` are deleted before
+anything reads them.
 
 What it does on each run, in this order:
 
@@ -21,9 +29,8 @@ What it does on each run, in this order:
 
 Step 3 stops at staging by default for a reason that is written out in README.md
 under "what this does not do": replacing `gen/dyld` while it is mapped is the
-mechanism behind the closed paths in `build-state.md`, and no device reading
-shows it is safe.  Restoring the two libraries is enough for the next jailbreak
-to recompose a patched dyld by itself.
+mechanism behind the panics in `build-state.md`, and this tool has no successful
+run of it.  A swap made with the switch lasts only until the next jailbreak.
 
 Every write goes through rename, never through an in-place overwrite of a file
 that may be mapped.  See "the five kernel panics" in README.md.
@@ -119,6 +126,9 @@ TARGET_TUPLE = (1, 1, 1, 1)
 
 SIGNATURE_DATASIZE = 25600
 DYLD_ORIG_MIN_SIZE = 500000
+# A hung rebuilder must not hang the boot, so the call is bounded.  A rebuild
+# measured on this device is tens of seconds; the margin is for a slow card.
+REBUILD_TIMEOUT_SECONDS = 600
 
 LC_CODE_SIGNATURE = 0x1D
 CSSLOT_CODEDIRECTORY = 0x0
@@ -744,8 +754,13 @@ def build_staged_dyld(layout, journal, python_bin, rebuilder, resigner, dry_run)
     if dry_run:
         journal.line("dry run: not running the rebuild tool")
         return None
-    result = subprocess.run(command, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, universal_newlines=True)
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, universal_newlines=True,
+                                timeout=REBUILD_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise Refused(5, "the rebuild tool did not finish within %d seconds"
+                      % REBUILD_TIMEOUT_SECONDS)
     for line in (result.stdout or "").splitlines():
         journal.line("  rebuild| " + line)
     if result.returncode != 0:
@@ -849,18 +864,18 @@ def restore_libraries(layout, journal, state, tar_paths, dry_run, factory_tar):
 def live_dyld_swap_allowed(journal, what, staged=None):
     """True when the operator has explicitly opted into replacing the live dyld.
 
-    Replacing the file `/usr/lib/dyld` resolves to is the operation behind the
-    five panics in build-state.md 第十二轮 §3, so every path that does it - a
-    rebuild and a rollback alike - needs the same opt-in.
+    Replacing the file `/usr/lib/dyld` resolves to is the operation the four
+    pmap panics in build-state.md 第十二轮 §3 happened during, so every path that
+    does it - a rebuild and a rollback alike - needs the same opt-in.
     """
     if os.environ.get("CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP") == "1":
         return True
     journal.line("%s: REFUSED (3): replacing the file /usr/lib/dyld resolves to is "
-                 "the operation behind the five panics in build-state.md 第十二轮 §3 "
-                 "(four pmap_mark_page_as_ppl_page_internal at four different "
-                 "addresses, one initproc exited). This repository has no successful "
-                 "run of it, so gen/dyld is left as it is.%s To override, set "
-                 "CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1."
+                 "the operation the four pmap_mark_page_as_ppl_page_internal panics "
+                 "in build-state.md 第十二轮 §3 happened during (at four different "
+                 "addresses, alongside one initproc exited). This tool has not replaced "
+                 "that path successfully, so gen/dyld is left as it is.%s To override, "
+                 "set CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1."
                  % (what, " The verified rebuild stays at %s." % staged if staged else ""))
     return False
 
@@ -970,10 +985,11 @@ def run_restore(layout, journal, args, tar_paths):
         journal.line("gen/dyld has hooks %s, not %s; the rebuild step is off by default"
                      % (list(state.dyld_tuple) if state.dyld_tuple else "no file",
                         list(TARGET_TUPLE)))
-        journal.line("the two libraries are now the patched build, so the next jailbreak "
-                     "recomposes a patched gen/dyld by itself (DOJailbreaker.m:434) and "
-                     "uploads its cdhash to the DYLD trustcache. This boot keeps the "
-                     "factory dyld. Pass --rebuild-dyld to rebuild now.")
+        journal.line("gen/dyld is composed at every jailbreak from the factory hook "
+                     "DOBootstrapper.m:381 re-extracts, so it stays factory on every "
+                     "boot; the WebKit override does not activate through this path. "
+                     "This run restored systemhook.dylib and basebin.tc for the current "
+                     "session. Pass --rebuild-dyld to stage a rebuild now.")
         return 0
 
     python_bin = args.python
@@ -986,9 +1002,11 @@ def run_restore(layout, journal, args, tar_paths):
     journal.line("rebuilt dyld staged at %s" % staged)
 
     if not args.install_rebuilt_dyld:
-        journal.line("live gen/dyld left unchanged. Restoring the two libraries is "
-                     "enough for the next jailbreak to recompose a patched dyld "
-                     "(DOJailbreaker.m:434); this boot keeps the factory dyld. "
+        journal.line("live gen/dyld left unchanged. gen/dyld stays factory on every "
+                     "boot because the hook it is composed from is re-extracted by "
+                     "DOBootstrapper.m:381 before basebin_gen.m:112 reads it, so this "
+                     "staged rebuild does not make the override take effect; the "
+                     "library and trustcache restores do, for this session. "
                      "To swap now, rerun with --install-rebuilt-dyld.")
         return 0
 

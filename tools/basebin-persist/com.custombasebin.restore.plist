@@ -1,17 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Puts the patched basebin back after every boot and every userspace reboot.
+  Puts the patched basebin back for the booted session, on every boot and
+  every userspace reboot.
 
   Install to <JB>/Library/LaunchDaemons/com.custombasebin.restore.plist.  That
   directory is outside the `basebin/` subtree Dopamine deletes and re-extracts
-  on every jailbreak (DOBootstrapper.m:340-381), so this plist and the two saved
-  libraries beside it survive a re-jailbreak; launchdhook injects every plist in
-  it into launchd (daemon_hook.m:38-49).
+  on every jailbreak (DOBootstrapper.m:341, :381), so this plist and the three
+  saved files beside it survive a re-jailbreak; launchdhook injects every plist in
+  it into launchd (daemon_hook.m:38-49).  Surviving is all it is: the tree is
+  deleted again on the next jailbreak, and gen/dyld is composed from the factory
+  hook that deletion re-extracts, so this job's reach is the current session.
 
   RunAtLoad, no KeepAlive: one shot per boot, not a service.  The script is
-  idempotent - it compares SHA-256 and exits 0 without writing when the two
-  libraries already match - so a launchd restart re-running it costs two hashes.
+  idempotent - it compares SHA-256 and exits 0 without writing when the restored
+  files already match - so a launchd restart re-running it costs a few hashes.
 
   Why not `jbctl internal startup`: that job does not touch basebin at all
   (internal.m:172-186 only calls protection_set_active and uicache), and it
@@ -30,8 +33,9 @@
   that decides the exit status.
 
   No EnvironmentVariables are set, and no switch is passed: this job only
-  restores the two library files.  Rebuilding gen/dyld is the opt-in mode
-  described in README.md and is not part of the boot path.
+  restores the three files (the two dylibs and basebin.tc).  Rebuilding gen/dyld
+  is the opt-in mode described in README.md and is not part of the boot path; it
+  is also wiped by the next jailbreak, like everything else under <JB>/basebin.
 -->
 <plist version="1.0">
 <dict>

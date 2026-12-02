@@ -176,7 +176,7 @@ def invoke(root, *extra, **options):
     if env:
         merged.update(env)
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            universal_newlines=True, env=merged)
+                            universal_newlines=True, env=merged, timeout=120)
     return result.returncode, result.stdout
 
 
