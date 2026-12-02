@@ -138,6 +138,14 @@ GUARD = re.compile(
     r"(?:@selector\s*\(\s*(?P<plain>[\w:]+)\s*\)|NSSelectorFromString\s*\(\s*@\"(?P<str>[\w:]+)\"\s*\))"
 )
 
+# WebCore::buildClientDataJson returns Ref<ArrayBuffer> (WebAuthenticationUtils.h:60), and WTF::Ref
+# has no operator*: only RefPtr does (RefPtr.h:68), while Ref<T>::get() at Ref.h:135 returns T&. So a
+# fallback that writes `*clientDataJson` does not compile, and the only compiler in this pipeline is
+# CI. Pin the spelling here, where it is text, so the apply loop cannot ship it again.
+REF_DEREF = re.compile(r"\*\s*clientDataJson\b")
+REF_GET = re.compile(r"clientDataJson\s*\.\s*get\s*\(\s*\)")
+HASH_CALL = re.compile(r"WebCore::buildClientDataJsonHash\s*\(\s*")
+
 # Comments, string literals and character literals, blanked out of the copy the checks read. Their
 # braces and parens are not code, and the abort messages this file raises carry both.
 NOISE = re.compile(
@@ -205,10 +213,32 @@ def check(source_text):
     # Both fallbacks feed the hash of the clientDataJSON ArrayBuffer, through WebCore's own
     # buildClientDataJsonHash. Require both calls: a fallback that passes nothing to setClientDataHash:
     # or to the clientDataHash: initializer would leave 16.1 with an empty clientDataHash.
-    hash_calls = len(re.findall(r"WebCore::buildClientDataJsonHash\s*\(", skeleton))
+    hash_calls = len(HASH_CALL.findall(skeleton))
     if hash_calls < 2:
         failures.append(
             "only %d WebCore::buildClientDataJsonHash call(s): both clientDataHash fallbacks need the JSON hash" % hash_calls
+        )
+
+    # Ref<ArrayBuffer> has no operator*, so `*clientDataJson` is a compile error rather than a
+    # runtime one, and no local test compiles a translation unit. Report the line so the apply loop
+    # fails here instead of in CI.
+    for deref in REF_DEREF.finditer(skeleton):
+        line = skeleton.count("\n", 0, deref.start()) + 1
+        failures.append(
+            "line %d passes *clientDataJson to the hash helper; Ref<ArrayBuffer> has no operator*, write clientDataJson.get()"
+            % line
+        )
+
+    # The positive half of the same rule: every hash call must be handed clientDataJson.get(), the
+    # ArrayBuffer reference the Ref holds, so a fallback cannot hash some other buffer by accident.
+    # A dereference argument is already reported above, so skip it here rather than say it twice.
+    for call in HASH_CALL.finditer(skeleton):
+        if REF_GET.match(skeleton, call.end()) or REF_DEREF.match(skeleton, call.end()):
+            continue
+        line = skeleton.count("\n", 0, call.start()) + 1
+        failures.append(
+            "line %d calls WebCore::buildClientDataJsonHash without clientDataJson.get() as its argument"
+            % line
         )
 
     for site in SITES:

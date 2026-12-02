@@ -14,6 +14,8 @@ The cases pin the ways the crash can come back and the ways the check could pass
   a fallback selector that 16.1 does not implement must fail, because it aborts like the send;
   a guard placed after the send must fail;
   a missing WebCore::buildClientDataJsonHash call must fail, because that fallback would hash nothing;
+  a fallback that dereferences the Ref ( *clientDataJson ) must fail, because WTF::Ref has no
+  operator* and nothing local compiles the file, so that class of error would otherwise reach CI;
   the --needs-guard answers, including a file with none of the three functions (a 16.x tag).
 
 Usage: python3 scripts/test-asc-guards.py
@@ -88,7 +90,7 @@ static RetainPtr<ASCCredentialRequestContext> configureRegistrationRequestContex
     if ([credentialCreationOptions respondsToSelector:@selector(setClientDataJSON:)])
         [credentialCreationOptions setClientDataJSON:nsClientDataJSON.get()];
     else
-        [credentialCreationOptions setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get()];
+        [credentialCreationOptions setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(clientDataJson.get()).span()).get()];
 
     [credentialCreationOptions setRelyingPartyIdentifier:*options.rp.id];
     return requestContext;
@@ -102,7 +104,7 @@ static inline RetainPtr<ASCPublicKeyCredentialAssertionOptions> configureAsserti
     if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
         assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
     else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
-        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:toNSData(WebCore::buildClientDataJsonHash(clientDataJson.get()).span()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
     else
         return nil;
     if (options.extensions) {
@@ -131,7 +133,7 @@ GUARDED_CREATION = """\
     if ([credentialCreationOptions respondsToSelector:@selector(setClientDataJSON:)])
         [credentialCreationOptions setClientDataJSON:nsClientDataJSON.get()];
     else
-        [credentialCreationOptions setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get()];
+        [credentialCreationOptions setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(clientDataJson.get()).span()).get()];
 """
 
 GUARDED_ASSERTION = """\
@@ -139,7 +141,7 @@ GUARDED_ASSERTION = """\
     if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
         assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
     else if ([getASCPublicKeyCredentialAssertionOptionsClass() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)])
-        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
+        assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataHash:toNSData(WebCore::buildClientDataJsonHash(clientDataJson.get()).span()).get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
     else
         return nil;
 """
@@ -242,13 +244,27 @@ def main():
     case("guard after the send fails", after, 1, must_mention="setWindowSceneIdentifier:")
 
     # With one hash call removed, a fallback passes no hash and the guard is decorative.
-    hash_call = "toNSData(WebCore::buildClientDataJsonHash(*clientDataJson).span())"
+    hash_call = "toNSData(WebCore::buildClientDataJsonHash(clientDataJson.get()).span())"
     case(
         "missing hash call fails",
         patched.replace(hash_call, "nsClientDataJSON", 1),
         1,
         must_mention="buildClientDataJsonHash",
     )
+
+    # The reverse case for the Ref spelling: WTF::Ref has no operator*, so a dereference is a compile
+    # error that only CI would catch. Both fallback shapes must be rejected.
+    deref = patched.replace("buildClientDataJsonHash(clientDataJson.get())", "buildClientDataJsonHash(*clientDataJson)")
+    case("dereferenced Ref fails", deref, 1, must_mention="clientDataJson.get()")
+
+    # A fallback that hands the helper something other than clientDataJson.get() is rejected too:
+    # that is the same line, wrong buffer, and it compiles.
+    other_buffer = patched.replace(
+        "buildClientDataJsonHash(clientDataJson.get())",
+        "buildClientDataJsonHash(nsClientDataJSON->span())",
+        1,
+    )
+    case("hash of another buffer fails", other_buffer, 1, must_mention="clientDataJson.get()")
 
     # A 16.x tag has none of these functions, so the patch must be skipped there.
     case("absent functions need no patch", "void someOtherFunction()\n{\n}\n", 3, "--needs-guard")
