@@ -221,15 +221,17 @@ The macOS job produces two thin slices and no package. `package-deb.sh` needs
 so the .deb is built on the Linux host from the downloaded slices.
 
 1. Dispatch the workflow and download the `idevice-webkit-slices` artifact. It
-   holds `tools/idevice-webkit/build/arm64/WebSafeWebKit.dylib` and
-   `tools/idevice-webkit/build/arm64e/WebSafeWebKit.dylib` under those paths.
+   holds `arm64/WebSafeWebKit.dylib` and `arm64e/WebSafeWebKit.dylib` at its top
+   level. `actions/upload-artifact@v4` trims the longest common directory of the
+   uploaded paths, which here is `tools/idevice-webkit/build`, so the zip does
+   not repeat that prefix.
 2. Put them back where `package-deb.sh` reads them, keeping the names:
 
    ```
    unzip -o idevice-webkit-slices.zip -d /tmp/idevice-webkit-slices
-   cp /tmp/idevice-webkit-slices/tools/idevice-webkit/build/arm64/WebSafeWebKit.dylib  \
+   cp /tmp/idevice-webkit-slices/arm64/WebSafeWebKit.dylib  \
       tools/idevice-webkit/build/arm64/
-   cp /tmp/idevice-webkit-slices/tools/idevice-webkit/build/arm64e/WebSafeWebKit.dylib \
+   cp /tmp/idevice-webkit-slices/arm64e/WebSafeWebKit.dylib \
       tools/idevice-webkit/build/arm64e/
    ```
 
