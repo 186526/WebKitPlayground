@@ -15,11 +15,12 @@ on:
 # The arm64e slice cannot be linked on a Linux host. ld64.lld refuses
 # -fixup_chains for an arm64e target ("error: -fixup_chains is only supported on
 # x86_64 and arm64 targets") and without the flag writes LC_DYLD_INFO_ONLY,
-# which the device loads without running the constructor. Apple's ld64 writes
+# which the device loads without running the constructor. Apple's linker writes
 # chained fixups for arm64e, so the slice is linked here, on a macOS runner,
-# with `xcrun --find ld64` and the iPhoneOS SDK. tools/idevice-webkit/build.sh
-# already refuses ld64.lld for ARCH=arm64e; this job only has to hand it the
-# Apple toolchain.
+# with `xcrun --find ld-classic` (or `ld`, when an Xcode ships only ld-prime)
+# and the iPhoneOS SDK. `ld64` is the project name for that linker, not a file
+# in the toolchain. tools/idevice-webkit/build.sh already refuses ld64.lld for
+# ARCH=arm64e; this job only has to hand it the Apple toolchain.
 #
 # It does not produce the .deb. package-deb.sh needs `lipo`, `dpkg-deb` and
 # `ldid`, and dpkg-deb does not exist on a macOS runner: the package is built
@@ -30,8 +31,9 @@ on:
 # tests/run.sh holds the built arm64 slice to its Mach-O properties and exits 1
 # when build/arm64/WebSafeWebKit.dylib is absent, so the arm64 slice is built
 # before the suite runs and the arm64e slice after it. The suite's own arm64e
-# branch then finds no slice and says so ("package-deb.sh refuses to build
-# without it"), and the arm64e checks run in their own step below.
+# branch therefore finds no slice and prints its "package-deb.sh refuses to
+# build without it" message, so it never runs check-slice.py on the real arm64e
+# slice; the verify step below is the only place that check runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -90,19 +92,27 @@ jobs:
           # linker, and that value is required for arm64 too: build.sh's arm64
           # branch defaults LD64 to ld64.lld, which is not on a macOS runner.
           #
-          # `xcrun --find ld64` is not on every Xcode; when it is absent the
-          # linker next to clang is the same one, and build.sh accepts it
-          # because its base name is ld64. The slice properties the verify step
-          # checks are the judge, not the file name.
-          ld64="$(xcrun --find ld64 2>/dev/null || true)"
-          if [ -z "$ld64" ]; then
-            ld64="$(dirname "$(xcrun -sdk iphoneos --find clang)")/ld64"
-          fi
-          [ -x "$ld64" ] || { echo "::error::no Apple ld64 at $ld64" ; exit 1; }
+          # The linker file is `ld-classic` (the xcode-select baseline) or `ld`
+          # (ld-prime, the only one a newer Xcode ships). `ld64` is the project
+          # name, not a file: `xcrun --find ld64` exits 72, so it is not tried.
+          # build.sh accepts either because neither base name is ld64.lld, and
+          # the properties the verify step checks are the judge, not the name.
+          #
+          # SDKROOT is deliberately not written to $GITHUB_ENV. The suite step
+          # compiles host fixtures with a bare `clang -Werror` and no -isysroot;
+          # Darwin clang falls back to SDKROOT, emits -Wincompatible-sysroot for
+          # the host build, and -Werror fails it. Letting the shell's own SDKROOT
+          # stand in for -isysroot is what a plain `clang` on macOS does; it is
+          # dropped for the toolchain file and passed inline to the arm64e
+          # build, which is the only build that needs an SDK.
+          sdkroot="$(xcrun --show-sdk-path --sdk iphoneos)"
+          [ -d "$sdkroot/usr/lib" ] || { echo "::error::no iPhoneOS SDK at $sdkroot" ; exit 1; }
+          linker="$(xcrun --find ld-classic 2>/dev/null || xcrun --find ld 2>/dev/null || true)"
+          [ -x "$linker" ] || { echo "::error::no Apple linker (ld-classic or ld) in the active Xcode" ; exit 1; }
           {
             echo "CLANG=xcrun -sdk iphoneos clang"
-            echo "LD64=$ld64"
-            echo "SDKROOT=$(xcrun --show-sdk-path --sdk iphoneos)"
+            echo "LD64=$linker"
+            echo "SDKROOT_IOS=$sdkroot"
           } | tee "$LOGS/toolchain.txt" >> "$GITHUB_ENV"
 
       - name: Build the arm64 slice
@@ -112,13 +122,13 @@ jobs:
           # properties and exits 1 when it is absent, so that slice is built
           # before the suite.
           #
-          # This is the same link build.sh runs on Linux, only with Apple ld64
-          # instead of ld64.lld: the arm64 branch passes -fixup_chains and
+          # This is the same link build.sh runs on Linux, only with Apple's
+          # linker instead of ld64.lld: the arm64 branch passes -fixup_chains and
           # -undefined dynamic_lookup but no SDK or -lSystem, because the
-          # sources include no system header, and Apple ld64 leaves every name
-          # for dyld to resolve under that flag. build.sh then checks the slice
-          # carries cpusubtype 0x0 and chained fixups, which is what the device
-          # needs and what ld64.lld produces on Linux.
+          # sources include no system header, and the Apple linker leaves every
+          # name for dyld to resolve under that flag. build.sh then checks the
+          # slice carries cpusubtype 0x0 and chained fixups, which is what the
+          # device needs and what ld64.lld produces on Linux.
           ARCH=arm64 bash tools/idevice-webkit/build.sh
 
       - name: Run the C suite
@@ -128,17 +138,24 @@ jobs:
           # LC_DYLD_CHAINED_FIXUPS, __init_offsets and the dyld symbol spelling,
           # and repeats the run under ASan/UBSan. Apple clang is what compiles
           # it here, which is also why the Linux-only
-          # -Wunused-but-set-variable diagnostics do not appear.
+          # -Wunused-but-set-global diagnostics do not appear.
+          #
+          # SDKROOT is not exported for this step: tests/run.sh builds the host
+          # fixtures with a bare `clang -Werror` and no -isysroot, and a set
+          # SDKROOT becomes their sysroot, which -Wincompatible-sysroot rejects.
+          # The arm64e slice's own SDK is passed inline in its build step.
+          unset SDKROOT
           bash tools/idevice-webkit/tests/run.sh 2>&1 | tee "$LOGS/tests.txt"
 
-      - name: Build the arm64e slice with Apple ld64
+      - name: Build the arm64e slice with Apple ld
         run: |
           set -euo pipefail
           # ARCH=arm64e is the reason this job is on macOS: ld64.lld refuses
           # -fixup_chains for an arm64e target and writes LC_DYLD_INFO_ONLY,
-          # which the device loads without running the constructor. CLANG, LD64
-          # and SDKROOT come from the toolchain step above.
-          ARCH=arm64e bash tools/idevice-webkit/build.sh
+          # which the device loads without running the constructor. CLANG and
+          # LD64 come from the toolchain step; SDKROOT is passed here because
+          # this is the only build that links against the iPhoneOS SDK.
+          ARCH=arm64e SDKROOT="$SDKROOT_IOS" bash tools/idevice-webkit/build.sh
 
       - name: Verify the arm64e slice carries the M246 shared-JSC status
         run: |
@@ -179,10 +196,12 @@ jobs:
               # otool -l prints the raw load-command headers. The greps keep the
               # audit file to the fields this job is accountable for; a missing
               # LC_RPATH is expected, because build.sh passes no -rpath and the
-              # dylib is resolved by its absolute install name.
+              # dylib is resolved by its absolute install name. Options come
+              # before the pattern: BSD grep stops parsing at its first operand,
+              # so a trailing -A would be read as a file name and match nothing.
               otool -l "$slice" |
-                grep -E 'cmd LC_(BUILD_VERSION|DYLD_CHAINED_FIXUPS|DYLD_INFO_ONLY|RPATH|ID_DYLIB)$' \
-                  -A 3 || true
+                grep -A 3 -E 'cmd LC_(BUILD_VERSION|DYLD_CHAINED_FIXUPS|DYLD_INFO_ONLY|RPATH|ID_DYLIB)$' \
+                  || true
               echo "--- load command counts"
               for command in LC_BUILD_VERSION LC_DYLD_CHAINED_FIXUPS LC_DYLD_INFO_ONLY LC_RPATH; do
                 printf '%s: %s\n' "$command" "$(otool -l "$slice" | grep -c "cmd $command$" || true)"

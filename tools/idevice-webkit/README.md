@@ -174,21 +174,26 @@ The arm64e slice cannot be linked on a Linux host. `ld64.lld` refuses
 `-fixup_chains` for an arm64e target (`error: -fixup_chains is only supported on
 x86_64 and arm64 targets`) and writes `LC_DYLD_INFO_ONLY` without it; the device
 loads such an image and runs no constructor. The arm64e slice is therefore
-linked with Apple ld64, which produces `cpusubtype 0x80000002`,
+linked with Apple's linker, which produces `cpusubtype 0x80000002`,
 `LC_DYLD_CHAINED_FIXUPS` and a non-empty `__init_offsets`. `build.sh` fails
 rather than writing an arm64e-named slice with any other properties.
 
-There are two hosts with Apple ld64. On the device it is
+There are two hosts with that linker. On the device it is
 `/var/jb/usr/bin/ld64` with the SDK in `/var/jb/usr/share/SDKs/iPhoneOS.sdk`. On
-a macOS host it is the Xcode toolchain:
+a macOS host it is `ld-classic`, or `ld` when the Xcode ships only ld-prime —
+`ld64` is the project name and not a file in the toolchain:
 
 ```
 ARCH=arm64e \
 CLANG="xcrun -sdk iphoneos clang" \
-LD64="$(xcrun --find ld64)" \
+LD64="$(xcrun --find ld-classic 2>/dev/null || xcrun --find ld)" \
 SDKROOT="$(xcrun --show-sdk-path --sdk iphoneos)" \
   ./build.sh
 ```
+
+Pass `SDKROOT` on that line only. A bare `clang` on macOS with `SDKROOT`
+exported uses it as its sysroot, and the host test binaries here would then
+fail on `-Wincompatible-sysroot`.
 
 `.github/workflows/idevice-webkit.yml` runs exactly that on a `macos-15` runner,
 because the device's own build is a manual session and the slice has to be
