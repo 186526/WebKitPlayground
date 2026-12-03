@@ -81,7 +81,7 @@ Safari pid 2902 是第三种形态：`TweakInject` 计数 0，三个镜像只有
 
 所以第 1 步 JavaScriptCore 的 `images=1` 配 `uuid=39762ECD`（`/var/jb` 那一份）正是「新增了 18.3 镜像」。把它读成 dedup，会与 2.2 的直接读数矛盾。**判据：`images` 是增量，不是「同代数量」；`0` 才是 dedup。**
 
-**这组非空 uuid 的出处必须一起读。** 2.1 那七个 `uuid` 是 M262 修的 `same_image_path` 比较写出来的，那份修复在内层提交 `9b03a8a`，**不在本分支**。本分支 HEAD 的 `tools/idevice-webkit/src/load_chain.c` 仍是旧版 `text_equal` 比较（`:69`、`:78`），因为 `dladdr` 返回的是 preboot 解析后的真实路径，与 `/var/jb` 字面量不相等，所以 checkout 本分支跑同一份 plist 只会得到七个空 `uuid`。**`images` 与 `uuid` 是两个独立读数：`images` 在本分支就能复现，`uuid` 不能。** 评审侧独立复现了这个依赖：05:30 装的 170464 字节旧 dylib 写出七个空 `uuid`，05:53 换 170544 字节（`sha256 2fca4e5f…`）后同一份 plist 出现那三个 `uuid`。2.2 的 `image list` 不依赖这条修复，它直接读进程的镜像表。
+**这组非空 uuid 的出处必须一起读。** 2.1 那七个 `uuid` 是 M262 修的 `same_image_path` 比较写出来的，那份修复在内层提交 `9b03a8a`，已随 M262 合并进本分支。读本节必须分清修复前后：`9b03a8a` 之前 `tools/idevice-webkit/src/load_chain.c` 的 `image_header_at` 用 `text_equal` 比较路径（旧版 `:69`），而 `dladdr` 返回的是 preboot 解析后的真实路径，与 `/var/jb` 字面量不相等，所以那份代码读同一份 plist 只会得到七个空 `uuid`；`9b03a8a` 之后同一文件在 `:220` 定义 `same_image_path`、`:249` 由 `image_header_at` 调用它，先比文件名再比 `preboot_form_of`，最后退到 `realpath`，于是三个 `uuid` 才非空。**`images` 与 `uuid` 是两个独立读数：`images` 在修复前后都能复现，`uuid` 只有在 `same_image_path` 那一版才复现。** 评审侧独立复现了这条依赖：05:30 装的 170464 字节旧 dylib 写出七个空 `uuid`，05:53 换 170544 字节（`sha256 2fca4e5f…`）后同一份 plist 出现那三个 `uuid`。2.2 的 `image list` 不依赖这条修复，它直接读进程的镜像表。
 
 ---
 
