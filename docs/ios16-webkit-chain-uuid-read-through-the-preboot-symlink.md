@@ -155,7 +155,9 @@ static bool same_image_path(const char *recorded, const char *requested) {
 | `a resolved path longer than the old stack buffer comes back as its prefix` | 对上述真实路径调 `resolved_path`：不溢出，结果等于 `realpath` 实际返回值在 1023 字节内的前缀，而不是拼出来的那条文本 |
 | `a preboot name with one more path component…`、`…another component of the shared tail…`、`a /System record is not the /var/jb file of the same name` | 三条反例：多一段目录、尾段名字不同、`/System` 与 `/var/jb` 同名文件，都不相等 |
 
-`resolved_path` 那条用例做过变异验证：把 `resolved_path` 换回 1024 字节栈缓冲实现，用同一份测试文件编译，ASan 下报 `ERROR: AddressSanitizer: stack-buffer-overflow`，栈帧是 `realpath` ← `resolved_path` ← `load_chain_test.c` 的调用点；换回修复版后 36 条全 `pass`、零报告。用例确实能失败于它命名的缺陷。报出的写入长度随夹具路径长度变化（多次测得 1571 至 1579 字节），结论不变。
+`resolved_path` 那条用例做过变异验证：把 `resolved_path` 换回 1024 字节栈缓冲实现，用同一份测试文件编译，ASan 下报 `ERROR: AddressSanitizer: stack-buffer-overflow`，栈帧是 `realpath` ← `resolved_path` ← `load_chain_test.c` 的调用点；换回修复版后 36 条全 `pass`、零报告。用例确实能失败于它命名的缺陷。
+
+报出的写入长度取决于夹具路径的宽度：夹具每层加 251 字节，长度一旦超过 1536 就停，所以写入量落在 1538 至 1788 字节之间。本机实测（clang 23.1.6 与 19.1.7 读数一致）：`TMPDIR` 未设置（回落到 `/tmp`，宽 4）是 1785，`TMPDIR=/var/tmp`（宽 8）是 1538，`TMPDIR` 指向一条宽 50 的真实目录是 1580；把 `TMPDIR` 宽度从 1 扫到 240，最小 1538、最大 1788，与上面的算式一致。目录名里带 pid，pid 位数不同会让同一 `TMPDIR` 的读数差几个字节，所以按区间记而不按单值记。结论不变：任何宽度下都超过原 1024 字节缓冲。
 
 同一条用例在两个环境各跑一次，结果相同：`TMPDIR` 未设置（回落到 `/tmp`）与 `TMPDIR` 指向一个无符号链接的真实目录都是 36 条 `pass`、0 `FAIL`。`TMPDIR` 经一层符号链接、以及以 `/` 结尾再经符号链接，也各测一次，均 36 条 `pass`；期望值取自 `realpath` 的实际返回值而不是拼出来的文本，所以在这些形态下都成立。`TMPDIR` 不可写（例如本机的 `/var/run`，`drwxr-xr-x root root`）时，只有 `the long-path fixture resolves past the old stack buffer` 一条打印 `skip: TMPDIR is not writable`，后面的 `a resolved path longer than the old stack buffer comes back as its prefix` 因为夹具没有建出来而整段不执行，既不打印也不计入；实测读数 34 条 `pass` + 1 条 skip + 0 `FAIL`、rc=0。
 
