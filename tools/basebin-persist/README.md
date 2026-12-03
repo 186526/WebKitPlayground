@@ -112,7 +112,7 @@ A `RunAtLoad` daemon under `<JB>/Library/LaunchDaemons` has none of those proper
 | 3 | a guard refused and nothing was replaced | the line after the refusal names which guard |
 | 4 | no source holds the pinned bytes, or the rebuild input is missing | the digest the source had |
 | 5 | the rebuild tool failed, or its output did not verify | the `rebuild|` lines above it |
-| 6 | a replacement could not be completed | the `OSError` text |
+| 6 | a replacement could not be completed | the `OSError` text, the file that failed, and the files this run already replaced |
 
 A non-zero exit on the boot path is not harmless: launchd records it and may throttle the job. The two cases that are expected to be non-zero are deliberately loud, so they show up in the log instead of looking like a match.
 
@@ -122,7 +122,7 @@ A failed log write never changes the exit status. The default log is `<JB>/usr/l
 
 Every write this tool makes is a rename, never an in-place overwrite: the live file is renamed aside and the new one renamed in, which keeps the old inode of a file that may still be mapped reachable. That is what `basebin_gen.m:159-166` does for the same reason.
 
-The first run parks the pre-restore bytes of each of the three files at `<JB>/usr/libexec/custombasebin/previous/`, and leaves that copy alone on later runs, so it always holds the state from before the first restore. `--rollback` puts them back by rename:
+The first run parks the pre-restore bytes of each of the three files at `<JB>/usr/libexec/custombasebin/previous/`, and leaves that copy alone on later runs, so it always holds the state from before the first restore. `--rollback` puts them back by rename. A parked copy is installed only if its size and SHA-256 match the factory row in the table below, the same check the factory-tar leg makes, so a damaged or foreign file in `previous/` refuses the rollback (exit 4, nothing replaced) instead of being put back:
 
 ```sh
 sudo launchctl bootout system/com.custombasebin.restore
@@ -210,7 +210,7 @@ The three images must resolve to `/var/jb/Library/WebKitOverride` or `/var/jb/Li
 TMPDIR=<a writable dir> ./test_restore_basebin.py
 ```
 
-Eighteen cases, no device, no root, no make. The script under test takes its jailbreak root from `--jb`, so a temporary directory tree stands in for `/var/jb`. The cases are: a factory tree with a good source, an idempotent second run (checked by inode and mtime, not by the tool's own report), no source at all, a source with the right size and wrong bytes, an unwritable log file, a non-root run against an unwritable basebin, the refused live-dyld swap, `--rollback` (which also proves the trustcache goes back to the factory bytes), `--rollback --dry-run` from the parked copies, `--rollback --dry-run` on the factory-tar fallback leg (no parked copy, all three members restored from the tar), a rollback that leaves the live `gen/dyld` alone and keeps `gen/dyld.old`, `--check` on both states, the trustcache recomputed from a factory tar with a tampered factory tar refused, a rollback from a `previous/` that holds only some of the three (the shape a failed restore leaves), a rollback that refuses to report success when neither `previous/` nor a factory tar can supply a file, a rollback that refuses to write at all when one of the three cannot be recovered, a rollback that is a no-op because all three live files already hold the factory bytes, and `--check` against a `--jb` with no basebin refused non-zero.
+Twenty cases, no device, no root, no make. The script under test takes its jailbreak root from `--jb`, so a temporary directory tree stands in for `/var/jb`. The cases are: a factory tree with a good source, an idempotent second run (checked by inode and mtime, not by the tool's own report), no source at all, a source with the right size and wrong bytes, an unwritable log file, a non-root run against an unwritable basebin, the refused live-dyld swap, `--rollback` (which also proves the trustcache goes back to the factory bytes), `--rollback --dry-run` from the parked copies, `--rollback --dry-run` on the factory-tar fallback leg (no parked copy, all three members restored from the tar), a rollback that leaves the live `gen/dyld` alone and keeps `gen/dyld.old`, `--check` on both states, the trustcache recomputed from a factory tar with a tampered factory tar refused, a rollback from a `previous/` that holds only some of the three (the shape a failed restore leaves), a rollback that refuses to report success when neither `previous/` nor a factory tar can supply a file, a rollback that refuses to write at all when one of the three cannot be recovered, a rollback that is a no-op because all three live files already hold the factory bytes, a rollback that refuses a parked `previous/` copy whose size and digest are not the factory ones, a rollback whose second staged write fails with `ENOSPC` (exit 6, exactly one `replaced` line, the two files past it still patched), and `--check` against a `--jb` with no basebin refused non-zero.
 
 By default the test runs synthetic Mach-O files, and it always rewrites the trustcache digests and the four cdhash constants in a copy of the script: the trustcache this fixture builds is the recomputed 28-entry file, never the 16-member one the CI tar carries. Point `CUSTOMBASEBIN_PATCHED_DIR` at a directory holding the real two dylibs (for example `artifacts/basebin/basebin-ci/basebin/`) to run the bytes the script actually pins for those two; the trustcache is still built from their cdhashes:
 
@@ -230,4 +230,4 @@ The two library swaps, the trustcache swap and the `--rollback` swap were exerci
 | --- | --- |
 | `restore_basebin.py` | the restore, `--check`, `--dry-run`, `--rollback` and the two opt-in rebuild switches |
 | `com.custombasebin.restore.plist` | the `RunAtLoad` LaunchDaemon, no `KeepAlive` |
-| `test_restore_basebin.py` | the eighteen-case host-side suite |
+| `test_restore_basebin.py` | the twenty-case host-side suite |

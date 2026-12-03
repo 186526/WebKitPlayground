@@ -173,7 +173,8 @@ class Root(object):
 def invoke(root, *extra, **options):
     log = options.get("log") or os.path.join(root.base, "restore.log")
     env = options.get("env")
-    command = [sys.executable, SCRIPT, "--jb", root.jb, "--log", log] + list(extra)
+    script = options.get("script") or SCRIPT
+    command = [sys.executable, script, "--jb", root.jb, "--log", log] + list(extra)
     merged = dict(os.environ)
     merged.pop("CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP", None)
     if env:
@@ -181,6 +182,39 @@ def invoke(root, *extra, **options):
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             universal_newlines=True, env=merged, timeout=120)
     return result.returncode, result.stdout
+
+
+def failing_staged_wrapper(directory, call_number):
+    """A launcher that fails the n-th `write_staged` the script makes.
+
+    The failure is a real OSError raised from the same call the device would
+    fail on, so the run reaches the same exit-6 path rather than a simulated
+    one.  Everything else delegates to the script under test.
+    """
+    path = os.path.join(directory, "invoke_with_failing_write.py")
+    write(path, ("""import errno
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("under_test", %r)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+real_write_staged = module.write_staged
+calls = [0]
+
+
+def flaky_write_staged(staging, name, blob, mode=0o755):
+    calls[0] += 1
+    if calls[0] == %d:
+        raise OSError(errno.ENOSPC,
+                      "No space left on device (injected on the %d staged write)")
+    return real_write_staged(staging, name, blob, mode)
+
+
+module.write_staged = flaky_write_staged
+sys.exit(module.main(sys.argv[1:]))
+""" % (SCRIPT, call_number, call_number)).encode())
+    return path
 
 
 def make_source_tar(root, hook, system, trustcache):
@@ -810,6 +844,75 @@ def main(argv):
                   "%s changed on a no-op rollback" % name)
     case.held(sorted(os.listdir(root.staging)) == staging_before,
               "a no-op rollback wrote into staging")
+    cases.append(case)
+
+    # 11e. a damaged parked copy must not be installed.  This is the reviewer's
+    #      repro: that one previous/ file has the factory size but the wrong
+    #      bytes, and the digest is what tells a real build from a hybrid tar.
+    #      The other two parked copies are the right bytes, so the damaged one
+    #      is the only reason this run may refuse.
+    case = Case("rollback refuses a parked copy that is not the factory bytes")
+    root = Root(os.path.join(work, "case11e"))
+    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
+    root.put_factory("systemhook.dylib")
+    os.makedirs(root.previous, exist_ok=True)
+    factory_hook = open(root.live("dyldhook_merge.arm64e.iOS16-17.dylib"), "rb").read()
+    factory_system = open(root.live("systemhook.dylib"), "rb").read()
+    write(os.path.join(root.previous, "dyldhook_merge.arm64e.iOS16-17.dylib"),
+          pad_to(synthetic_macho(HOOK_NAMES, b"\x09"), len(factory_hook)))
+    write(os.path.join(root.previous, "systemhook.dylib"), factory_system)
+    write(os.path.join(root.previous, "basebin.tc"), factory_tc)
+    root.put_patched_all(hook_blob, system_blob, patched_tc)
+    live_before = {name: digest_of(open(root.live(name), "rb").read())
+                   for name in ("dyldhook_merge.arm64e.iOS16-17.dylib",
+                                "systemhook.dylib", "basebin.tc")}
+    code, output = invoke(root, "--rollback")
+    case.held(code == 4, "exit %d, expected 4\n%s" % (code, output))
+    case.held("is not a source the rollback will install" in output,
+              "the refusal does not say the parked copy was rejected\n%s" % output)
+    case.held("rollback could not recover 1 of the three files" in output,
+              "the two healthy parked copies were refused along with the damaged one\n%s"
+              % output)
+    case.held("rollback done" not in output,
+              "a refused rollback printed the success line\n%s" % output)
+    for name, digest in live_before.items():
+        case.held(digest_of(open(root.live(name), "rb").read()) == digest,
+                  "%s was replaced from a parked copy that did not match" % name)
+    cases.append(case)
+
+    # 11f. an I/O failure part-way through Phase 2 must say which files were
+    #      already replaced.  The second staged write is the one that fails, so
+    #      the log has to show the first file replaced and the other two still
+    #      patched, which is the scene the runbook asks the operator to repair.
+    case = Case("a failed rollback names the files it already replaced")
+    root = Root(os.path.join(work, "case11f"))
+    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
+    root.put_factory("systemhook.dylib")
+    write(root.live("basebin.tc"), factory_tc)
+    make_source_tar(root, hook_blob, system_blob, patched_tc)
+    factory_hook = open(root.live("dyldhook_merge.arm64e.iOS16-17.dylib"), "rb").read()
+    code, _ = invoke(root)
+    case.held(code == 0, "the restore run did not succeed")
+    wrapper = failing_staged_wrapper(work, 2)
+    code, output = invoke(root, "--rollback", script=wrapper)
+    case.held(code == 6, "exit %d, expected 6\n%s" % (code, output))
+    case.held("No space left on device" in output,
+              "the output does not carry the I/O error\n%s" % output)
+    case.held(output.count("replaced; the bytes it replaced are at") == 1,
+              "the run did not log exactly the one file it replaced\n%s" % output)
+    case.held("dyldhook_merge.arm64e.iOS16-17.dylib replaced; the bytes it replaced"
+              in output,
+              "the replaced file is not the one Phase 2 wrote first\n%s" % output)
+    case.held("replaced so far in this run: dyldhook_merge.arm64e.iOS16-17.dylib"
+              in output,
+              "the failure line does not list what was already replaced\n%s" % output)
+    case.held(open(root.live("dyldhook_merge.arm64e.iOS16-17.dylib"), "rb").read()
+              == factory_hook, "the first file was not actually replaced")
+    case.held(open(root.live("systemhook.dylib"), "rb").read() == system_blob
+              and open(root.live("basebin.tc"), "rb").read() == patched_tc,
+              "a file past the failed write was replaced anyway")
+    case.held("rollback done" not in output,
+              "a failed rollback printed the success line\n%s" % output)
     cases.append(case)
 
     # 12. --check against a --jb that has no basebin must not exit 0: a mistyped

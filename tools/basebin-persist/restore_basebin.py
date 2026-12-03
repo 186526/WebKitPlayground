@@ -1043,10 +1043,13 @@ def run_rollback(layout, journal, args):
     Two phases, the same shape as `restore_libraries`: every one of the three
     files is resolved to a source before the first write, so a file that cannot
     be recovered refuses the whole rollback instead of leaving the tree half
-    rolled back.  `--dry-run` prints the same lines and writes nothing.  The
-    `gen/dyld` leg runs only after that gate, is gated on
-    CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1, and leaves `gen/dyld.old` in place so
-    a second rollback still has the copy it needs.
+    rolled back.  All three sources are held to the same pinned factory size and
+    digest — the parked copy in `previous/` is not trusted just because this
+    tool is the only thing that writes there — so a corrupted or foreign parked
+    file refuses the rollback rather than being installed.  `--dry-run` prints
+    the same lines and writes nothing.  The `gen/dyld` leg runs only after that
+    gate, is gated on CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1, and leaves
+    `gen/dyld.old` in place so a second rollback still has the copy it needs.
     """
     journal.line("rollback: jailbreak root %s%s"
                  % (layout.jb_root, " (dry run)" if args.dry_run else ""))
@@ -1062,14 +1065,22 @@ def run_rollback(layout, journal, args):
     for name, _, _ in RESTORED_FILES:
         previous_path = layout.previous_file(name)
         live_path = layout.basebin_file(name)
+        factory_size, factory_sha = pinned_expectation(name, FACTORY_FILES)
         if os.path.exists(previous_path):
             blob = read_file(previous_path)
-            journal.line("%s: restoring %d bytes / %s from %s"
-                         % (name, len(blob), digest_of(blob)[:16], previous_path))
-            plan.append((name, blob, previous_path + ".rolled-forward", live_path))
+            if len(blob) == factory_size and digest_of(blob) == factory_sha:
+                journal.line("%s: restoring %d bytes / %s from %s"
+                             % (name, len(blob), digest_of(blob)[:16], previous_path))
+                plan.append((name, blob, previous_path + ".rolled-forward", live_path))
+                continue
+            journal.line("%s: the copy parked at %s is %d bytes / %s, not the pinned "
+                         "factory %d bytes / %s, so it is not a source the rollback "
+                         "will install"
+                         % (name, previous_path, len(blob), digest_of(blob)[:16],
+                            factory_size, factory_sha[:16]))
+            unresolved.append(name)
             continue
         live_blob = read_optional(live_path)
-        factory_size, factory_sha = pinned_expectation(name, FACTORY_FILES)
         if live_blob is not None and len(live_blob) == factory_size \
                 and digest_of(live_blob) == factory_sha:
             journal.line("%s: no copy in %s, but the live file already holds the "
@@ -1102,13 +1113,25 @@ def run_rollback(layout, journal, args):
                       "file was replaced" % len(unresolved))
 
     # Phase 2: write.  Every source above is verified, so a failure here is an
-    # I/O failure after the decision, not a half-rollback discovered late.
+    # I/O failure after the decision, not a half-rollback discovered late.  Each
+    # file is logged as it is replaced, so an I/O failure part-way through says
+    # which of the three are already factory again.
+    replaced = []
     for name, blob, previous_name, live_path in plan:
         if args.dry_run:
             journal.line("dry run: would stage and swap %s" % name)
             continue
-        staged = write_staged(layout.staging, name, blob)
-        swap_into_place(staged, live_path, previous_name, keep_previous=False)
+        try:
+            staged = write_staged(layout.staging, name, blob)
+            parked = swap_into_place(staged, live_path, previous_name,
+                                     keep_previous=False)
+        except (IOError, OSError) as error:
+            journal.line("%s could not be replaced: %s; replaced so far in this run: %s"
+                         % (name, error, ", ".join(replaced) or "none"))
+            raise
+        journal.line("%s replaced; the bytes it replaced are at %s"
+                     % (name, parked or previous_name))
+        replaced.append(name)
 
     if os.path.exists(layout.gen_dyld_old):
         if live_dyld_swap_allowed(journal, "gen/dyld rollback"):
