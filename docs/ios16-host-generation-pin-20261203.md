@@ -14,7 +14,7 @@
 
 **结论 2（设备实测）。helper 只加载 `/System` 那一份。** `ps` 里所有 `com.apple.WebKit.*` 的 `comm` 都是 `/System/Library/Frameworks/WebKit.framework/XPCServices/...`；对 WebContent（pid 2187）做 `image list`，三个镜像全部是 `/System`，没有任何 `/var/jb` 前缀的条目。3.2 节附完整读数。
 
-**结论 3（设备实测）。helper 走 `/var/jb` 的三条候选路径，各自失败在已记录的崩溃报告里。** GPU 的 `Library not loaded: @rpath/WebKit.framework/WebKit` 把三条候选逐条写了：相对路径 `errno=2`，另两条被文件系统沙盒拦在 `mmap()`。第一条与第二、三条的失败原因不同：前者是路径算错，后两者是同一堵沙盒墙的两个入口。三条之外还有第四条独立路线，即 `/usr/lib` 通道，它是当前唯一在场、可立即重建的路线。`/var/jb` 树里的 `.xpc` stub 是另一条独立路线，它在 2026-11-30 曾经跑通过，今天不在场；3.3 节给出那天的读数与今天回到 `/System` 的原因。第四节逐条展开前三条与 `/usr/lib` 通道。
+**结论 3（设备实测）。helper 走 `/var/jb` 的三条候选路径，各自失败在已记录的崩溃报告里。** GPU 的 `Library not loaded: @rpath/WebKit.framework/WebKit` 把三条候选逐条写了：相对路径 `errno=2`，另两条被文件系统沙盒拦在 `mmap()`。第一条与第二、三条的失败原因不同：前者是路径算错，后两者是同一堵沙盒墙的两个入口。三条之外还有第四条独立路线，即 `/usr/lib` 通道，它是当前唯一在场、可立即重建的路线。`/var/jb` 树里的 `.xpc` stub 是另一条独立路线，它在 2026-11-30 曾经跑通过，今天没有从它启动过；它今天是否仍有可执行文件未验证（§八 第 4 条）。3.3 节给出那天的读数与今天回到 `/System` 的已知事实及未测部分。本节标题里的「设备实测」指三条候选路径的失败形态；stub 今天的存在性不在实测范围内。
 
 **结论 4（设备实测）。在宿主进程内部无法靠加载顺序把身份抢过来。** Chrome 与微信的主二进制带 `LC_LOAD_DYLIB /System/Library/Frameworks/WebKit.framework/WebKit`，且它们的 `allowEnvVarsPath` 为假，于是 dyld 在 `main` 之前只按这条写死的路径命中缓存那份 16.1；隔离实验显示先加载 `/System` 那一份之后，`CFBundleGetBundleWithIdentifier("com.apple.WebKit")` 与 ObjC 类归属都锁在 `/System`，后加载的 `/var/jb` 那份拿不走。反向顺序（先 `/var/jb`）则两者都落在 `/var/jb`。所以宿主侧能达成「两代并存 + 链上 18.3」，但拿不到「`/System` 请求被 18.3 应答」。静态绑定只是必要条件：Feedback Assistant 同样写死 `/System` 路径却一份 `/System` 都不剩，差别在 `allowEnvVarsPath`（`../../docs/ios16-webkit-18.3-diagnosis-2026-11-26.md` §4.2）。第五节给出两组对照读数。
 
@@ -127,11 +127,13 @@ $ ps -Ao pid,lstart,comm | grep com.apple.WebKit
 
 所以 `SystemLibraryTreeState` 的键不是无法匹配 `/var/jb` 路径，而是**键必须等于进程实际加载镜像的绝对路径**，这是 `AGENTS.md` 判据索引里「helper 报 `error = 3`」那一行的写法。11-30 那天 helper 自身就在 procursus 树里，`launchd.plist` 的服务表直接指向 procursus 路径，键能对上；今天 helper 的可执行文件是 `/System/.../XPCServices/…`，于是键落回那唯一一条系统路径。
 
-**今天回到 `/System` 的原因。** `/var/jb` 下那五个 `.xpc` 目录来自 deb 载荷，路径是 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/`（`../../docs/ios16-20261127-device-install-and-pac-crash.md:75` 记明载荷里有五个，剪掉的是覆盖目录里那一份而非 `/var/jb` 下这一份）。`/var/jb` 是 preboot 下 procursus 目录的符号链接，`/var/jb/basebin` 不跨重新越狱存活：2026-12-02 12:59 那次 userspace reboot 把 `basebin` 整包还原成出厂形态（`../../docs/ios16-basebin-persistence-20261202.md:28-39`，`gen/dyld` 974016 / `1 0 0 1` / `486620f0…`，目录 mtime `12:59:50-51`）。本文 3.1 的 `ps` 读数取自 2026-12-02 23:14 之后，六个 helper 全是 `/System` 路径，与那次还原一致。
+**今天 helper 为什么落在 `/System`：已测的事实与未测的假设要分开写。** 已测事实有两条。其一，`/var/jb` 下那五个 `.xpc` 目录来自 deb 载荷，路径是 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/`（`../../docs/ios16-20261127-device-install-and-pac-crash.md:75` 记明载荷里有五个，剪掉的是覆盖目录里那一份而非 `/var/jb` 下这一份）。其二，2026-12-02 12:59 那次 userspace reboot 把 `/var/jb/basebin` 整包还原成出厂形态（`../../docs/ios16-basebin-persistence-20261202.md:28-39`，`gen/dyld` 974016 / `1 0 0 1` / `486620f0…`，目录 mtime `12:59:50-51`）。本文 3.1 的 `ps` 读数取自 2026-12-02 23:14 之后，六个 helper 全是 `/System` 路径。这三条落在同一时段，**因果关系没有测**。
 
-**这一段里有一个缺口要如实写出来。** 本轮没有设备读数证明「`/var/jb/Library/Frameworks/WebKit.framework/XPCServices` 下今天仍有可执行的 `.xpc` stub」，也没有读数证明 12:59 那次还原删掉了它们；本轮不碰设备（塔台指令），所以这两条都记为未验证。可以确认的只是：11-30 的读数里 helper 确实从 `/var/jb` 树启动过，而 12-02 那次还原确实重写了 `basebin` 整包。把「还原 → stub 不在 → helper 回到 `/System`」这条因果当成结论之前，需要在设备上对那五个目录跑一次 `ls -l`。
+**那次还原不能解释 stub 为什么不在。** `ios16-basebin-persistence-20261202.md:28-39` 列出的被重写路径全部在 `/var/jb/basebin/` 之下（`basebin`、`gen`、`gen/dyld`、`systemhook.dylib`、`.version` 等），没有一条在 `Library/` 下；而那五个 `.xpc` 在 `/var/jb/Library/Frameworks/` 下。两处目录树不同，重写 `basebin` 不覆盖 `Library/Frameworks`。反向证据同向：§2.2 的读数里 `/var/jb`（preboot procursus）下的 `WebKit.framework/WebKit` 今天仍被映射进 Chrome（索引 908，`0x1229f0000`），说明该 framework 目录今天存在，它下面的 `XPCServices/` 子目录很可能也在。
 
-**由此得到 helper 侧两条已识别路线，都不是今天的现成路径。** 一条是 11-30 跑通过的 `/var/jb` stub 本身，它要求 `/var/jb` 树下有可执行 stub 且 `SystemLibraryTreeState` 能按该路径命中；另一条是第四节的 `/usr/lib` 通道，它不依赖 stub 路径，只要求在 `.fakelib` 里放十三个条目。
+**所以这一段只保留一个待验证的假设，而不是结论。** 假设是「stub 今天不在了，于是 launchd 回落到系统 stub」。它与上面两条反向证据相冲突，本轮不碰设备（塔台指令），无法判定。本文 3.1 能直接观测到的只有 helper 的可执行路径是 `/System`，即**今天没有从 stub 启动**；这不能反推 stub 不存在。
+
+**由此得到 helper 侧两条已识别路线。** 一条是 11-30 跑通过的 `/var/jb` stub 本身，它要求 `/var/jb` 树下有可执行 stub 且 `SystemLibraryTreeState` 能按该路径命中；这条今天还没核实起点是否存在。另一条是第四节的 `/usr/lib` 通道，它不依赖 stub 路径，只要求在 `.fakelib` 里放十三个条目，是当前唯一在场、可立即重建的一条。
 
 ---
 
@@ -276,7 +278,7 @@ bundle=/private/preboot/<PREBOOT>/dopamine-ML13U0/procursus/Library/Frameworks/W
 | helper 从 `/var/jb` 的 XPC stub 启动 | 今天未达成；2026-11-30 曾达成 | 3.1 `ps`（今天全 `/System`）；`../../build-state.md`「三方 helper 全部换成 18.3」§一、§七·一（11-30 全 `/var/jb`） |
 | helper 从 `/usr/lib` 通道启动 | 当前不可用 | 4.1 `.fakelib` 零 `.framework` |
 
-宿主侧的前三条已经不需要再实现，本文也不重复实现。helper 侧有两条已识别路线：`/usr/lib` 通道是当前唯一在场、可立即重建的一条，属 M264；`/var/jb` 的 `.xpc` stub 是 11-30 跑通过、今天不在场的一条。两条都没有在今天的形态下验证过。
+宿主侧的前三条已经不需要再实现，本文也不重复实现。helper 侧有两条已识别路线：`/usr/lib` 通道是当前唯一在场、可立即重建的一条，属 M264；`/var/jb` 的 `.xpc` stub 是 11-30 跑通过、今天没有从它启动过的一条。两条都没有在今天的形态下验证过；stub 那条连「今天是否仍有可执行文件」都未验证（§八 第 4 条）。
 
 ---
 
@@ -323,4 +325,4 @@ ls -A /var/jb/basebin/.fakelib | wc -l
 1. **浏览器派生的 helper 是否走第四节那三条路径。** 那条崩溃报告的 `parentProc=zsh`，是手工 exec。要证明，需要在 Chrome 打开页面的瞬间对派生的 helper 取 `comm` 与 `image list`；本文没有做到，因为 Chrome 的导航在本轮没有产生可见的 WebContent 生命周期变化（`uiopen "googlechrome://open?url=…"` 返回 0 但页面没有加载）。这一条不影响第 3.1、3.2 的读数（helper 只加载 `/System` 是直接观测），只影响「失败点是哪三条路径」的归因。
 2. **`.fakelib` 重建后 GPU 是否只需十三条目。** 2026-11-30 的实测是八条二进制加五个 `Info.plist` 后 GPU 存活，`CHANNEL_ENTRIES` 现在是十三条。这个拆法有据：`09749a2`（11-27）的八条里已含 `libWebKitSwift.dylib`，`05e94c8`（11-30）再加五个 `Info.plist` 得到十三，即 13 = 8 + 5。没有独立验证十三条目足以让今天这个形态的 GPU 存活。
 3. **非 GPU helper 的沙盒是否同样只放行 `/System` 与 `/usr/lib`。** WebContent 与 Networking 的 profile 没有在本轮复读；`../../build-state.md` 只记了 GPU 的。
-4. **`/var/jb` 树下今天是否仍有可执行的 `.xpc` stub。** 3.3 节把「12-02 12:59 重新越狱还原 `basebin` 之后 stub 不再存在」写成一个需要在设备上核实的环节，本轮没有对 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/` 下五个目录跑 `ls -l`。要核实，跑：`ls -l /var/jb/Library/Frameworks/WebKit.framework/XPCServices/*/*`，看五个 `.xpc` 里的可执行文件是否存在、是否可执行、签名是否还在。
+4. **`/var/jb` 树下今天是否仍有可执行的 `.xpc` stub。** 本文没有这条读数，而且现有证据与「stub 已不在」相反：12-02 12:59 的还原只重写 `/var/jb/basebin/` 下的路径（`../../docs/ios16-basebin-persistence-20261202.md:28-39`），那五个 `.xpc` 在 `/var/jb/Library/Frameworks/` 下，两处目录树不同；§2.2 读数里 `/var/jb/.../WebKit.framework/WebKit` 今天仍被映射进 Chrome（索引 908）。3.3 节据此只保留「stub 不在」这个假设，未当结论。核实命令：`ls -l /var/jb/Library/Frameworks/WebKit.framework/XPCServices/*/*`，看五个 `.xpc` 里的可执行文件是否存在、是否可执行、签名是否还在；再对该路径跑一次 `SystemLibraryTreeState` 的键匹配。
