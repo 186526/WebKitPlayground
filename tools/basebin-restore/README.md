@@ -54,8 +54,11 @@ On the device, as a user that can read the basebin tree:
 | `--assume-ios` | off | rehearsal only: use this iOS version instead of `kern.osproductversion` |
 | `--skip-verify` | off | write the result even when verification finds problems, which are still printed; only for exercising a failure path in a test, never for a result you intend to install |
 
-Exit status follows the return codes `basebin_generate_internal()` uses, so a
-failure is attributable to one step:
+Two sources share the status column. 2, 3 and 4 are the codes
+`basebin_generate_internal()` returns for its patch, merge and resign steps. 0 is
+this tool's own success code; 1 and 5 are this tool's own failure codes with no
+upstream counterpart, because upstream never returns `5` and its own `1` and `-1`
+mean something else (no `.version` file, no hook dylib for this platform).
 
 | Status | Meaning |
 | --- | --- |
