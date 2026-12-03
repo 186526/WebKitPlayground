@@ -22,6 +22,7 @@
    The order is also read out of rewrite-payload.py, so the list the tweak loads
    and the list the rewrite writes cannot drift apart without this failing. */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -407,38 +408,63 @@ int main(void) {
      version of this check did: it could not fail on the defect it was named
      for. A real directory chain whose resolved length is past 1024 bytes makes
      realpath write that many bytes, which is the write the old 1024-byte stack
-     buffer could not hold. */
+     buffer could not hold.
+
+     The expectation is realpath's own answer, not the text built below: TMPDIR
+     may be unset or reached through a symlink, and a compare against the built
+     text fails in both cases without anything being wrong. Darwin's PATH_MAX
+     is 1024, so a chain longer than 1024 bytes cannot be created there at all;
+     the two checks are skipped on that platform with the reason printed. */
 
   char long_root[512];
   const char *temp_root = getenv("TMPDIR");
-  snprintf(long_root, sizeof(long_root), "%s/m262-long-path",
-           temp_root == NULL || temp_root[0] == 0 ? "." : temp_root);
-  char long_path[3072];
+  snprintf(long_root, sizeof(long_root), "%s/m262-long-path-%ld",
+           temp_root == NULL || temp_root[0] == 0 ? "/tmp" : temp_root, (long)getpid());
+  errno = 0;
+  int root_created = mkdir(long_root, 0700) == 0 || errno == EEXIST;
+  long path_max = root_created ? pathconf(long_root, _PC_PATH_MAX) : -1;
+  char long_path[8192];
   snprintf(long_path, sizeof(long_path), "%s", long_root);
-  mkdir(long_root, 0700);
   int made_levels = 0;
-  for (int level = 0; level < 8; level++) {
+  for (int level = 0; level < 24; level++) {
     char component[256];
     memset(component, 'd', sizeof(component));
     component[250] = 0;
-    component[1] = (char)('a' + level);
+    component[1] = (char)('a' + level % 26);
     if (strlen(long_path) + 1 + strlen(component) + 1 >= sizeof(long_path)) {
       break;
     }
     snprintf(long_path + strlen(long_path), sizeof(long_path) - strlen(long_path),
              "/%s", component);
-    if (mkdir(long_path, 0700) != 0) {
+    errno = 0;
+    if (mkdir(long_path, 0700) != 0 && errno != EEXIST) {
       break;
     }
     made_levels++;
+    if (strlen(long_path) > image_path_capacity + 512) {
+      break;
+    }
   }
-  check("the long-path fixture resolves past the old stack buffer",
-        made_levels == 8 && strlen(long_path) > image_path_capacity);
-  char resolved_out[image_path_capacity];
-  resolved_path(long_path, resolved_out, sizeof(resolved_out));
-  check("a resolved path longer than the old stack buffer comes back as its prefix",
-        strlen(resolved_out) == image_path_capacity - 1 &&
-            strncmp(resolved_out, long_path, image_path_capacity - 1) == 0);
+  char *resolved_truth = realpath(long_path, NULL);
+  int fixture_usable = resolved_truth != NULL && strlen(resolved_truth) > image_path_capacity;
+  if (path_max > 0 && path_max <= (long)image_path_capacity) {
+    printf("%-64s %s\n", "the long-path fixture resolves past the old stack buffer",
+           "skip: PATH_MAX is 1024 on this platform");
+  } else if (!root_created) {
+    printf("%-64s %s\n", "the long-path fixture resolves past the old stack buffer",
+           "skip: TMPDIR is not writable");
+  } else {
+    check("the long-path fixture resolves past the old stack buffer", fixture_usable);
+    char expected[image_path_capacity];
+    text_copy(expected, resolved_truth == NULL ? "" : resolved_truth, sizeof(expected));
+    char resolved_out[image_path_capacity];
+    resolved_path(long_path, resolved_out, sizeof(resolved_out));
+    check("a resolved path longer than the old stack buffer comes back as its prefix",
+          strcmp(resolved_out, expected) == 0);
+  }
+  if (resolved_truth != NULL) {
+    free(resolved_truth);
+  }
   for (int level = made_levels; level > 0; level--) {
     rmdir(long_path);
     char *slash = strrchr(long_path, '/');

@@ -137,7 +137,7 @@ static bool same_image_path(const char *recorded, const char *requested) {
 
 ## 四、主机测试
 
-`tools/idevice-webkit/tests/load_chain_test.c` 相对 `e981736` 新增 14 条用例（基线 21 条，现 36 条），相对 `45b035c` 新增 6 条。全部通过：`load_chain_test` 单独 36 条 `pass`、rc=0，ASan 构建同样 36 条、零报告；`tests/run.sh` 在 clang 19.1.7 下退出 0、零 `FAIL`、409 条 `pass`，`sanitizer build: no report, exit 0`。
+`tools/idevice-webkit/tests/load_chain_test.c` 相对 `e981736` 新增 15 条用例（21→36），相对 `45b035c` 新增 7 条（29→36）。全部通过：`load_chain_test` 单独 36 条 `pass`、rc=0，ASan 构建同样 36 条、零报告；`tests/run.sh` 在 clang 19.1.7 下退出 0、零 `FAIL`、409 条 `pass`，`sanitizer build: no report, exit 0`。`run.sh` 的读数在 `TMPDIR` 未设置与 `TMPDIR` 指向一个无符号链接的真实目录这两种环境下各测一次，完全相同。
 
 | 用例 | 钉住的结论 |
 | --- | --- |
@@ -151,11 +151,13 @@ static bool same_image_path(const char *recorded, const char *requested) {
 | `a preboot root with the device uuid but another tree name passes the shape rule` | 显式钉住这一层的上限：`<name>` 段无法从两条字符串互校，身份由 `realpath` 层负责 |
 | `a preboot root with a non-hex uuid segment is a different file` | uuid 段出现 `G` 等非十六进制字符即不命中 |
 | `a preboot root one directory short does not answer for the /var/jb path` | 缺 `<name>` 一段时组件数不足四，不命中 |
-| `the long-path fixture resolves past the old stack buffer` | 在 `TMPDIR` 下真的建出 8 层目录，`realpath` 结果超过 1024 字节，原栈缓冲装不下 |
-| `a resolved path longer than the old stack buffer comes back as its prefix` | 对上述真实路径调 `resolved_path`：不溢出，结果等于调用方缓冲容量内的输入前缀 |
+| `the long-path fixture resolves past the old stack buffer` | 在 `TMPDIR`（未设置时用 `/tmp`）下逐层 `mkdir`，直到 `realpath` 结果超过 1024 字节；Darwin 的 `PATH_MAX` 就是 1024、建不出这种链，或 `TMPDIR` 不可写时，这一条打印跳过原因而不是失败 |
+| `a resolved path longer than the old stack buffer comes back as its prefix` | 对上述真实路径调 `resolved_path`：不溢出，结果等于 `realpath` 实际返回值在 1023 字节内的前缀，而不是拼出来的那条文本 |
 | `a preboot name with one more path component…`、`…another component of the shared tail…`、`a /System record is not the /var/jb file of the same name` | 三条反例：多一段目录、尾段名字不同、`/System` 与 `/var/jb` 同名文件，都不相等 |
 
-`resolved_path` 那条用例做过变异验证：把 `resolved_path` 换回 1024 字节栈缓冲实现，用同一份测试文件编译，ASan 下报 `ERROR: AddressSanitizer: stack-buffer-overflow`、`WRITE of size 2072`，栈帧是 `realpath` ← `resolved_path` ← `load_chain_test.c` 的调用点，两条长路径用例均 `FAIL`；换回修复版后 36 条全 `pass`。用例确实能失败于它命名的缺陷。
+`resolved_path` 那条用例做过变异验证：把 `resolved_path` 换回 1024 字节栈缓冲实现，用同一份测试文件编译，ASan 下报 `ERROR: AddressSanitizer: stack-buffer-overflow`、`WRITE of size 1571`，栈帧是 `realpath` ← `resolved_path` ← `load_chain_test.c` 的调用点；换回修复版后 36 条全 `pass`、零报告。用例确实能失败于它命名的缺陷。
+
+同一条用例在两个环境各跑一次，结果相同：`TMPDIR` 未设置（回落到 `/tmp`）与 `TMPDIR` 指向一个无符号链接的真实目录都是 36 条 `pass`、0 `FAIL`。`TMPDIR` 经一层符号链接、以及以 `/` 结尾再经符号链接，也各测一次，均 36 条 `pass`；期望值取自 `realpath` 的实际返回值而不是拼出来的文本，所以在这些形态下都成立。`TMPDIR` 不可写时两条打印跳过原因，不计为失败。
 
 夹具的登记路径是拼出来的（`device_preboot_prefix` + `/var/jb` 之后的部分），前缀是一个变量，反例用例把它换成近似值；uuid 用 `tests/load_chain_test.c` 里既有的 18.3 WebKit 头（`787DFAB1-...`），因为这条用例只关心「读到了哪个头」，不关心设备这一代是哪个版本。
 
