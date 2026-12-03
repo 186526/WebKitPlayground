@@ -3,6 +3,7 @@
 #include "bundle_lookup.h"
 #include "claim_images.h"
 #include "dylib_report.h"
+#include "dyld_environment.h"
 #include "dyld_lookup.h"
 #include "file_writer.h"
 #include "filter_match.h"
@@ -517,6 +518,30 @@ void idevice_webkit_start(void) {
   dylib_report_set_self(selfPath, true, NULL);
   stage_reach(stage_bundle_resolved);
   report_stage();
+
+  /* The dyld reading is taken here, after the host check and before anything is
+     loaded, and it writes nothing: the tweak sets no environment variable. M269
+     measured that each /var/jb .xpc stub closes its own dependency closure with
+     two LC_RPATH and four LC_DYLD_ENVIRONMENT entries and names its framework as
+     @rpath/WebKit.framework/WebKit, so a helper started from here resolves the
+     /var/jb copy without any inherited search path. The report therefore records
+     what the process already holds: the four variables as launchd left them, and
+     the path of the WebKit image dyld has mapped. That path is the input the
+     next step needs — it says whether this UI process is on /System or on
+     /var/jb, which decides whether a helper it spawns would be the same
+     generation.
+
+     It sits after the host check rather than at the top of the constructor so a
+     process the filter merely matched — every app with a UIApplication — does
+     not spend the image-table walk, and so the reading belongs to a record that
+     names a host. */
+
+  {
+    dyld_environment_result environment;
+    dyld_environment_read(&environment);
+    dylib_report_set_dyld_environment(&environment);
+    report_stage();
+  }
 
   /* The seven /var/jb images are claimed here, after the filter match and the
      host check. A process the filter named by neither branch, one that failed

@@ -71,6 +71,7 @@ void fake_reset(const char *executable, const char *framework, const char *self)
   framework_base = 0;
   framework_handle = 0;
   resolved_text[0] = 0;
+  fake_image_names_reset();
   if (framework != 0) {
     text_copy(framework_text, framework, fake_path_text);
     text_copy(resolved_text, "/private", fake_path_text);
@@ -84,6 +85,30 @@ void fake_reset(const char *executable, const char *framework, const char *self)
     framework_handle = (void *)&framework_text;
     framework_registered = 1;
   }
+}
+
+/* The image table the walk reads. It is a list of borrowed strings rather than
+   a copy of each: a case registers a literal, and the walk only compares. */
+
+static const char *image_names[fake_image_name_capacity];
+static u32 image_name_count = 0;
+
+void fake_image_names_reset(void) {
+  image_name_count = 0;
+}
+
+void fake_image_name_add(const char *name) {
+  if (name != 0 && image_name_count < fake_image_name_capacity) {
+    image_names[image_name_count++] = name;
+  }
+}
+
+const char *fake_image_name(u32 index) {
+  return index < image_name_count ? image_names[index] : 0;
+}
+
+u32 fake_image_name_count(void) {
+  return image_name_count;
 }
 
 int _NSGetExecutablePath(char *buffer, u32 *size) {

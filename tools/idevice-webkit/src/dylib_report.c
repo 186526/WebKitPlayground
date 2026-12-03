@@ -1,6 +1,7 @@
 #include "dylib_report.h"
 
 #include "claim_images.h"
+#include "dyld_environment.h"
 #include "file_writer.h"
 #include "shared_jsc.h"
 #include "textkit.h"
@@ -83,6 +84,11 @@ typedef struct report_record {
   char shared_jsc_export[24];
   char shared_jsc_slot[24];
   char shared_jsc_slot_before[24];
+  char dyld_framework_path[dyld_environment_capacity];
+  char xpc_dyld_framework_path[dyld_environment_capacity];
+  char dyld_library_path[dyld_environment_capacity];
+  char xpc_dyld_library_path[dyld_environment_capacity];
+  char loaded_web_kit_path[dyld_environment_capacity];
   char chain_ran[8];
   char chain_loaded[8];
   char chain_stopped[8];
@@ -297,6 +303,20 @@ void dylib_report_set_shared_jsc(const struct shared_jsc_result *result) {
            result->slot_before);
 }
 
+void dylib_report_set_dyld_environment(const dyld_environment_result *result) {
+  if (result == NULL) {
+    return;
+  }
+  text_copy(record.dyld_framework_path, result->value[0], sizeof(record.dyld_framework_path));
+  text_copy(record.xpc_dyld_framework_path, result->value[1],
+            sizeof(record.xpc_dyld_framework_path));
+  text_copy(record.dyld_library_path, result->value[2], sizeof(record.dyld_library_path));
+  text_copy(record.xpc_dyld_library_path, result->value[3],
+            sizeof(record.xpc_dyld_library_path));
+  text_copy(record.loaded_web_kit_path, result->loaded_web_kit_path,
+            sizeof(record.loaded_web_kit_path));
+}
+
 void dylib_report_set_chain(const load_result *result) {
   if (result == NULL) {
     return;
@@ -409,6 +429,16 @@ bool dylib_report_write(const char *path) {
   append_text(document, &position, "sharedJscExport", record.shared_jsc_export);
   append_text(document, &position, "sharedJscSlot", record.shared_jsc_slot);
   append_text(document, &position, "sharedJscSlotBefore", record.shared_jsc_slot_before);
+  /* The dyld reading, also in the fixed prefix: four inherited variables and
+     the WebKit path this process holds. Every value is bounded by the 320-byte
+     field capacity, so a truncation of the long error texts below cannot reach
+     the reading the device side uses to decide which generation the UI process
+     is on. */
+  append_text(document, &position, "dyld_framework_path", record.dyld_framework_path);
+  append_text(document, &position, "xpc_dyld_framework_path", record.xpc_dyld_framework_path);
+  append_text(document, &position, "dyld_library_path", record.dyld_library_path);
+  append_text(document, &position, "xpc_dyld_library_path", record.xpc_dyld_library_path);
+  append_text(document, &position, "loaded_web_kit_path", record.loaded_web_kit_path);
   append_text(document, &position, "bundleId", record.bundle_identifier);
   append(document, &position, "\t<key>handleOk</key>\n\t<");
   append(document, &position, record.dlopen_status);

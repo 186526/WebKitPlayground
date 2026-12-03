@@ -74,6 +74,20 @@ void dylib_report_set_claim(const claim_result *claim);
 struct shared_jsc_result;
 void dylib_report_set_shared_jsc(const struct shared_jsc_result *result);
 
+/* The dyld reading: the four search-path variables as this process inherits
+   them, and the path of the WebKit image the process holds. Five keys are
+   written, and none of them is written by the tweak itself — it sets no
+   environment variable, because M269 measured that the /var/jb .xpc stubs close
+   their own dependency closure through their LC_RPATH and LC_DYLD_ENVIRONMENT
+   entries. The reading answers the next question instead: whether the UI
+   process is running the /System WebKit or the /var/jb one, which
+   loaded_web_kit_path states directly and the four variables only corroborate.
+   An empty value is a variable the process does not carry, and that is a
+   reading rather than a failure. */
+
+struct dyld_environment_result;
+void dylib_report_set_dyld_environment(const struct dyld_environment_result *result);
+
 /* Writes the report and answers whether the file was written. */
 
 bool dylib_report_write(const char *path);

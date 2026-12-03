@@ -333,6 +333,16 @@ sequence no longer reaches that shape, so the case drives the recorder rather
 than the product path. The fix for a hard-linked host is the dyld override patch
 described in `src/claim_images.c`, not a change to this sequence.
 
+The dyld reading has its own cases. They require an inherited
+`DYLD_FRAMEWORK_PATH` to appear in the report as the inherited text and a
+cleared variable to appear as the empty string, so a case fails if the tweak
+ever starts inventing values. `loaded_web_kit_path` is read through the image
+names the fixture supplies: a process holding no WebKit reports an empty path
+rather than a neighbour, and a process holding two WebKit images reports the one
+listed last. That last case is the one the device run needs, because the last
+entry is what a lookup resolves against. Breaking the install-path suffix turns
+exactly those two cases red.
+
 `test_main.c` reads the report's claim fields out of the written document rather
 than out of the record: a stub `claim_images_run` fills a `claim_result` with
 the failure shape, the constructor writes it, and the case requires
