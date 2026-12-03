@@ -37,21 +37,12 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
  #if PLATFORM(MAC)
  #import "CodeSigning.h"
  #endif
-@@ -235,8 +247,171 @@
+@@ -235,8 +247,167 @@
  }
  #endif
 
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +static constexpr Seconds registeredPortLaunchTimeout = 10_s;
-+
-+static const char* missingHelperDyldVariable()
-+{
-+    for (auto key : { "DYLD_FRAMEWORK_PATH", "__XPC_DYLD_FRAMEWORK_PATH", "DYLD_LIBRARY_PATH" }) {
-+        if (auto value = getenv(key); !value || !*value)
-+            return key;
-+    }
-+    return nullptr;
-+}
 +
 +using SetRegisteredPorts = int (*)(posix_spawnattr_t*, mach_port_t*, uint32_t);
 +static SetRegisteredPorts registeredPortsFunction()
@@ -110,11 +101,16 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +            launcher->didFinishLaunchingProcess(0, { });
 +    };
 +
-+    if (auto key = missingHelperDyldVariable()) {
-+        RELEASE_LOG_ERROR(IPC, "Cannot spawn %s with a registered port: missing or empty %s", name.characters(), key);
-+        RunLoop::main().dispatch(WTFMove(failBeforeConnection));
-+        return true;
-+    }
++    // No DYLD_* precondition. This spawns the stub at
++    // /var/jb/Library/Frameworks/WebKit.framework/XPCServices/<name>.xpc/<name>, an arm64e
++    // executable that carries two LC_RPATH entries, /var/jb/Library/Frameworks and
++    // /var/jb/usr/lib, and depends on @rpath/WebKit.framework/WebKit, so dyld resolves the same
++    // 18.3 image through those rpaths whether or not the UI process exports DYLD_FRAMEWORK_PATH,
++    // __XPC_DYLD_FRAMEWORK_PATH or DYLD_LIBRARY_PATH. patches/ios18-public-sdk-xpc-main.patch
++    // adds the same two directories to the stub's link-time DYLD_FRAMEWORK_PATH and
++    // DYLD_LIBRARY_PATH load commands as a second, independent source. An earlier version
++    // refused to spawn unless all three variables were non-empty, which turned the ordinary
++    // UI-process environment, where Chrome carries none of them, into a launchd fallback.
 +
 +    m_registeredPortListener = adoptOSObject(xpc_connection_create(nullptr, dispatch_get_main_queue()));
 +    if (!m_registeredPortListener)

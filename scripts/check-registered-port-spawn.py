@@ -16,7 +16,7 @@ PATCHES = Path(__file__).resolve().parents[1] / "patches"
 UI_PATCH = PATCHES / "ios18-xpc-registered-port-ui.patch"
 HELPER_PATCH = PATCHES / "ios18-xpc-registered-port-helper.patch"
 XPC_MAIN_PATCH = PATCHES / "ios18-public-sdk-xpc-main.patch"
-UI_PATCH_SHA256 = "8dd5d5e51ca86cca9323d2cd1cda56f064b7722fbdb74121a34da77071cfe2ec"
+UI_PATCH_SHA256 = "be498a63b2abc9f79bf2b25c4e637b5a967c827074f410501f9b96fb1dca0f62"
 HELPER_PATCH_SHA256 = "fc8c07cad82e9b0a90e6d2680e3098f1a7496362615c7207020ee185ce0e7907"
 XPC_MAIN_PATCH_SHA256 = "3558e61c0e1bf5f81d82bb8c15424ce98d3f11eddd5e9fb8f71d0a95537f0946"
 LAUNCH_BLOCK = '''     launchWithExtensionKit(*this, m_launchOptions.processType, m_client, WTFMove(handler));
@@ -42,11 +42,16 @@ LAUNCH_FUNCTION = '''bool ProcessLauncher::launchWithRegisteredPort(ASCIILiteral
             launcher->didFinishLaunchingProcess(0, { });
     };
 
-    if (auto key = missingHelperDyldVariable()) {
-        RELEASE_LOG_ERROR(IPC, "Cannot spawn %s with a registered port: missing or empty %s", name.characters(), key);
-        RunLoop::main().dispatch(WTFMove(failBeforeConnection));
-        return true;
-    }
+    // No DYLD_* precondition. This spawns the stub at
+    // /var/jb/Library/Frameworks/WebKit.framework/XPCServices/<name>.xpc/<name>, an arm64e
+    // executable that carries two LC_RPATH entries, /var/jb/Library/Frameworks and
+    // /var/jb/usr/lib, and depends on @rpath/WebKit.framework/WebKit, so dyld resolves the same
+    // 18.3 image through those rpaths whether or not the UI process exports DYLD_FRAMEWORK_PATH,
+    // __XPC_DYLD_FRAMEWORK_PATH or DYLD_LIBRARY_PATH. patches/ios18-public-sdk-xpc-main.patch
+    // adds the same two directories to the stub's link-time DYLD_FRAMEWORK_PATH and
+    // DYLD_LIBRARY_PATH load commands as a second, independent source. An earlier version
+    // refused to spawn unless all three variables were non-empty, which turned the ordinary
+    // UI-process environment, where Chrome carries none of them, into a launchd fallback.
 
     m_registeredPortListener = adoptOSObject(xpc_connection_create(nullptr, dispatch_get_main_queue()));
     if (!m_registeredPortListener)
