@@ -23,7 +23,10 @@
    and the list the rewrite writes cannot drift apart without this failing. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "../src/types.h"
 
@@ -363,6 +366,88 @@ int main(void) {
   check("a /System record is not the /var/jb file of the same name",
         !same_image_path("/System/Library/Frameworks/WebKit.framework/WebKit",
                          load_chain_paths[load_chain_count - 1]));
+
+  /* The preboot root itself. Every tree below has five components and the
+     device's tail, so counting components alone would answer «yes» to all of
+     them; the segment that separates them is the uuid, which on the device is
+     the 96-digit preboot volume UUID. The real root must stay a match, and the
+     rest must not. */
+
+  check("the device's preboot root is matched by its 96-digit uuid segment",
+        same_image_path(web_kit_preboot, load_chain_paths[load_chain_count - 1]));
+  check("a preboot root spelled with a short uuid is a different file",
+        !same_image_path("/private/preboot/DEADBEEF/dopamine-X/procursus"
+                         "/Library/Frameworks/WebKit.framework/WebKit",
+                         load_chain_paths[load_chain_count - 1]));
+  /* The <name> directory is not checked, and cannot be: /var/jb carries no copy
+     of it, so the two strings give no way to tell dopamine-OTHER from the real
+     tree. This pins that limit rather than pretending the shape rule closes it.
+     Where the symlink resolves, the realpath tier below rejects this pair, and
+     that is the only tier that can. */
+
+  check("a preboot root with the device uuid but another tree name passes the shape rule",
+        same_image_path("/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22"
+                        "DEC1CDCC29B90C60C18A22DDD057613BBD33717E603CEB/dopamine-OTHER"
+                        "/procursus/Library/Frameworks/WebKit.framework/WebKit",
+                        load_chain_paths[load_chain_count - 1]));
+  check("a preboot root with a non-hex uuid segment is a different file",
+        !same_image_path("/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22"
+                         "DEC1CDCC29B90C60C18A22DDD057613BBD33717E603CEG/dopamine-ML13U0"
+                         "/procursus/Library/Frameworks/WebKit.framework/WebKit",
+                         load_chain_paths[load_chain_count - 1]));
+  check("a preboot root one directory short does not answer for the /var/jb path",
+        !same_image_path("/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22"
+                         "DEC1CDCC29B90C60C18A22DDD057613BBD33717E603CEB/procursus"
+                         "/Library/Frameworks/WebKit.framework/WebKit",
+                         load_chain_paths[load_chain_count - 1]));
+
+  /* resolved_path asks realpath to allocate, so the size of the resolved path
+     is not bounded by a stack buffer. The path here must exist, or realpath
+     answers NULL and only the literal fallback runs, which is what the first
+     version of this check did: it could not fail on the defect it was named
+     for. A real directory chain whose resolved length is past 1024 bytes makes
+     realpath write that many bytes, which is the write the old 1024-byte stack
+     buffer could not hold. */
+
+  char long_root[512];
+  const char *temp_root = getenv("TMPDIR");
+  snprintf(long_root, sizeof(long_root), "%s/m262-long-path",
+           temp_root == NULL || temp_root[0] == 0 ? "." : temp_root);
+  char long_path[3072];
+  snprintf(long_path, sizeof(long_path), "%s", long_root);
+  mkdir(long_root, 0700);
+  int made_levels = 0;
+  for (int level = 0; level < 8; level++) {
+    char component[256];
+    memset(component, 'd', sizeof(component));
+    component[250] = 0;
+    component[1] = (char)('a' + level);
+    if (strlen(long_path) + 1 + strlen(component) + 1 >= sizeof(long_path)) {
+      break;
+    }
+    snprintf(long_path + strlen(long_path), sizeof(long_path) - strlen(long_path),
+             "/%s", component);
+    if (mkdir(long_path, 0700) != 0) {
+      break;
+    }
+    made_levels++;
+  }
+  check("the long-path fixture resolves past the old stack buffer",
+        made_levels == 8 && strlen(long_path) > image_path_capacity);
+  char resolved_out[image_path_capacity];
+  resolved_path(long_path, resolved_out, sizeof(resolved_out));
+  check("a resolved path longer than the old stack buffer comes back as its prefix",
+        strlen(resolved_out) == image_path_capacity - 1 &&
+            strncmp(resolved_out, long_path, image_path_capacity - 1) == 0);
+  for (int level = made_levels; level > 0; level--) {
+    rmdir(long_path);
+    char *slash = strrchr(long_path, '/');
+    if (slash == NULL) {
+      break;
+    }
+    *slash = 0;
+  }
+  rmdir(long_root);
 
   /* The position helper the report uses to name a step. */
   check("a chain path answers its 1-based position",

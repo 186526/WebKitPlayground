@@ -97,6 +97,7 @@ static const char *image_path(u32 index) {
 #define jailbreak_tree_component "/procursus"
 
 extern char *realpath(const char *path, char *resolved);
+extern void free(void *memory);
 
 /* The last component of a path, which is the name a replacement could not
    change: /var/jb/Library/Frameworks/WebKit.framework/WebKit and its preboot
@@ -126,9 +127,57 @@ static bool span_equals(const char *text, usize length, const char *literal) {
 
 /* True when `tree` is the preboot form of `rooted`: `rooted` begins with
    /var/jb, and `tree` is /private/preboot/<uuid>/<name>/procursus followed by
-   everything of `rooted` after /var/jb. The component before the shared tail is
-   compared by name, so /private/preboot/x/y/procursus-foo does not answer for
-   it. */
+   everything of `rooted` after /var/jb. This is a shape rule over the device's
+   preboot layout, not an identity check: /private/preboot/DEADBEEF/dopamine-X
+   and the real root both have five components, and the segment that tells them
+   apart is the uuid one. It is held to the preboot volume UUID form measured on
+   the device, 96 uppercase hex digits, so the short DEADBEEF stand-in and a
+   missing or extra directory are refused. Two trees that both carry a 96-digit
+   uuid and the same <name> are still indistinguishable here, which is why
+   same_image_path runs realpath after this; that tier settles identity whenever
+   the symlink resolves, and this one is what remains for a sandbox that refuses
+   to resolve it. Nothing here reads the filesystem. */
+
+#define preboot_uuid_length 96
+
+/* True when tree[0, componentStart) is exactly five non-empty components
+   ("private", "preboot", <uuid>, <name>) and the uuid one is 96 hex digits. */
+
+static bool preboot_has_uuid_root(const char *tree, usize componentStart) {
+  usize starts[5];
+  usize lengths[5];
+  usize found = 0;
+  usize start = 0;
+  bool inComponent = false;
+  for (usize index = 0; index <= componentStart; index++) {
+    bool separator = index == componentStart || tree[index] == '/';
+    if (separator) {
+      if (inComponent) {
+        if (found == 5) {
+          return false;
+        }
+        starts[found] = start;
+        lengths[found] = index - start;
+        found++;
+        inComponent = false;
+      }
+    } else if (!inComponent) {
+      inComponent = true;
+      start = index;
+    }
+  }
+  if (found != 4 || lengths[2] != preboot_uuid_length) {
+    return false;
+  }
+  for (usize index = starts[2]; index < starts[2] + lengths[2]; index++) {
+    char digit = tree[index];
+    bool hex = (digit >= '0' && digit <= '9') || (digit >= 'A' && digit <= 'F');
+    if (!hex) {
+      return false;
+    }
+  }
+  return true;
+}
 
 static bool preboot_form_of(const char *tree, const char *rooted) {
   usize rootedLength = text_length(rooted);
@@ -148,17 +197,21 @@ static bool preboot_form_of(const char *tree, const char *rooted) {
     return false;
   }
   usize componentStart = treeLength - tailLength - componentLength;
-  return span_equals(tree + componentStart, componentLength, jailbreak_tree_component) &&
+  return preboot_has_uuid_root(tree, componentStart) &&
+         span_equals(tree + componentStart, componentLength, jailbreak_tree_component) &&
          text_equal(tree + (treeLength - tailLength), tail);
 }
 
 /* The path with its symlinks resolved, or the literal text when the file is not
-   there to resolve. */
+   there to resolve. realpath is asked to allocate: the buffer it writes into is
+   PATH_MAX bytes, which is 1024 on Darwin but 4096 on glibc, so a fixed stack
+   buffer sized for the device overflows in the host build. */
 
 static void resolved_path(const char *path, char *out, usize capacity) {
-  char resolved[image_path_capacity];
-  if (realpath(path, resolved) != NULL) {
+  char *resolved = realpath(path, NULL);
+  if (resolved != NULL) {
     text_copy(out, resolved, capacity);
+    free(resolved);
     return;
   }
   text_copy(out, path, capacity);

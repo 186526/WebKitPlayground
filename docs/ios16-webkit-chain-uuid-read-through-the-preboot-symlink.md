@@ -84,7 +84,7 @@ static const void *image_header_at(const char *path) {
 
 `text_equal` 是逐字节的 `strcmp` 语义（`src/textkit.c`）。`name` 来自 `dladdr` 的 `dli_fname`，也就是第 2.2 节那张表里的登记路径；`path` 来自 `load_chain_paths[]`，也就是第 2.1 节的 `/var/jb/...`。**两串从 `/var/jb` 与 `/private` 开始就不同，七次循环七次不等，`image_header_at` 对每一步都返回 `NULL`，`run_step` 于是不写 uuid——留下空字符串。**
 
-这条结论两端都有设备读数：第 2.1 节是 `dlopen` 收到的文本与 `realpath` 的解析结果，第 2.2 节是 dyld 实际登记的路径。修复后的反向验证见第 5.3 节：同一段代码、同一个进程形态下七步 uuid 全部非空，且与 `image list` 的七项逐条相同。**修复前后各测一次，这是对照实验，不是单次观察。**
+这条结论两端都有设备读数：第 2.1 节是 `dlopen` 收到的文本与 `realpath` 的解析结果，第 2.2 节是 dyld 实际登记的路径。修复后的反向验证见第 5.3 节：同一段代码、同一个进程形态下七步 uuid 全部非空，且与 `image list` 的七项逐条相同。**修复前后各测一次，这是对照实验，不是单次观察。** 第 5.3 节那份读数对应 `f36bf4f` 那一版；本轮之后收紧的 preboot 根形状校验与 `realpath(path, NULL)` 只有主机证据，见第 5.2 节开头。
 
 ### 2.4 为什么当初没发现
 
@@ -124,18 +124,20 @@ static bool same_image_path(const char *recorded, const char *requested) {
 三层各自的理由：
 
 1. **文本相等。** `/System` 的登记项是 `/System/...`，请求也是 `/System/...`；jailbreak 根是真目录的宿主（rootful 的 `/Library/Frameworks/...`）也走这一层。这一层不做任何系统调用。
-2. **`preboot_form_of`：纯字符串规则。** `requested` 以 `/var/jb` 开头，`recorded` 以 `/private/preboot/` 开头，两者的尾部（`/var/jb` 之后、`/private/preboot/<uuid>/<name>/procursus` 之后的部分）逐字节相同，且 `procursus` 那个路径分量按名字相等比较。这一层不看文件系统，所以在沙箱拒绝解析符号链接的进程里仍然成立；它也正是第 2.1、2.2 节两条实测字符串的关系。
-3. **`realpath` 解析后相比。** 覆盖其它形态的符号链接（例如把某个 framework 目录再链一次）。文件不存在时退回字面量文本——`/System/Library/Frameworks/WebKit.framework/WebKit` 在本设备上不存在（走共享缓存，见第 5.2 节），这一层对它不起作用，但第 1 层已经答了 `true`。
+2. **`preboot_form_of`：纯字符串的根形状规则。** `requested` 以 `/var/jb` 开头，`recorded` 以 `/private/preboot/` 开头；`procursus` 之前的路径分量必须恰好四段（`private`、`preboot`、`<uuid>`、`<name>`），其中 `<uuid>` 必须是 96 位大写十六进制，与设备 preboot 卷目录名同形；`procursus` 按名字相等比较，尾段逐字节相同。这一层不看文件系统，所以在沙箱拒绝解析符号链接的进程里仍然成立。
+   - 组件数量本身区分不出 preboot 根：`/private/preboot/DEADBEEF/dopamine-X/procursus` 与设备的真实路径都是 `private/preboot/<x>/<y>/procursus` 五段，设备上 `/private/preboot` 里除 96 位 UUID 目录外只有 `Cryptexes`、`active`、`cryptex1`。因此判据落在 `<uuid>` 段的形式上。
+   - `<name>` 段无法用这两条字符串互相校验：`/var/jb` 里没有它的副本，`dopamine-OTHER` 配同一个 UUID 在形状规则下仍会命中。这一层只承诺形状，身份由第 3 层负责；符号链接无法解析时剩下的差别就只有形状。
+3. **`realpath` 解析后相比。** 覆盖其它形态的符号链接（例如把某个 framework 目录再链一次），也是唯一能把「同一 UUID 下另一个树名」区分开的一层。文件不存在时退回字面量文本——`/System/Library/Frameworks/WebKit.framework/WebKit` 在本设备上不存在（走共享缓存，见第 5.2 节），这一层对它不起作用，但第 1 层已经答了 `true`。
 
-**文件名先行**是性能与误判两方面的需要：七个镜像名字互不相同，一个进程里同名镜像只有一个，所以第 2、3 层只会在「名字对得上」的候选上发生。第 2 层还要比较尾部，`/private/preboot/x/y/procursus-not/...` 这类近似目录因此不会命中，`tests/load_chain_test.c` 有一条用例钉住这一点。
+**文件名先行**是性能与误判两方面的需要：七个镜像名字互不相同，一个进程里同名镜像只有一个，所以第 2、3 层只会在「名字对得上」的候选上发生。第 2 层还要比较尾部，`/private/preboot/x/y/procursus-not/...` 这类近似目录因此不会命中，`tests/load_chain_test.c` 有对应用例钉住这一点。
 
-**`realpath` 的声明是就地写的**（`extern char *realpath(const char *path, char *resolved);`），与 `dyld_lookup.h` 声明 `dladdr` 的做法一致：dylib 不带 SDK 编译（arm64 切片用 `-nostdinc`），`<stdlib.h>` 里的声明拿不到。实测设备上 libSystem 导出 `realpath`（`ctypes.CDLL(None).realpath` 可取到），arm64e 切片的 `llvm-nm -u` 里也有 `_realpath` 一条弱导入，`-undefined dynamic_lookup` 允许它。
+**`realpath` 的第二参数传 `NULL`，由 libc 分配、用完 `free`。** 固定栈缓冲不是跨平台安全的：Darwin 的 `PATH_MAX` 是 1024，glibc 是 4096，按设备尺寸开的 1024 字节缓冲在主机上会被写出界（ASan 报 `stack-buffer-overflow`）。传 `NULL` 后缓冲区与平台一致，`resolved_path` 里只需要 `extern char *realpath(const char *path, char *resolved);` 与 `extern void free(void *memory);` 两行声明，与该文件声明 `dladdr` 的 `-nostdinc` 写法一致。
 
 ---
 
 ## 四、主机测试
 
-`tools/idevice-webkit/tests/load_chain_test.c` 新增六条用例，全部通过（`tests/run.sh` 退出 0，零 `FAIL`，ASan/UBSan 运行无报告）：
+`tools/idevice-webkit/tests/load_chain_test.c` 相对 `e981736` 新增 14 条用例（基线 21 条，现 36 条），相对 `45b035c` 新增 6 条。全部通过：`load_chain_test` 单独 36 条 `pass`、rc=0，ASan 构建同样 36 条、零报告；`tests/run.sh` 在 clang 19.1.7 下退出 0、零 `FAIL`、409 条 `pass`，`sanitizer build: no report, exit 0`。
 
 | 用例 | 钉住的结论 |
 | --- | --- |
@@ -144,7 +146,16 @@ static bool same_image_path(const char *recorded, const char *requested) {
 | `every preboot-recorded step reports a uuid, not the empty string` | 七步逐一非空 |
 | `a preboot lookalike directory does not answer for the /var/jb path` | `.../procursus-not` 不命中，`procursus` 按名字比较 |
 | `the device's two names for WebKit are the same file` | 用第 2.1、2.2 节的真实字符串双向调用 `same_image_path`，结果为真 |
+| `the device's preboot root is matched by its 96-digit uuid segment` | 真实路径的 uuid 段是 96 位十六进制，形状校验通过 |
+| `a preboot root spelled with a short uuid is a different file` | `/private/preboot/DEADBEEF/dopamine-X/procursus` 不命中；它与真实根的组件数相同，区分它的是 uuid 段形式 |
+| `a preboot root with the device uuid but another tree name passes the shape rule` | 显式钉住这一层的上限：`<name>` 段无法从两条字符串互校，身份由 `realpath` 层负责 |
+| `a preboot root with a non-hex uuid segment is a different file` | uuid 段出现 `G` 等非十六进制字符即不命中 |
+| `a preboot root one directory short does not answer for the /var/jb path` | 缺 `<name>` 一段时组件数不足四，不命中 |
+| `the long-path fixture resolves past the old stack buffer` | 在 `TMPDIR` 下真的建出 8 层目录，`realpath` 结果超过 1024 字节，原栈缓冲装不下 |
+| `a resolved path longer than the old stack buffer comes back as its prefix` | 对上述真实路径调 `resolved_path`：不溢出，结果等于调用方缓冲容量内的输入前缀 |
 | `a preboot name with one more path component…`、`…another component of the shared tail…`、`a /System record is not the /var/jb file of the same name` | 三条反例：多一段目录、尾段名字不同、`/System` 与 `/var/jb` 同名文件，都不相等 |
+
+`resolved_path` 那条用例做过变异验证：把 `resolved_path` 换回 1024 字节栈缓冲实现，用同一份测试文件编译，ASan 下报 `ERROR: AddressSanitizer: stack-buffer-overflow`、`WRITE of size 2072`，栈帧是 `realpath` ← `resolved_path` ← `load_chain_test.c` 的调用点，两条长路径用例均 `FAIL`；换回修复版后 36 条全 `pass`。用例确实能失败于它命名的缺陷。
 
 夹具的登记路径是拼出来的（`device_preboot_prefix` + `/var/jb` 之后的部分），前缀是一个变量，反例用例把它换成近似值；uuid 用 `tests/load_chain_test.c` 里既有的 18.3 WebKit 头（`787DFAB1-...`），因为这条用例只关心「读到了哪个头」，不关心设备这一代是哪个版本。
 
@@ -182,6 +193,13 @@ Architectures in the fat file: sign/WebSafeWebKitFilter.fat.dylib are: arm64 arm
 产物 170544 字节。
 
 ### 5.2 安装
+
+**本节到第 5.3 节的设备读数对应的是 `f36bf4f` 那一版源码，不是当前分支 tip。** 两条 P2 修复（`realpath(path, NULL)` 与 `preboot_has_uuid_root`）在 `f36bf4f` 与 `45b035c` 里都不存在，它们是后来单独提交到 `feat/r15-inner-chain-uuid-realpath2` 上的。因此：
+
+- 七步 uuid 全部非空、以及第 7 步 `3C7CFBA2-...`，证明的是**上一版 `same_image_path`**（文本相等、`preboot_form_of` 旧形状、`realpath` 1024 缓冲三层）在设备上有效。
+- 收紧后的 `preboot_form_of`（uuid 段必须是 96 位大写十六进制）**没有设备读数**，只有主机用例，其中包含设备实测的两条真实字符串（`the device's preboot root is matched by its 96-digit uuid segment`、`the device's two names for WebKit are the same file`）。
+- `realpath(path, NULL)` 同样只有主机证据：设备上旧实现（1024 字节栈缓冲）本来就符合 Darwin `PATH_MAX`，这次改动不改变设备行为。
+- 本轮没有重装：设备锁屏，安装需要提权。要在设备上取得对应当前源码的读数，需按第 5.1 节重建后再走一遍本节流程，装完的 sha256 会与下面这个不同。
 
 安装位置 `/var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib` 属于 `root:wheel`，目录 `/var/jb/usr/lib/TweakInject` 是 `drwxr-xr-x root wheel`，`mobile` 无写权限，`sudo -n` 返回 `sudo: a password is required`。这次安装由塔执行，命令形状就是下面这条；本 worker 没有提权口令，没有自行安装。
 
