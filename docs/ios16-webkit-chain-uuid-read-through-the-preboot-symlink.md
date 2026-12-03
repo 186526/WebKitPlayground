@@ -155,9 +155,9 @@ static bool same_image_path(const char *recorded, const char *requested) {
 | `a resolved path longer than the old stack buffer comes back as its prefix` | 对上述真实路径调 `resolved_path`：不溢出，结果等于 `realpath` 实际返回值在 1023 字节内的前缀，而不是拼出来的那条文本 |
 | `a preboot name with one more path component…`、`…another component of the shared tail…`、`a /System record is not the /var/jb file of the same name` | 三条反例：多一段目录、尾段名字不同、`/System` 与 `/var/jb` 同名文件，都不相等 |
 
-`resolved_path` 那条用例做过变异验证：把 `resolved_path` 换回 1024 字节栈缓冲实现，用同一份测试文件编译，ASan 下报 `ERROR: AddressSanitizer: stack-buffer-overflow`、`WRITE of size 1571`，栈帧是 `realpath` ← `resolved_path` ← `load_chain_test.c` 的调用点；换回修复版后 36 条全 `pass`、零报告。用例确实能失败于它命名的缺陷。
+`resolved_path` 那条用例做过变异验证：把 `resolved_path` 换回 1024 字节栈缓冲实现，用同一份测试文件编译，ASan 下报 `ERROR: AddressSanitizer: stack-buffer-overflow`，栈帧是 `realpath` ← `resolved_path` ← `load_chain_test.c` 的调用点；换回修复版后 36 条全 `pass`、零报告。用例确实能失败于它命名的缺陷。报出的写入长度随夹具路径长度变化（多次测得 1571 至 1579 字节），结论不变。
 
-同一条用例在两个环境各跑一次，结果相同：`TMPDIR` 未设置（回落到 `/tmp`）与 `TMPDIR` 指向一个无符号链接的真实目录都是 36 条 `pass`、0 `FAIL`。`TMPDIR` 经一层符号链接、以及以 `/` 结尾再经符号链接，也各测一次，均 36 条 `pass`；期望值取自 `realpath` 的实际返回值而不是拼出来的文本，所以在这些形态下都成立。`TMPDIR` 不可写时两条打印跳过原因，不计为失败。
+同一条用例在两个环境各跑一次，结果相同：`TMPDIR` 未设置（回落到 `/tmp`）与 `TMPDIR` 指向一个无符号链接的真实目录都是 36 条 `pass`、0 `FAIL`。`TMPDIR` 经一层符号链接、以及以 `/` 结尾再经符号链接，也各测一次，均 36 条 `pass`；期望值取自 `realpath` 的实际返回值而不是拼出来的文本，所以在这些形态下都成立。`TMPDIR` 不可写（例如本机的 `/var/run`，`drwxr-xr-x root root`）时，只有 `the long-path fixture resolves past the old stack buffer` 一条打印 `skip: TMPDIR is not writable`，后面的 `a resolved path longer than the old stack buffer comes back as its prefix` 因为夹具没有建出来而整段不执行，既不打印也不计入；实测读数 34 条 `pass` + 1 条 skip + 0 `FAIL`、rc=0。
 
 夹具的登记路径是拼出来的（`device_preboot_prefix` + `/var/jb` 之后的部分），前缀是一个变量，反例用例把它换成近似值；uuid 用 `tests/load_chain_test.c` 里既有的 18.3 WebKit 头（`787DFAB1-...`），因为这条用例只关心「读到了哪个头」，不关心设备这一代是哪个版本。
 
@@ -201,11 +201,20 @@ Architectures in the fat file: sign/WebSafeWebKitFilter.fat.dylib are: arm64 arm
 - 七步 uuid 全部非空、以及第 7 步 `3C7CFBA2-...`，证明的是**上一版 `same_image_path`**（文本相等、`preboot_form_of` 旧形状、`realpath` 1024 缓冲三层）在设备上有效。
 - 收紧后的 `preboot_form_of`（uuid 段必须是 96 位大写十六进制）**没有设备读数**，只有主机用例，其中包含设备实测的两条真实字符串（`the device's preboot root is matched by its 96-digit uuid segment`、`the device's two names for WebKit are the same file`）。
 - `realpath(path, NULL)` 同样只有主机证据：设备上旧实现（1024 字节栈缓冲）本来就符合 Darwin `PATH_MAX`，这次改动不改变设备行为。
-- 本轮没有重装：设备锁屏，安装需要提权。要在设备上取得对应当前源码的读数，需按第 5.1 节重建后再走一遍本节流程，装完的 sha256 会与下面这个不同。
+- 本轮（round-5 文档修订）没有重装，也没有再动设备：安装与回滚都需要提权，设备锁屏时做不了。要在设备上取得对应当前源码的读数，需按第 5.1 节重建后再走一遍本节流程，装完的 sha256 会与下面任何一个都不同。
 
-安装位置 `/var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib` 属于 `root:wheel`，目录 `/var/jb/usr/lib/TweakInject` 是 `drwxr-xr-x root wheel`，`mobile` 无写权限，`sudo -n` 返回 `sudo: a password is required`。这次安装由塔执行，命令形状就是下面这条；本 worker 没有提权口令，没有自行安装。
+**设备当前状态：05:30 已回滚，live 文件是备份那一份。** 05:09 装上的 `170544 / 2fca4e5f…` 那份构建在 Chrome 里触发了崩溃回归（细节见 `build-state.md`，本任务不重复调查），塔在 05:30 把它换回安装前的备份。因此：
 
-装完的读数（塔在设备上读，本 worker 复核一致）：
+| 状态 | 路径 | 字节 | sha256 | 时间 |
+| --- | --- | --- | --- | --- |
+| **当前 live** | `/var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib` | 170464 | `f4340c9c…` | Dec 3 07:29 |
+| 历史（05:09–05:30） | 同上，已被覆盖 | 170544 | `2fca4e5f…` | Dec 3 05:09 |
+
+live 的 sha256 与本节末尾「原文件备份」那一行逐位相同，也就是设备现在跑的是安装前的原件。第 5.3 节 05:15 的七步 uuid 读数取自历史那份（05:09–05:30 期间 live），不是当前 live 文件的读数。塔在 08:36 复读设备确认了上表 live 一行。
+
+安装位置 `/var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib` 属于 `root:wheel`，目录 `/var/jb/usr/lib/TweakInject` 是 `drwxr-xr-x root wheel`，`mobile` 无写权限，`sudo -n` 返回 `sudo: a password is required`。05:09 那次安装与 05:30 的回滚都由塔执行；本 worker 没有提权口令，没有自行安装。
+
+**历史读数：05:09 装上的那份，05:30 已回滚，不在设备上。** 下面是塔在设备上读、本 worker 复核一致的读数，对应上表的「历史」一行：
 
 ```
 -rwxr-xr-x 1 root wheel 170544 Dec  3 05:09 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib
@@ -234,6 +243,8 @@ ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documen
 ```
 
 ### 5.3 读数：修复后七步的 uuid
+
+**本节读数取自 05:09–05:30 的 live 文件（`170544 / 2fca4e5f…`，对应 `f36bf4f` 那版源码），05:30 已回滚，不是设备当前 live 文件的读数。** 当前的 live 文件是安装前的备份，见第 5.2 节的状态表。
 
 装好之后重启一次 Chrome（`killall -9 Chrome`，再 `uiopen "googlechrome://open?url=http://127.0.0.1/"`），因为已在运行的进程里那份 dylib 是旧的、构造函数不会再跑一遍；随后读 plist。2026-12-03 05:15 的 `com.websafe.idevice.plist` 原文（`bundleId = com.google.chrome.ios`，`timestamp = 1796246133`，`chainLoaded = 7`，`chainStopped = 0`）：
 
