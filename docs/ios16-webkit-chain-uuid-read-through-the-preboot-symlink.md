@@ -151,7 +151,7 @@ static bool same_image_path(const char *recorded, const char *requested) {
 | `a preboot root with the device uuid but another tree name passes the shape rule` | 显式钉住这一层的上限：`<name>` 段无法从两条字符串互校，身份由 `realpath` 层负责 |
 | `a preboot root with a non-hex uuid segment is a different file` | uuid 段出现 `G` 等非十六进制字符即不命中 |
 | `a preboot root one directory short does not answer for the /var/jb path` | 缺 `<name>` 一段时组件数不足四，不命中 |
-| `the long-path fixture resolves past the old stack buffer` | 在 `TMPDIR`（未设置时用 `/tmp`）下逐层 `mkdir`，直到 `realpath` 结果超过 1024 字节；Darwin 的 `PATH_MAX` 就是 1024、建不出这种链，或 `TMPDIR` 不可写时，这一条打印跳过原因而不是失败 |
+| `the long-path fixture resolves past the old stack buffer` | 在 `TMPDIR`（未设置时用 `/tmp`）下逐层 `mkdir`，直到 `realpath` 结果超过 1024 字节；三种情况让夹具建不出来，各自打印跳过原因：Darwin 的 `PATH_MAX` 是 1024、`TMPDIR` 不可写、符号链接的解析结果超过主机 `PATH_MAX` 时 `realpath` 返回 `NULL` |
 | `a resolved path longer than the old stack buffer comes back as its prefix` | 对上述真实路径调 `resolved_path`：不溢出，结果等于 `realpath` 实际返回值在 1023 字节内的前缀，而不是拼出来的那条文本 |
 | `a preboot name with one more path component…`、`…another component of the shared tail…`、`a /System record is not the /var/jb file of the same name` | 三条反例：多一段目录、尾段名字不同、`/System` 与 `/var/jb` 同名文件，都不相等 |
 
@@ -159,7 +159,9 @@ static bool same_image_path(const char *recorded, const char *requested) {
 
 报出的写入长度是 `realpath` 解析结果长度加一，不是夹具拼出来的文本长度。夹具按文本长度停手（每层加 251 字节，超过 1536 即停），而 `TMPDIR` 经符号链接时解析结果可以比字面更短或更长，写入量随解析长度移动，而不是随文本长度移动。本机实测（clang 23.1.6 与 19.1.7 读数一致）：`TMPDIR` 指向真实目录时，把宽度从 1 扫到 255，写入量 1538 至 1788；`TMPDIR` 未设置（回落到 `/tmp`，宽 4）是 1785，`TMPDIR=/var/tmp`（宽 8）是 1538，指向一条宽 50 的真实目录是 1580。`TMPDIR` 经符号链接、目标为 `/tmp` 时解析结果比字面短，字面 510 字节起低到 1260；符号链接指向一条更长的真实目录时解析结果变长，目标宽 1500 是 3029、2555 是 4084、2560 是 4089。目录名里带 pid，pid 位数不同会让同一 `TMPDIR` 的读数差几个字节。结论不变：所有实测形态都超过原 1024 字节缓冲，最小值 1260。
 
-同一条用例在两个环境各跑一次，结果相同：`TMPDIR` 未设置（回落到 `/tmp`）与 `TMPDIR` 指向一个无符号链接的真实目录都是 36 条 `pass`、0 `FAIL`。`TMPDIR` 经一层符号链接、以及以 `/` 结尾再经符号链接，也各测一次，均 36 条 `pass`；期望值取自 `realpath` 的实际返回值而不是拼出来的文本，所以在这些形态下都成立。符号链接只在解析结果不超出平台上限时成立：解析结果超过主机 `PATH_MAX`（4096）时 `realpath` 返回 `NULL` 并将 `errno` 置为 `ENAMETOOLONG`，夹具因此建不出来，两条长路径用例报 `FAIL` 而不是跳过，本机实测目标是宽 2565 的真实目录时 36 条 `pass`，宽 2570 时 34 条 `pass`、2 条 `FAIL`。`TMPDIR` 不可写（例如本机的 `/var/run`，`drwxr-xr-x root root`）时，只有 `the long-path fixture resolves past the old stack buffer` 一条打印 `skip: TMPDIR is not writable`，后面的 `a resolved path longer than the old stack buffer comes back as its prefix` 因为夹具没有建出来而整段不执行，既不打印也不计入；实测读数 34 条 `pass` + 1 条 skip + 0 `FAIL`、rc=0。
+同一条用例在两个环境各跑一次，结果相同：`TMPDIR` 未设置（回落到 `/tmp`）与 `TMPDIR` 指向一个无符号链接的真实目录都是 36 条 `pass`、0 `FAIL`。`TMPDIR` 经一层符号链接、以及以 `/` 结尾再经符号链接，也各测一次，均 36 条 `pass`；期望值取自 `realpath` 的实际返回值而不是拼出来的文本，所以在这些形态下都成立。
+
+三种情况让夹具建不出来，各自打印自己的跳过原因，前缀比较那条一律整段不执行、既不打印也不计入。Darwin 的 `PATH_MAX` 是 1024，建不出超过它的链，打印 `skip: PATH_MAX is 1024 on this platform`。`TMPDIR` 不可写（例如本机的 `/var/run`，`drwxr-xr-x root root`）时打印 `skip: TMPDIR is not writable`，实测 34 条 `pass` + 1 条 skip + 0 `FAIL`、rc=0。符号链接的解析结果超过主机 `PATH_MAX`（4096）时 `realpath` 返回 `NULL` 并把 `errno` 置为 `ENAMETOOLONG`，打印 `skip: realpath could not resolve the fixture (ENAMETOOLONG)`；本机实测目标是宽 2566 的真实目录时 36 条 `pass`，宽 2570 时 34 条 `pass` + 1 条 skip + 0 `FAIL`、rc=0，整套 `tests/run.sh` 在该形态下 rc=0、407 条 `pass`、0 `FAIL`、`sanitizer build: no report, exit 0`。
 
 夹具的登记路径是拼出来的（`device_preboot_prefix` + `/var/jb` 之后的部分），前缀是一个变量，反例用例把它换成近似值；uuid 用 `tests/load_chain_test.c` 里既有的 18.3 WebKit 头（`787DFAB1-...`），因为这条用例只关心「读到了哪个头」，不关心设备这一代是哪个版本。
 

@@ -412,9 +412,12 @@ int main(void) {
 
      The expectation is realpath's own answer, not the text built below: TMPDIR
      may be unset or reached through a symlink, and a compare against the built
-     text fails in both cases without anything being wrong. Darwin's PATH_MAX
-     is 1024, so a chain longer than 1024 bytes cannot be created there at all;
-     the two checks are skipped on that platform with the reason printed. */
+     text fails in both cases without anything being wrong. Three conditions
+     leave the fixture unbuildable or unresolvable, and each prints its own
+     reason: Darwin's PATH_MAX is 1024, so a chain past that cannot be created
+     there at all; TMPDIR may not be writable; and a symlinked TMPDIR can
+     resolve past the host PATH_MAX, where realpath answers NULL rather than
+     returning a path. */
 
   char long_root[512];
   const char *temp_root = getenv("TMPDIR");
@@ -453,6 +456,9 @@ int main(void) {
   } else if (!root_created) {
     printf("%-64s %s\n", "the long-path fixture resolves past the old stack buffer",
            "skip: TMPDIR is not writable");
+  } else if (resolved_truth == NULL) {
+    printf("%-64s %s\n", "the long-path fixture resolves past the old stack buffer",
+           "skip: realpath could not resolve the fixture (ENAMETOOLONG)");
   } else {
     check("the long-path fixture resolves past the old stack buffer", fixture_usable);
     char expected[image_path_capacity];
