@@ -8,6 +8,11 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 python="${PYTHON:-python3}"
+# CLANG may hold a command with spaces, as in build.sh, so the suites compile
+# with the same compiler the slice was built with. A host whose default clang
+# is newer trips -Wunused-but-set-global in file_writer_test.c, which is a
+# toolchain difference and not a defect in this tree.
+read -r -a clang_command <<<"${CLANG:-clang}"
 work="${TMPDIR:-/tmp}/idevice-webkit-test"
 mkdir -p "$work"
 rm -f "$work"/com.websafe.idevice.plist "$work"/com.websafe.idevice.ready \
@@ -135,14 +140,14 @@ echo "the report writer passes the file mode the variadic way pass"
 # is not a C symbol, so each answered NULL and no process was ever identified
 # as a host. This binary records dlsym the way the device answers it and holds
 # the method-name lookup and the typed msgSend wrappers apart from each other.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
   "$here/objc_runtime_test.c" "$here/../src/textkit.c" -o "$work/objc_runtime_test"
 "$work/objc_runtime_test"
 
 # The two handles this file hands to dlsym decide whether a lookup reaches the
 # process's own symbols or dies on an invalid handle, so they get their own
 # binary: test_main.c stubs the lookups whole and could not see either value.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
   "$here/dyld_lookup_test.c" -o "$work/dyld_lookup_test"
 "$work/dyld_lookup_test"
 
@@ -151,7 +156,7 @@ clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
 # for, and the report came back as 0504 because of it, so the writer sets the
 # mode on the descriptor as well; the compiler also refuses a fixed-arity
 # declaration of the variadic open.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
   "$here/file_writer_test.c" -o "$work/file_writer_test"
 "$work/file_writer_test"
 
@@ -159,7 +164,7 @@ clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
 # string. The host cases replace it, so the scan itself is checked here against
 # a synthetic image: which load command a segment is, how wide a section record
 # is, and that a section's address is a virtual address rather than a pointer.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
   "$here/macho_image_test.c" "$here/../src/macho_image.c" "$here/../src/textkit.c" \
   -o "$work/macho_image_test"
 "$work/macho_image_test"
@@ -171,7 +176,7 @@ clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
 # string rather than one byte. The shared-cache case also pins the rebasing the
 # device showed: a cache image's trie offset counts from the cache file, not the
 # image header.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
   "$here/shared_jsc_test.c" "$here/../src/shared_jsc.c" "$here/../src/macho_image.c" \
   "$here/../src/textkit.c" -o "$work/shared_jsc_test"
 "$work/shared_jsc_test"
@@ -179,7 +184,7 @@ clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" \
 # The seven-image chain is what the tweak does on the device, so it is held to
 # the order, the flags, the absolute paths and the stop-on-JavaScriptCore rule
 # on the host, with dlopen recorded instead of called.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
   "$here/load_chain_test.c" -o "$work/load_chain_test"
 "$work/load_chain_test"
 
@@ -188,17 +193,17 @@ clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
 # dylib_report_set_chain. It is checked here against hand-built load_result
 # values: a failure at step 1 has to record both its loaded=false and its error
 # text, and a step the chain never reached has to record neither.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here/fixtures" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here/fixtures" \
   "$here/report_chain_test.c" -o "$work/report_chain_test"
 "$work/report_chain_test"
 
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" -I"$here/fixtures" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" -I"$here" -I"$here/fixtures" \
   "$here/test_main.c" -o "$work/test_main"
 # -fno-sanitize=function: objc_msgSend is one address called through a pointer
 # of each method's own type, which the function sanitizer reports as a type
 # mismatch by design. Every other sanitizer check stays on, and the address,
 # bounds and alignment checks that matter for the message arguments are those.
-clang -std=c11 -g -fsanitize=address,undefined -fno-sanitize=function \
+"${clang_command[@]}" -std=c11 -g -fsanitize=address,undefined -fno-sanitize=function \
   -I"$here/../src" -I"$here" -I"$here/fixtures" "$here/test_main.c" -o "$work/test_asan"
 
 "$work/test_main"
@@ -206,7 +211,7 @@ clang -std=c11 -g -fsanitize=address,undefined -fno-sanitize=function \
 # The image claim is checked against recorders rather than a device: the seven
 # paths and their order, the stop-at-first-failure rule, and the jbctl spawn.
 # test_main.c stubs claim_images_run, so the sequence itself has no other test.
-clang -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
+"${clang_command[@]}" -std=c11 -Wall -Wextra -Werror -I"$here/../src" \
   "$here/claim_images_test.c" "$here/../src/textkit.c" -o "$work/claim_images_test"
 "$work/claim_images_test"
 
