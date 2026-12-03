@@ -758,6 +758,60 @@ def main(argv):
               "the refusal does not name the files it could not recover\n%s" % output)
     cases.append(case)
 
+    # 11c. resolve-then-write: when one of the three cannot be recovered, no
+    #      file may be replaced, and the gated gen/dyld leg must not run either.
+    #      This is the reviewer's repro: previous/ parks two libraries, the live
+    #      basebin.tc is the patched one, and no tar is supplied.
+    case = Case("rollback writes nothing when one file cannot be recovered")
+    root = Root(os.path.join(work, "case11c"))
+    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
+    root.put_factory("systemhook.dylib")
+    root.put_live_dyld(())
+    make_source_tar(root, hook_blob, system_blob, patched_tc)
+    code, _ = invoke(root)
+    case.held(code == 0, "the restore run did not succeed")
+    stale_old = signed_dyld(HOOK_NAMES, 0, b"\x77")
+    write(os.path.join(root.gen, "dyld.old"), stale_old)
+    live_before = {name: digest_of(open(root.live(name), "rb").read())
+                   for name in ("dyldhook_merge.arm64e.iOS16-17.dylib",
+                                "systemhook.dylib", "basebin.tc")}
+    gen_before = digest_of(open(os.path.join(root.gen, "dyld"), "rb").read())
+    code, output = invoke(root, "--rollback",
+                          env={"CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP": "1"})
+    case.held(code == 4, "exit %d, expected 4\n%s" % (code, output))
+    for name, digest in live_before.items():
+        case.held(digest_of(open(root.live(name), "rb").read()) == digest,
+                  "%s was replaced before the rollback knew it could finish" % name)
+    case.held(digest_of(open(os.path.join(root.gen, "dyld"), "rb").read()) == gen_before,
+              "the gated gen/dyld leg ran before the rollback knew it could finish")
+    case.held("rollback done" not in output,
+              "a refused rollback printed the success line\n%s" % output)
+    cases.append(case)
+
+    # 11d. the "already factory bytes" line: nothing parked, every live file
+    #      already at its factory value, so the run must exit 0 and write
+    #      nothing at all (not even a staging file).
+    case = Case("rollback is a no-op when every file already holds factory bytes")
+    root = Root(os.path.join(work, "case11d"))
+    root.put_factory("dyldhook_merge.arm64e.iOS16-17.dylib")
+    root.put_factory("systemhook.dylib")
+    write(root.live("basebin.tc"), factory_tc)
+    os.makedirs(root.staging, exist_ok=True)
+    live_before = {name: digest_of(open(root.live(name), "rb").read())
+                   for name in ("dyldhook_merge.arm64e.iOS16-17.dylib",
+                                "systemhook.dylib", "basebin.tc")}
+    staging_before = sorted(os.listdir(root.staging))
+    code, output = invoke(root, "--rollback")
+    case.held(code == 0, "exit %d, expected 0\n%s" % (code, output))
+    case.held(output.count("already holds the factory bytes") == 3,
+              "the run did not take the already-factory path for all three\n%s" % output)
+    for name, digest in live_before.items():
+        case.held(digest_of(open(root.live(name), "rb").read()) == digest,
+                  "%s changed on a no-op rollback" % name)
+    case.held(sorted(os.listdir(root.staging)) == staging_before,
+              "a no-op rollback wrote into staging")
+    cases.append(case)
+
     # 12. --check against a --jb that has no basebin must not exit 0: a mistyped
     #     root would otherwise pass the install gate in README step 3.
     case = Case("--check refuses a missing basebin")
