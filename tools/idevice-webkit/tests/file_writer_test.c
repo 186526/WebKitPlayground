@@ -89,6 +89,7 @@ int main(void) {
   bool written = write_file("/tmp/idevice-webkit-test/report.plist", body, 6);
 
   check("the write succeeds", written == 1);
+  check("the file is opened exactly once", open_calls == 1);
   check("the flags are the Darwin create-and-truncate set", last_flags == 0x601);
   check("the mode reaches the variadic call as 0644", last_mode == 0644);
   check("the descriptor's mode is set as well", fchmod_calls == 1);
