@@ -598,7 +598,7 @@ WebCore   LOAD_WEAK    /System/Library/PrivateFrameworks/WebCore.framework/Frame
 
 **这两份怎么进进程，与 framework 不同。** 它们的 install name 是绝对路径 `/System/Library/PrivateFrameworks/WebCore.framework/Frameworks/…`，而 18.3 的 `.xpc` 声明的 library 路径是 `/var/jb/usr/lib`（`DYLD_LIBRARY_PATH=/var/jb/usr/lib` 那条，另一条是死的 `@executable_path/..`）。dyld 对这类 install name 只取叶子名去 library 搜索列表里找，所以叶子命中与否取决于 `DYLD_LIBRARY_PATH`、不取决于 framework 目录。这与 `WebKit` 本体需要 `DYLD_FRAMEWORK_PATH` 是两条不同的路径。
 
-**五份 18.3 镜像都不带 `@rpath` 依赖，也不带 `LC_RPATH`。** 本次逐份解析：`WebKit` 54 条依赖、`WebCore` 50 条、`JavaScriptCore` 9 条、`WebGPU` 12 条、`WebKitLegacy` 22 条，`@rpath` 计数全为 0，`LC_RPATH` 计数全为 0。所以这一批产物只能靠绝对 install name 加环境变量解析，不存在「靠 rpath 自己找到」的可能；这一点与仓库重新打包的产物不同（那一版把依赖改写成 `@rpath` 并写了 `LC_RPATH`），两者不要混用同一套判据。
+**五份 18.3 镜像的 `LC_RPATH` 与 `@rpath` 边按批次不同，这一段记的是 2026-11-25 读到的那一批。** 该批是 `/var/jb/Library/Frameworks` 下的树（`WebKit` 50758784 字节，`LC_UUID 787DFAB1-4DE3-3568-9923-C9409791B728`），当时逐份解析得到 `WebKit` 54 条、`WebCore` 50 条、`JavaScriptCore` 9 条、`WebGPU` 12 条、`WebKitLegacy` 22 条，`@rpath` 计数全为 0，`LC_RPATH` 计数全为 0。**那组计数按任何单一约定都复现不出来**：2026-12-03 对同一路径用 `rabin2 -H` 重测，`load_dylib` 命令数依次为 52 / 49 / 8 / 11 / 21，把各镜像自己的 `LC_ID_DYLIB` 也算进去是 53 / 50 / 9 / 12 / 22；旧的 54 与两种约定都不符，后四个数取的是含 `LC_ID_DYLIB` 的口径，是一组混用。`LC_RPATH` 那条断言同样不成立于 2026-12-03 的设备读数：`WebKit`、`WebCore`、`WebGPU`、`WebKitLegacy` 各带两条（`/var/jb/Library/Frameworks` 与 `/var/jb/usr/lib`），只有 `JavaScriptCore` 没有 `LC_RPATH`；`WebKit` 的 52 条边里有 3 条是 `@rpath/`，靠的正是这两条 rpath 沿加载链命中同级 framework（读数与机制见 `docs/ios16-gpu-usr-lib-route-measurement.md` §4.2.1）。所以「只能靠绝对 install name 加环境变量解析」只对 `JavaScriptCore` 和写死 `/System/...` 的那类边成立，不能当成这五份的共同判据。这一段描述的始终是仓库重新打包、装在 `/var/jb` 的那一批，不是 18.3 的原始 dylib。
 
 ---
 
