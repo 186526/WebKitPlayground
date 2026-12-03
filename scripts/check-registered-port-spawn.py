@@ -16,7 +16,7 @@ PATCHES = Path(__file__).resolve().parents[1] / "patches"
 UI_PATCH = PATCHES / "ios18-xpc-registered-port-ui.patch"
 HELPER_PATCH = PATCHES / "ios18-xpc-registered-port-helper.patch"
 XPC_MAIN_PATCH = PATCHES / "ios18-public-sdk-xpc-main.patch"
-UI_PATCH_SHA256 = "be498a63b2abc9f79bf2b25c4e637b5a967c827074f410501f9b96fb1dca0f62"
+UI_PATCH_SHA256 = "322752fec0101b39cac46987522a2fd6080a6c452fc46ce3afa6442e8a879e29"
 HELPER_PATCH_SHA256 = "fc8c07cad82e9b0a90e6d2680e3098f1a7496362615c7207020ee185ce0e7907"
 XPC_MAIN_PATCH_SHA256 = "3558e61c0e1bf5f81d82bb8c15424ce98d3f11eddd5e9fb8f71d0a95537f0946"
 LAUNCH_BLOCK = '''     launchWithExtensionKit(*this, m_launchOptions.processType, m_client, WTFMove(handler));
@@ -44,14 +44,14 @@ LAUNCH_FUNCTION = '''bool ProcessLauncher::launchWithRegisteredPort(ASCIILiteral
 
     // No DYLD_* precondition. This spawns the stub at
     // /var/jb/Library/Frameworks/WebKit.framework/XPCServices/<name>.xpc/<name>, an arm64e
-    // executable that carries two LC_RPATH entries, /var/jb/Library/Frameworks and
-    // /var/jb/usr/lib, and depends on @rpath/WebKit.framework/WebKit, so dyld resolves the same
-    // 18.3 image through those rpaths whether or not the UI process exports DYLD_FRAMEWORK_PATH,
-    // __XPC_DYLD_FRAMEWORK_PATH or DYLD_LIBRARY_PATH. patches/ios18-public-sdk-xpc-main.patch
-    // adds the same two directories to the stub's link-time DYLD_FRAMEWORK_PATH and
-    // DYLD_LIBRARY_PATH load commands as a second, independent source. An earlier version
-    // refused to spawn unless all three variables were non-empty, which turned the ordinary
-    // UI-process environment, where Chrome carries none of them, into a launchd fallback.
+    // executable with two LC_RPATH entries (/var/jb/Library/Frameworks, /var/jb/usr/lib)
+    // and four LC_DYLD_ENVIRONMENT entries, depending on @rpath/WebKit.framework/WebKit;
+    // dyld resolves the same 18.3 image through those embedded paths whether or not the
+    // UI process exports DYLD_FRAMEWORK_PATH, __XPC_DYLD_FRAMEWORK_PATH or
+    // DYLD_LIBRARY_PATH. patches/ios18-public-sdk-xpc-main.patch adds the same two
+    // directories to the stub's link-time load commands as a second source. An earlier
+    // version refused to spawn unless all three variables were non-empty, returned true
+    // without spawning, so the launch failed with pid 0 and named XPC was unreachable.
 
     m_registeredPortListener = adoptOSObject(xpc_connection_create(nullptr, dispatch_get_main_queue()));
     if (!m_registeredPortListener)
