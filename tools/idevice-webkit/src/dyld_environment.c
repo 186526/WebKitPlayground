@@ -48,21 +48,42 @@ static void read_variable(char *out, const char *name) {
   text_copy(out, value == NULL ? "" : value, dyld_environment_capacity);
 }
 
-/* The last image whose path ends in the WebKit install path is kept. The table
-   is walked front to back and every match overwrites the one before it, so a
-   process that holds two of them reports the one dyld listed last: that is the
-   image a lookup resolves against, and it is the reading a reader needs to
-   compare with the helper's own. A single match and no match are the same walk,
-   which is why one rule covers both. */
+/* Every image whose path ends in the WebKit install path is written, in table
+   order, separated by a space. The walk does not pick one: which of two WebKit
+   images a lookup resolves depends on which one registered the install name
+   first, not on its position in the table. docs/ios16-framework-load-chain.md
+   records the measurement: loading the /var/jb copy with its /System identity
+   first makes a later /System request answer that same handle with an image
+   count of 1, and the reverse order yields two images with duplicate-class
+   warnings. Reporting the last match would have named the image that does not
+   own the identity in the second case, so the field states what the table
+   holds and leaves the resolution question to the other fields.
+
+   An empty string means no image ends in that path, which is the shape of a UI
+   process that has not asked for WebKit yet. A single match and no match are
+   the same walk, which is why one rule covers both. */
 
 static void read_loaded_web_kit(char *out, usize capacity) {
+  usize used = 0;
+  out[0] = 0;
   u32 count = _dyld_image_count();
   for (u32 index = 0; index < count; index++) {
     const char *name = _dyld_get_image_name(index);
-    if (name != NULL && path_ends_with(name, web_kit_install_tail)) {
-      text_copy(out, name, capacity);
+    if (name == NULL || !path_ends_with(name, web_kit_install_tail)) {
+      continue;
     }
+    usize length = text_length(name);
+    if (length + 1 >= capacity) {
+      break;
+    }
+    if (used != 0 && used + 1 < capacity) {
+      out[used] = ' ';
+      used++;
+    }
+    text_copy(out + used, name, capacity - used);
+    used += length;
   }
+  out[used] = 0;
 }
 
 void dyld_environment_read(dyld_environment_result *result) {

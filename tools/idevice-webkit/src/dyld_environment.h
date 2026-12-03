@@ -31,9 +31,13 @@ typedef struct dyld_environment_result {
      the process does not carry, which is the shape a host started by launchd
      has, and is itself a reading rather than a failure. */
   char value[dyld_environment_variable_count][dyld_environment_capacity];
-  /* dyld's own name for the WebKit image this process holds, taken from the
-     tail of each image path. Empty when no image ends in that path, which is
-     the shape of a UI process that has not asked for WebKit yet. */
+  /* dyld's own names for every WebKit image this process holds, taken from the
+     tail of each image path and written in table order, separated by a space.
+     Two entries are the shape a process has when a /System and a /var/jb copy
+     are both loaded; which one a lookup resolves is not decided by this order,
+     so the field lists them rather than choosing. Empty when no image ends in
+     that path, which is the shape of a UI process that has not asked for WebKit
+     yet. */
   char loaded_web_kit_path[dyld_environment_capacity];
 } dyld_environment_result;
 

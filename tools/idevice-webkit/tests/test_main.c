@@ -1285,8 +1285,8 @@ int main(void) {
      that: a host that inherited a variable reports the inherited text, and a
      host that inherited nothing reports the empty string rather than a value
      the tweak made up. The third case is the one the device run needs: when two
-     images both end in the WebKit install path, the walk reports the one dyld
-     listed last, because that is the image a lookup resolves against. */
+     images both end in the WebKit install path, both are reported in table
+     order, because position does not decide which one a lookup resolves. */
 
   prepare(safari, installed_self, 1);
   setenv("DYLD_FRAMEWORK_PATH", "/var/jb/Library/WebKitOverride", 1);
@@ -1337,9 +1337,12 @@ int main(void) {
                value[0] == 0);
   }
 
-  /* Two WebKit images: the system one first, the /var/jb one last. The walk
-     keeps the last match, so the report names the generation a lookup resolves
-     against rather than the first one the table happens to list. */
+  /* Two WebKit images: the system one first, the /var/jb one last. Both are
+     reported in table order, separated by a space, because which one a lookup
+     resolves against depends on which registered the install name first rather
+     than on its position here (docs/ios16-framework-load-chain.md records the
+     reverse-order measurement). Picking the last would name the wrong image in
+     that case. */
 
   prepare(safari, installed_self, 1);
   fake_image_name_add("/System/Library/Frameworks/WebKit.framework/WebKit");
@@ -1351,9 +1354,11 @@ int main(void) {
   report = read_report(idevice_webkit_report_path);
   {
     char value[plist_value_capacity];
-    expect("two WebKit images report the one listed last",
+    expect("two WebKit images are both reported in table order",
            report != NULL && field_value(report, "loaded_web_kit_path", value, sizeof(value)) &&
-               strcmp(value, "/var/jb/Library/Frameworks/WebKit.framework/WebKit") == 0);
+               strcmp(value,
+                      "/System/Library/Frameworks/WebKit.framework/WebKit"
+                      " /var/jb/Library/Frameworks/WebKit.framework/WebKit") == 0);
   }
 
   /* A process the filter matched but the host check rejected must not have its

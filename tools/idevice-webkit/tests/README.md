@@ -338,10 +338,13 @@ The dyld reading has its own cases. They require an inherited
 cleared variable to appear as the empty string, so a case fails if the tweak
 ever starts inventing values. `loaded_web_kit_path` is read through the image
 names the fixture supplies: a process holding no WebKit reports an empty path
-rather than a neighbour, and a process holding two WebKit images reports the one
-listed last. That last case is the one the device run needs, because the last
-entry is what a lookup resolves against. Breaking the install-path suffix turns
-exactly those two cases red.
+rather than a neighbour, and a process holding two WebKit images reports both,
+in table order, separated by a space. That last case is the one the device run
+needs, but it reports the pair rather than choosing: position in the table does
+not decide which image a lookup resolves, because the first image to register
+the install name owns it (`docs/ios16-framework-load-chain.md` records the
+reverse-order measurement). Breaking the install-path suffix turns exactly those
+two cases red.
 
 `test_main.c` reads the report's claim fields out of the written document rather
 than out of the record: a stub `claim_images_run` fills a `claim_result` with
