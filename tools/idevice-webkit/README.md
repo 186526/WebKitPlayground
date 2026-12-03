@@ -367,6 +367,17 @@ and the host check; a process that failed any of them returns before it loads
 anything. Inside such a process the sequence asks the gate first, so a
 hard-linked host is recorded as `claimSkipped` and loads nothing.
 
+The report also carries a dyld reading: `dyld_framework_path`,
+`xpc_dyld_framework_path`, `dyld_library_path` and `xpc_dyld_library_path` are
+the four search-path variables as this process inherited them — an empty string
+is a variable it does not carry — and `loaded_web_kit_path` is dyld's own name
+for the WebKit image the process holds, taken from the last image-table entry
+whose path ends in `/WebKit.framework/WebKit`. The tweak writes none of these
+variables: `docs/ios16-registered-port-dyld-guard.md` measured that each
+`/var/jb` `.xpc` stub closes its own dependency closure with two `LC_RPATH` and
+four `LC_DYLD_ENVIRONMENT` entries. The reading exists so the device side can
+tell whether a UI process is on the `/System` WebKit or the `/var/jb` one.
+
 The report carries the claim as six decision fields and three texts:
 `stage`, `claimSkipped`, `claimMarked`, `claimMarkStatus`, `claimLoaded` and
 `claimFailedIndex` are written immediately after the plist header, and

@@ -5,6 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The suite is compiled with -std=c11 and no feature macro, so Darwin's
+   <stdlib.h> hides the two POSIX environment calls the cases use to set up
+   and clear the variables the report reads. They are declared here the way
+   the dylib declares its libSystem calls. */
+
+extern int setenv(const char *name, const char *value, int overwrite);
+extern int unsetenv(const char *name);
+
 /* The dylib sources have no libc dependency, so they are compiled into the
    test directly; the fixtures provide the image table, the Info.plist lookup
    and the file writer in place of the device. */
@@ -21,6 +29,7 @@
 #include "../src/filter_match.c"
 #include "../src/load_chain.c"
 #include "../src/shared_jsc.c"
+#include "../src/dyld_environment.c"
 #include "../src/idevice_webkit.c"
 
 #include "../src/claim_images.h"
@@ -110,18 +119,28 @@ void *library_load_with_mode(const char *path, i32 mode) {
   return fake_framework_load();
 }
 
-/* The image table stays empty, so every step reports no gained image and no uuid.
-   That is the reading a device gives when dyld answers a load from something it
-   already had, and it keeps this file's cases about the report rather than about
-   the chain. */
+/* The table's length is the fixture's list, so the chain's before/after counts
+   stay equal — a load that adds no name gains no image — while the walk that
+   reads which WebKit this process holds has something to scan. A case that
+   wants an empty table leaves the list empty, which is the reading a device
+   gives when dyld answers a load from something it already had. */
 
 u32 _dyld_image_count(void) {
-  return 0;
+  return fake_image_name_count();
 }
 
 const void *_dyld_get_image_header(u32 index) {
   (void)index;
   return 0;
+}
+
+/* The reading of which WebKit this process holds walks the image table by name.
+   This file's table carries whatever a case puts in it through fake_image_name,
+   so a walk has a positive answer and, in one case, two answers to choose from.
+   The empty default is the shape of a process that has not asked for WebKit. */
+
+const char *_dyld_get_image_name(u32 index) {
+  return fake_image_name(index);
 }
 
 /* The shared-cache init asks for the cache range; an empty range means the
@@ -324,6 +343,19 @@ static usize report_file_length(const char *path) {
    in place of the executable inside it. */
 
 
+/* The dyld reading is a property of the process, so each case that reads it
+   starts from a known environment and a known image list: all four variables
+   cleared, so a case can tell a value the process inherited (which it then
+   sets itself) from one the code invented, and an empty image list. */
+
+static void reset_dyld_reading(void) {
+  unsetenv("DYLD_FRAMEWORK_PATH");
+  unsetenv("__XPC_DYLD_FRAMEWORK_PATH");
+  unsetenv("DYLD_LIBRARY_PATH");
+  unsetenv("__XPC_DYLD_LIBRARY_PATH");
+  fake_image_names_reset();
+}
+
 static void prepare_keeping_reports(const char *host, const char *self, int withWebKit) {
   fake_reset(host, withWebKit ? framework_path : 0, self);
 
@@ -335,6 +367,7 @@ static void prepare_keeping_reports(const char *host, const char *self, int with
   stage_reset();
   claim_runs = 0;
   claim_stub_failure = 0;
+  reset_dyld_reading();
 }
 
 /* A case starts a fresh process, so the files of the previous run are
@@ -347,6 +380,7 @@ static void prepare(const char *host, const char *self, int withWebKit) {
   remove(idevice_webkit_others_path);
   remove(idevice_webkit_marker_path);
 }
+
 
 static void add_bundle(const char *path, const char *identifier) {
   fake_bundle_add(path, identifier);
@@ -1243,6 +1277,100 @@ int main(void) {
     expect("  the decision fields are all inside the cut document",
            report != NULL && found_in(report, "\t<key>claimFailedIndex</key>"));
     remove(saturate_path);
+  }
+
+  /* The dyld reading. The tweak sets no environment variable — M269 measured
+     that the /var/jb .xpc stubs close their own dependency closure — so the
+     report's job here is to say what the process already had. Two cases hold
+     that: a host that inherited a variable reports the inherited text, and a
+     host that inherited nothing reports the empty string rather than a value
+     the tweak made up. The third case is the one the device run needs: when two
+     images both end in the WebKit install path, the walk reports the one dyld
+     listed last, because that is the image a lookup resolves against. */
+
+  prepare(safari, installed_self, 1);
+  setenv("DYLD_FRAMEWORK_PATH", "/var/jb/Library/WebKitOverride", 1);
+  setenv("__XPC_DYLD_LIBRARY_PATH", "/var/jb/Library/WebKitOverride/usr/lib", 1);
+  fake_image_name_add(safari);
+  fake_image_name_add("/private/preboot/UUID/dopamine-X/procursus/Library/Frameworks/WebKit.framework/WebKit");
+  list_host("/Applications/MobileSafari.app",
+            manifest_path_for("-Applications-MobileSafari.app-MobileSafari"),
+            "com.apple.mobilesafari");
+  idevice_webkit_start();
+  report = read_report(idevice_webkit_report_path);
+  {
+    char value[plist_value_capacity];
+    expect("the inherited framework path is reported, not a value the tweak wrote",
+           report != NULL && field_value(report, "dyld_framework_path", value, sizeof(value)) &&
+               strcmp(value, "/var/jb/Library/WebKitOverride") == 0);
+    expect("  a variable the process does not carry is reported as empty",
+           report != NULL && field_value(report, "xpc_dyld_framework_path", value, sizeof(value)) &&
+               value[0] == 0);
+    expect("  the inherited library path is reported the same way",
+           report != NULL && field_value(report, "xpc_dyld_library_path", value, sizeof(value)) &&
+               strcmp(value, "/var/jb/Library/WebKitOverride/usr/lib") == 0);
+    expect("  and the variable that was cleared stays empty",
+           report != NULL && field_value(report, "dyld_library_path", value, sizeof(value)) &&
+               value[0] == 0);
+    expect("  the WebKit image the process holds is named by dyld's own path",
+           report != NULL && field_value(report, "loaded_web_kit_path", value, sizeof(value)) &&
+               strcmp(value,
+                      "/private/preboot/UUID/dopamine-X/procursus/Library/Frameworks/WebKit.framework/WebKit") == 0);
+  }
+
+  /* A process that holds no WebKit leaves the field empty. This is the shape a
+     UI process has before its first WebKit request, and it must not read as a
+     match on some other image. */
+
+  prepare(chrome, installed_self, 1);
+  fake_image_name_add(chrome);
+  fake_image_name_add("/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore");
+  list_host("/var/containers/Bundle/Application/25D51062-B818-4434-94C6-1D163B9C6C06/stable.app",
+            manifest_path_for("-var-containers-Bundle-Application-25D51062-B818-4434-94C6-1D163B9C6C06-stable.app-Chrome"),
+            "com.google.chrome.ios");
+  idevice_webkit_start();
+  report = read_report(idevice_webkit_report_path);
+  {
+    char value[plist_value_capacity];
+    expect("a process holding no WebKit reports an empty path, not a neighbour",
+           report != NULL && field_value(report, "loaded_web_kit_path", value, sizeof(value)) &&
+               value[0] == 0);
+  }
+
+  /* Two WebKit images: the system one first, the /var/jb one last. The walk
+     keeps the last match, so the report names the generation a lookup resolves
+     against rather than the first one the table happens to list. */
+
+  prepare(safari, installed_self, 1);
+  fake_image_name_add("/System/Library/Frameworks/WebKit.framework/WebKit");
+  fake_image_name_add("/var/jb/Library/Frameworks/WebKit.framework/WebKit");
+  list_host("/Applications/MobileSafari.app",
+            manifest_path_for("-Applications-MobileSafari.app-MobileSafari"),
+            "com.apple.mobilesafari");
+  idevice_webkit_start();
+  report = read_report(idevice_webkit_report_path);
+  {
+    char value[plist_value_capacity];
+    expect("two WebKit images report the one listed last",
+           report != NULL && field_value(report, "loaded_web_kit_path", value, sizeof(value)) &&
+               strcmp(value, "/var/jb/Library/Frameworks/WebKit.framework/WebKit") == 0);
+  }
+
+  /* A process the filter matched but the host check rejected must not have its
+     reading written into the main report: the fields belong to a record that
+     names a host. This is the same shape as the claim cases above and reads the
+     file of the others. */
+
+  prepare(safari, installed_self, 1);
+  setenv("DYLD_FRAMEWORK_PATH", "/var/jb/Library/WebKitOverride", 1);
+  add_bundle("/Applications/MobileSafari.app", "com.apple.mobilesafari");
+  idevice_webkit_start();
+  report = read_report(idevice_webkit_others_path);
+  {
+    char value[plist_value_capacity];
+    expect("a host that failed the host check keeps its reading out of the main report",
+           read_report(idevice_webkit_report_path) == NULL && report != NULL &&
+               field_value(report, "dyld_framework_path", value, sizeof(value)) && value[0] == 0);
   }
 
   printf("\nfailures: %d\n", failures);
