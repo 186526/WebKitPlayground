@@ -1,11 +1,19 @@
 #!/var/jb/usr/bin/python3
-"""Recover the patched basebin after every boot and every userspace reboot.
+"""Recover the patched basebin for the current booted session.
 
-Dopamine deletes the whole `/var/jb/basebin` tree and re-extracts it from the
-tar inside its own app bundle on every jailbreak (DOBootstrapper.m:340-381),
-then recomposes `gen/dyld` from whatever `dyldhook_merge.*.dylib` is now on
-disk (DOJailbreaker.m:434).  So the patched state does not survive a re-jailbreak
-on its own.  This script puts it back, from a copy that jailbreak never touches.
+Dopamine deletes the whole `/var/jb/basebin` tree on every jailbreak
+(`DOBootstrapper.m:341`, unconditional) and re-extracts it from the tar inside
+its own app bundle (`:381`).  Only after that does `basebin_gen.m:112` read the
+`dyldhook_merge.*.dylib` that extraction just put back and `:153` merge it into
+`gen/dyld`; `DOJailbreaker.m:724` ends the flow with a userspace reboot, so this
+daemon's `RunAtLoad` start is strictly later.
+
+The consequence is the reachable end state, and this tool does not change it:
+`gen/dyld` is composed from the factory hook on every jailbreak, so it is factory
+on every boot and the WebKit override never activates through this path.  What
+this script restores is `systemhook.dylib` and `basebin.tc` for the session that
+is already running; the two dylibs it puts in `<JB>/basebin` are deleted before
+anything reads them.
 
 What it does on each run, in this order:
 
@@ -15,15 +23,15 @@ What it does on each run, in this order:
      from the member of `/var/mobile/Documents/basebin.tar`.  Only bytes whose
      SHA-256 equals the pinned digest are accepted.
   3. If `gen/dyld` does not carry the four `_MACHOMERGER_HOOK_` tokens as
-     `1 1 1 1`, run the rebuild tool (tools/basebin-restore/rebuild-gen-dyld.py)
-     and verify its output.  The rebuilt file is left in the staging directory.
-     Moving it over the live `gen/dyld` needs `--install-rebuilt-dyld`.
+     `1 1 1 1`, say so and stop.  Only with `--rebuild-dyld` does it run the
+     rebuild tool (tools/basebin-restore/rebuild-gen-dyld.py) and verify its
+     output; the rebuilt file is then left in the staging directory.  Moving it
+     over the live `gen/dyld` additionally needs `--install-rebuilt-dyld`.
 
 Step 3 stops at staging by default for a reason that is written out in README.md
 under "what this does not do": replacing `gen/dyld` while it is mapped is the
-mechanism behind the closed paths in `build-state.md`, and no device reading
-shows it is safe.  Restoring the two libraries is enough for the next jailbreak
-to recompose a patched dyld by itself.
+mechanism behind the panics in `build-state.md`, and this tool has no successful
+run of it.  A swap made with the switch lasts only until the next jailbreak.
 
 Every write goes through rename, never through an in-place overwrite of a file
 that may be mapped.  See "the five kernel panics" in README.md.
@@ -70,9 +78,12 @@ PATCHED_LIBRARIES = (
 )
 
 # `basebin.tc` is restored too.  Dopamine uploads this file as the basebin
-# trustcache and never recomputes it (DOJailbreaker.m:347-355), so leaving the
-# factory one beside a patched `systemhook.dylib` leaves that patched file with
-# no cdhash in the cache the kernel reads, and it does not load.
+# trustcache and never recomputes it (DOJailbreaker.m:347-355), so restoring the
+# two dylibs alone would leave the cache describing the factory files instead of
+# the ones on disk.  The restore keeps the pair consistent with what Dopamine
+# itself would upload; it is not measured to gate library loading on this device
+# (the composed `gen/dyld` carries Dopamine's `getAMFI` stub, and a tampered and
+# a never-signed dylib both mapped through DYLD_INSERT_LIBRARIES).
 #
 # The bytes here are NOT the `basebin.tc` from the patched tar.  That one
 # describes all 16 members of that tar, and restoring two of them beside it
@@ -119,6 +130,9 @@ TARGET_TUPLE = (1, 1, 1, 1)
 
 SIGNATURE_DATASIZE = 25600
 DYLD_ORIG_MIN_SIZE = 500000
+# A hung rebuilder must not hang the boot, so the call is bounded.  A rebuild
+# measured on this device is tens of seconds; the margin is for a slow card.
+REBUILD_TIMEOUT_SECONDS = 600
 
 LC_CODE_SIGNATURE = 0x1D
 CSSLOT_CODEDIRECTORY = 0x0
@@ -744,8 +758,13 @@ def build_staged_dyld(layout, journal, python_bin, rebuilder, resigner, dry_run)
     if dry_run:
         journal.line("dry run: not running the rebuild tool")
         return None
-    result = subprocess.run(command, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, universal_newlines=True)
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, universal_newlines=True,
+                                timeout=REBUILD_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise Refused(5, "the rebuild tool did not finish within %d seconds"
+                      % REBUILD_TIMEOUT_SECONDS)
     for line in (result.stdout or "").splitlines():
         journal.line("  rebuild| " + line)
     if result.returncode != 0:
@@ -780,11 +799,12 @@ def restore_libraries(layout, journal, state, tar_paths, dry_run, factory_tar):
     if not pending:
         return []
 
-    # The trustcache has to describe the patched systemhook before anything is
-    # replaced; otherwise the kernel keeps a cache naming a file that is not
-    # there and the patched systemhook is never trusted.  The cdhashes to expect
-    # are derived from the systemhook that will be on disk after this run, which
-    # is the pending one when it is being installed and the live one otherwise.
+    # The trustcache describes the patched systemhook that will be on disk after
+    # this run, so it is written in the same pass as the libraries.  The cdhashes
+    # to expect are derived from that systemhook, which is the pending one when
+    # it is being installed and the live one otherwise.  This keeps the cache
+    # consistent with the files Dopamine itself would upload; it is not measured
+    # to gate library loading (see the note above PATCHED_LIBRARIES).
     trustcache_blob = dict(pending).get(TRUSTCACHE_NAME)
     if trustcache_blob is None:
         trustcache_blob = read_file(layout.basebin_file(TRUSTCACHE_NAME))
@@ -849,18 +869,18 @@ def restore_libraries(layout, journal, state, tar_paths, dry_run, factory_tar):
 def live_dyld_swap_allowed(journal, what, staged=None):
     """True when the operator has explicitly opted into replacing the live dyld.
 
-    Replacing the file `/usr/lib/dyld` resolves to is the operation behind the
-    five panics in build-state.md 第十二轮 §3, so every path that does it - a
-    rebuild and a rollback alike - needs the same opt-in.
+    Replacing the file `/usr/lib/dyld` resolves to is the operation the four
+    pmap panics in build-state.md 第十二轮 §3 happened during, so every path that
+    does it - a rebuild and a rollback alike - needs the same opt-in.
     """
     if os.environ.get("CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP") == "1":
         return True
     journal.line("%s: REFUSED (3): replacing the file /usr/lib/dyld resolves to is "
-                 "the operation behind the five panics in build-state.md 第十二轮 §3 "
-                 "(four pmap_mark_page_as_ppl_page_internal at four different "
-                 "addresses, one initproc exited). This repository has no successful "
-                 "run of it, so gen/dyld is left as it is.%s To override, set "
-                 "CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1."
+                 "the operation the four pmap_mark_page_as_ppl_page_internal panics "
+                 "in build-state.md 第十二轮 §3 happened during (at four different "
+                 "addresses, alongside one initproc exited). This tool has not replaced "
+                 "that path successfully, so gen/dyld is left as it is.%s To override, "
+                 "set CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1."
                  % (what, " The verified rebuild stays at %s." % staged if staged else ""))
     return False
 
@@ -869,12 +889,11 @@ def install_rebuilt_dyld(layout, journal, staged, dry_run):
     """Swap the verified rebuild over the live gen/dyld, keeping the old one aside.
 
     Refused unconditionally unless CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1 is set
-    in the environment.  Every recorded attempt to put a different file at the
-    path `/usr/lib/dyld` resolves to - five kernel panics in nine minutes, four
-    of them `pmap_mark_page_as_ppl_page_internal: page still has mappings
-    @pmap_data.c:1101` (build-state.md, 第十二轮 §3).  Nothing in this repository
-    has a successful run of it, so the default is to refuse and the code below
-    stays as the mechanism, not as a supported operation.
+    in the environment.  Four `pmap_mark_page_as_ppl_page_internal: page still
+    has mappings @pmap_data.c:1101` panics happened during replacements of the
+    path `/usr/lib/dyld` resolves to (build-state.md, 第十二轮 §3), and this tool
+    has not replaced that path successfully, so the default is to refuse and the
+    code below stays as the mechanism, not as a supported operation.
     """
     if not live_dyld_swap_allowed(journal, "gen/dyld rebuild install", staged):
         raise Refused(3, "refusing to replace the live gen/dyld; see the line above")
@@ -927,17 +946,20 @@ def run_check(layout, journal, state, target_reached_code, libraries_only):
     """Report the four readings.  With `libraries_only`, only the restored files count.
 
     The default daemon restores the two dylibs and the recomputed trustcache and
-    deliberately leaves `gen/dyld` at the factory hooks until the next jailbreak
-    recomposes it, so requiring `1 1 1 1` on `gen/dyld` would make the install
-    gate fail on the very state it targets.  That is what `--libraries-only` is
-    for: it requires the three restored files, not the live dyld.
+    leaves `gen/dyld` at the factory hooks, which is where every boot composes
+    it, so requiring `1 1 1 1` on `gen/dyld` would make the install gate fail on
+    the very state it targets.  That is what `--libraries-only` is for: it
+    requires the three restored files, not the live dyld.
     """
     journal.line("jailbreak root %s%s"
                  % (layout.jb_root, " (libraries only)" if libraries_only else ""))
     for line in describe_state(state):
         journal.line(line)
     if not state.jailbroken:
-        return 0
+        journal.line("%s does not exist, so the target state cannot be shown to be "
+                     "in place; a mistyped --jb reads the same way"
+                     % layout.basebin)
+        return target_reached_code
     libraries_ok = all(state.library_ok(name) for name, _size, _sha in RESTORED_FILES)
     if libraries_only:
         return 0 if libraries_ok else target_reached_code
@@ -960,7 +982,7 @@ def run_restore(layout, journal, args, tar_paths):
         journal.line("restored %d library file(s): %s"
                      % (len(replaced), ", ".join(replaced)))
     else:
-        journal.line("both libraries already match the pinned patched build")
+        journal.line("the restored files already match the pinned patched build")
 
     if state.dyld_ok():
         journal.line("gen/dyld already carries hooks %s" % list(TARGET_TUPLE))
@@ -970,10 +992,11 @@ def run_restore(layout, journal, args, tar_paths):
         journal.line("gen/dyld has hooks %s, not %s; the rebuild step is off by default"
                      % (list(state.dyld_tuple) if state.dyld_tuple else "no file",
                         list(TARGET_TUPLE)))
-        journal.line("the two libraries are now the patched build, so the next jailbreak "
-                     "recomposes a patched gen/dyld by itself (DOJailbreaker.m:434) and "
-                     "uploads its cdhash to the DYLD trustcache. This boot keeps the "
-                     "factory dyld. Pass --rebuild-dyld to rebuild now.")
+        journal.line("gen/dyld is composed at every jailbreak from the factory hook "
+                     "DOBootstrapper.m:381 re-extracts, so it stays factory on every "
+                     "boot; the WebKit override does not activate through this path. "
+                     "This run restored systemhook.dylib and basebin.tc for the current "
+                     "session. Pass --rebuild-dyld to stage a rebuild now.")
         return 0
 
     python_bin = args.python
@@ -986,9 +1009,11 @@ def run_restore(layout, journal, args, tar_paths):
     journal.line("rebuilt dyld staged at %s" % staged)
 
     if not args.install_rebuilt_dyld:
-        journal.line("live gen/dyld left unchanged. Restoring the two libraries is "
-                     "enough for the next jailbreak to recompose a patched dyld "
-                     "(DOJailbreaker.m:434); this boot keeps the factory dyld. "
+        journal.line("live gen/dyld left unchanged. gen/dyld stays factory on every "
+                     "boot because the hook it is composed from is re-extracted by "
+                     "DOBootstrapper.m:381 before basebin_gen.m:112 reads it, so this "
+                     "staged rebuild does not make the override take effect; the "
+                     "library and trustcache restores do, for this session. "
                      "To swap now, rerun with --install-rebuilt-dyld.")
         return 0
 
@@ -1015,9 +1040,16 @@ def factory_tar_candidates(layout, explicit):
 def run_rollback(layout, journal, args):
     """Undo this tool's writes, using only renames, without a reboot.
 
-    `--dry-run` prints the same lines and writes nothing.  The `gen/dyld` leg is
-    gated on CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1 and leaves `gen/dyld.old` in
-    place, so a second rollback still has the copy it needs.
+    Two phases, the same shape as `restore_libraries`: every one of the three
+    files is resolved to a source before the first write, so a file that cannot
+    be recovered refuses the whole rollback instead of leaving the tree half
+    rolled back.  All three sources are held to the same pinned factory size and
+    digest — the parked copy in `previous/` is not trusted just because this
+    tool is the only thing that writes there — so a corrupted or foreign parked
+    file refuses the rollback rather than being installed.  `--dry-run` prints
+    the same lines and writes nothing.  The `gen/dyld` leg runs only after that
+    gate, is gated on CUSTOMBASEBIN_UNSAFE_LIVE_DYLD_SWAP=1, and leaves
+    `gen/dyld.old` in place so a second rollback still has the copy it needs.
     """
     journal.line("rollback: jailbreak root %s%s"
                  % (layout.jb_root, " (dry run)" if args.dry_run else ""))
@@ -1025,45 +1057,81 @@ def run_rollback(layout, journal, args):
         journal.line("nothing to roll back: /var/jb/basebin does not exist")
         return 0
 
-    def swap(staged, live_path, previous_name, what):
-        if args.dry_run:
-            journal.line("dry run: would put the staged copy in place of %s" % live_path)
-            return
-        swap_into_place(staged, live_path, previous_name, keep_previous=False)
+    # Phase 1: resolve.  No write happens until all three names have a source.
+    plan = []
+    unresolved = []
+    factory_paths = None
 
-    restored = []
-
-    for name, expected_size, expected_sha in RESTORED_FILES:
+    for name, _, _ in RESTORED_FILES:
         previous_path = layout.previous_file(name)
         live_path = layout.basebin_file(name)
+        factory_size, factory_sha = pinned_expectation(name, FACTORY_FILES)
         if os.path.exists(previous_path):
             blob = read_file(previous_path)
-            journal.line("%s: restoring %d bytes / %s from %s"
-                         % (name, len(blob), digest_of(blob)[:16], previous_path))
-            staged = write_staged(layout.staging, name, blob)
-            swap(staged, live_path, previous_path + ".rolled-forward", name)
-            restored.append(name)
-        else:
-            journal.line("%s: no copy in %s; skipping" % (name, layout.previous))
-
-    if not restored:
-        tar_paths = factory_tar_candidates(layout, args.factory_tar)
-        for name, expected_size, expected_sha in FACTORY_FILES:
-            blob = None
-            for tar_path in tar_paths:
-                candidate = read_tar_member(tar_path, name)
-                if candidate is not None and len(candidate) == expected_size \
-                        and digest_of(candidate) == expected_sha:
-                    blob = candidate
-                    journal.line("%s: factory bytes from %s" % (name, tar_path))
-                    break
-            if blob is None:
-                journal.line("%s: no factory bytes found; left as it is" % name)
+            if len(blob) == factory_size and digest_of(blob) == factory_sha:
+                journal.line("%s: restoring %d bytes / %s from %s"
+                             % (name, len(blob), digest_of(blob)[:16], previous_path))
+                plan.append((name, blob, previous_path + ".rolled-forward", live_path))
                 continue
+            journal.line("%s: the copy parked at %s is %d bytes / %s, not the pinned "
+                         "factory %d bytes / %s, so it is not a source the rollback "
+                         "will install"
+                         % (name, previous_path, len(blob), digest_of(blob)[:16],
+                            factory_size, factory_sha[:16]))
+            unresolved.append(name)
+            continue
+        live_blob = read_optional(live_path)
+        if live_blob is not None and len(live_blob) == factory_size \
+                and digest_of(live_blob) == factory_sha:
+            journal.line("%s: no copy in %s, but the live file already holds the "
+                         "factory bytes, so there is nothing to restore"
+                         % (name, layout.previous))
+            continue
+        if factory_paths is None:
+            factory_paths = factory_tar_candidates(layout, args.factory_tar)
+        journal.line("%s: no copy in %s" % (name, layout.previous))
+        blob = None
+        for tar_path in factory_paths:
+            candidate = read_tar_member(tar_path, name)
+            if candidate is not None and len(candidate) == factory_size \
+                    and digest_of(candidate) == factory_sha:
+                blob = candidate
+                journal.line("%s: factory bytes from %s" % (name, tar_path))
+                break
+        if blob is None:
+            journal.line("%s: no factory bytes found either" % name)
+            unresolved.append(name)
+            continue
+        plan.append((name, blob, layout.previous_file(name + ".factory"), live_path))
+
+    if unresolved:
+        journal.line("rollback incomplete: %s could not be recovered from %s or from "
+                     "a factory tar; nothing was replaced beyond what the log shows "
+                     "above, so the scene is left as it is for inspection"
+                     % (", ".join(unresolved), layout.previous))
+        raise Refused(4, "rollback could not recover %d of the three files, so no "
+                      "file was replaced" % len(unresolved))
+
+    # Phase 2: write.  Every source above is verified, so a failure here is an
+    # I/O failure after the decision, not a half-rollback discovered late.  Each
+    # file is logged as it is replaced, so an I/O failure part-way through says
+    # which of the three are already factory again.
+    replaced = []
+    for name, blob, previous_name, live_path in plan:
+        if args.dry_run:
+            journal.line("dry run: would stage and swap %s" % name)
+            continue
+        try:
             staged = write_staged(layout.staging, name, blob)
-            swap(staged, layout.basebin_file(name),
-                 layout.previous_file(name + ".factory"), name)
-            restored.append(name)
+            parked = swap_into_place(staged, live_path, previous_name,
+                                     keep_previous=False)
+        except (IOError, OSError) as error:
+            journal.line("%s could not be replaced: %s; replaced so far in this run: %s"
+                         % (name, error, ", ".join(replaced) or "none"))
+            raise
+        journal.line("%s replaced; the bytes it replaced are at %s"
+                     % (name, parked or previous_name))
+        replaced.append(name)
 
     if os.path.exists(layout.gen_dyld_old):
         if live_dyld_swap_allowed(journal, "gen/dyld rollback"):
@@ -1102,7 +1170,7 @@ def parse_arguments(argv):
                         help="with --check, require the restored files (the two dylibs "
                              "and the recomputed trustcache) to be the pinned patched "
                              "build; gen/dyld is expected to stay at the factory hooks "
-                             "until the next jailbreak")
+                             "on every boot")
     mode.add_argument("--rollback", action="store_true",
                       help="undo this tool's writes without rebooting")
     parser.add_argument("--jb", default="/var/jb", help="jailbreak root (default /var/jb)")
@@ -1110,7 +1178,7 @@ def parse_arguments(argv):
                         help="print every action and write nothing")
     parser.add_argument("--rebuild-dyld", action="store_true",
                         help="also rebuild gen/dyld and stage it (off by default; the "
-                             "next jailbreak recomposes it by itself)")
+                             "composition uses a hook this tool cannot change)")
     parser.add_argument("--install-rebuilt-dyld", action="store_true",
                         help="with --rebuild-dyld, also move the verified rebuild over "
                              "the live gen/dyld after gen/dyld.old is confirmed")
