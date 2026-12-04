@@ -67,6 +67,9 @@ LAUNCHDHOOK_PATCHED = (
     "DYLD_INSERT_LIBRARIES",
     "/Library/WebKitOverride",
     "/Library/WebKitOverride/usr/lib",
+    # 0002 limits the search paths to the WebKit XPC services; without this entry the
+    # verifier fails the member as one that would hand them to every spawn.
+    "/WebKit.framework/XPCServices/com.apple.WebKit.",
 )
 LAUNCHDHOOK_STOCK = ("DYLD_INSERT_LIBRARIES",)
 
