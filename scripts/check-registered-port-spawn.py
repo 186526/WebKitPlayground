@@ -16,7 +16,7 @@ PATCHES = Path(__file__).resolve().parents[1] / "patches"
 UI_PATCH = PATCHES / "ios18-xpc-registered-port-ui.patch"
 HELPER_PATCH = PATCHES / "ios18-xpc-registered-port-helper.patch"
 XPC_MAIN_PATCH = PATCHES / "ios18-public-sdk-xpc-main.patch"
-UI_PATCH_SHA256 = "ddcda125d5b69929c6751e4b99de0328692b02cceff3a7d30bc18e339b429d04"
+UI_PATCH_SHA256 = "f8f1a3ad3506f029ff4fd6d136a29f1695842dc5b9aa6dc7f175b8b9fe37e801"
 HELPER_PATCH_SHA256 = "fc8c07cad82e9b0a90e6d2680e3098f1a7496362615c7207020ee185ce0e7907"
 XPC_MAIN_PATCH_SHA256 = "3558e61c0e1bf5f81d82bb8c15424ce98d3f11eddd5e9fb8f71d0a95537f0946"
 LAUNCH_BLOCK = '''     launchWithExtensionKit(*this, m_launchOptions.processType, m_client, WTFMove(handler));
@@ -97,8 +97,10 @@ LAUNCH_FUNCTION = '''bool ProcessLauncher::launchWithRegisteredPort(ASCIILiteral
         return false;
     }
 
-    // The helper reaches JSC::initialize on its own thread as soon as exec returns, so the
-    // marking has to be issued here rather than after the connection handshake.
+    // The helper blocks in CFRunLoopRun until this process sends it the bootstrap message on
+    // the main queue, and JSC::initialize() runs only after that message arrives. Marking the
+    // helper here, while the main thread is still inside this function, therefore always
+    // completes before the helper can reach its first JIT code page.
     markHelperDebuggable(helperPID);
 
     auto childExitSource = adoptOSObject(dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, helperPID, DISPATCH_PROC_EXIT, dispatch_get_main_queue()));
