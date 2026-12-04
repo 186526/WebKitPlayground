@@ -80,7 +80,7 @@ index b8112f7..6d632ff 100644
  XPCServiceInitializerDelegate::~XPCServiceInitializerDelegate()
  {
  }
-@@ -90,10 +110,76 @@ bool XPCServiceInitializerDelegate::getClientSDKAlignedBehaviors(SDKAlignedBehav
+@@ -90,10 +116,76 @@ bool XPCServiceInitializerDelegate::getClientSDKAlignedBehaviors(SDKAlignedBehav
      auto behaviorData = xpc_dictionary_get_data(m_initializerMessage, "client-sdk-aligned-behaviors", &length);
 -    if (!length || !behaviorData)
 -        return false;
