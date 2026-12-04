@@ -113,20 +113,21 @@ fi
 # launchdhook is the other binary built from systemhook/src/common/common.c: its
 # Makefile lists ../systemhook/src/common/*.[cSm] as a dependency, and
 # spawn_hook.c:197 installs the posix_spawn interposer that runs inside launchd,
-# the process that performs an app's final exec.  A stock launchdhook writes only
-# DYLD_INSERT_LIBRARIES, so an app launched through launchd inherits the __XPC_
-# spellings from launchd's environ but never the plain name dyld reads, and its
-# WebKit comes from the shared cache.  That is the state this device was in, so a
-# tar that ships the stock binary has to fail here rather than on the device.
+# the process that performs an app's final exec.  It is the binary that decides
+# whether the WebKit XPC services inherit the four search paths, so a tar whose
+# launchdhook lost them ships helpers that stay on the shared-cache WebKit.  The
+# paths are limited to those services (0002), so the same file must also carry
+# the component that selects them; a member without it hands the paths to every
+# spawn and is what crashed a 16.1 Safari UI next to 18.3 helpers.
 if [ -f "$work/basebin/launchdhook.dylib" ]; then
 	pass "tar ships basebin/launchdhook.dylib"
 	if [ -f "$HERE/verify-systemhook-search-paths.py" ]; then
 		if python3 "$HERE/verify-systemhook-search-paths.py" --kind launchdhook \
 			"$work/basebin/launchdhook.dylib" > "$work/verify-launchdhook.txt" 2>&1; then
-			pass "launchdhook.dylib carries the four search-path names"
+			pass "launchdhook.dylib carries the four search-path names and the helper selector"
 			sed -n 's/^/    /p' "$work/verify-launchdhook.txt"
 		else
-			fail "launchdhook.dylib does not set the search paths dyld reads; this tar would leave app processes on the shared-cache WebKit"
+			fail "launchdhook.dylib does not set the search paths the WebKit helpers read; this tar would leave them on the shared-cache WebKit"
 			sed -n 's/^/    /p' "$work/verify-launchdhook.txt"
 		fi
 	else

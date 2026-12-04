@@ -463,7 +463,7 @@ def test_tar_script(root: Path, bin_dir: Path) -> None:
     rc, out = run(TAR_SCRIPT, [str(stock_hook)], bin_dir)
     check("tar: a stock launchdhook fails", rc == 1, out)
     check("tar: stock launchdhook is explained",
-          "does not set the search paths dyld reads" in out, out)
+          "does not set the search paths the WebKit helpers read" in out, out)
 
     missing_hook = build_tar(root / "no-launchdhook", healthy_dylibs())
     rc, out = run(TAR_SCRIPT, [str(missing_hook)], bin_dir)
