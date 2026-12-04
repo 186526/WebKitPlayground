@@ -751,6 +751,28 @@ DYLD_LIBRARY_PATH=/var/jb/usr/lib
 
 另外一条与 M39 交叉的事实：`systemhook/src/main.c:218-222` 的 `tweaksDisabledPathSuffixes` 把 `/usr/libexec/xpcproxy` 排除在 **tweak 注入**之外（即不给它塞 `TweakLoader`），这不影响 `spawn_exec_hook_common` 设置别的环境变量。所以不能指望 `DYLD_INSERT_LIBRARIES` 顺带把路径带给 WebContent。
 
+**2026-12-04 实测：`launchd` 主动丢弃裸名 `DYLD_*`，这条链在 system 域上根本不通。**
+
+三次读数，都在 `sudo` 下对 system 域执行，`launchctl setenv` 全部返回 0：
+
+```
+$ launchctl setenv WSTEST_PROBE_A hello123   ; launchctl getenv WSTEST_PROBE_A      -> hello123
+$ launchctl setenv __XPC_DYLD_FRAMEWORK_PATH /var/jb/Library/Frameworks \
+  ; launchctl getenv __XPC_DYLD_FRAMEWORK_PATH                                     -> /var/jb/Library/Frameworks
+$ launchctl setenv DYLD_FRAMEWORK_PATH /var/jb/Library/Frameworks \
+  ; launchctl getenv DYLD_FRAMEWORK_PATH                                           -> (空)
+```
+
+第三行不是权限问题：同一命令里 `WSTEST_PROBE_A` 能读回。`DYLD_XTEST` 也读回空，`WSTEST_DYLD` 能读回，所以过滤条件是**名字以 `DYLD_` 开头**，不是「名字里含 DYLD」。这条规则同时解释了进程 environ 的形状：Safari 的 `envp` 里只有 `__XPC_DYLD_FRAMEWORK_PATH`，没有 `DYLD_FRAMEWORK_PATH`，而 dyld 只读后者。
+
+`/usr/libexec/xpcproxy`（96032 字节）里 `__XPC_`、`DYLD_FRAMEWORK_PATH`、`DYLD_LIBRARY_PATH`、`__XPC_DYLD` 四个字符串的 `count` 全是 **0**。这个二进制不可能把 `__XPC_DYLD_FRAMEWORK_PATH` 去掉前缀转交成 `DYLD_FRAMEWORK_PATH`，所以那个字段在本设备上是一个无人读取的死值。
+
+**因此 `.xpc` 的内嵌 `LC_DYLD_ENVIRONMENT` 仍然是 helper 唯一的到达路径**（十一·七 上一段说的「保留内嵌那一对正是为了不依赖它」得到实测支持，理由从「未验证」变成「已否证」）。app 进程没有 `LC_DYLD_ENVIRONMENT`，它只剩 `systemhook` 的 `posix_spawn` hook 这一条；而 `launchd` 自己拉起 app 时的 `posix_spawn` 在 `launchdhook.dylib` 里，不在 `systemhook` 里。
+
+`launchdhook.dylib`（312848 字节，pid 1 的 `DYLD_INSERT_LIBRARIES` 指向它）里 `DYLD_FRAMEWORK_PATH`、`DYLD_LIBRARY_PATH`、`__XPC_DYLD_FRAMEWORK_PATH`、`WebKitOverride`、`/var/jb/Library/Frameworks` 五个字符串的 `count` 全是 0，`setenv` 16 处、`posix_spawn` 46 处。它当前不写任何搜索路径，是「app 进程拿不到 `DYLD_FRAMEWORK_PATH`」的最后一环。
+
+**一条被排除的替代路径。** 用 `DYLD_INSERT_LIBRARIES=/var/jb/Library/Frameworks/WebKit.framework/WebKit` 直接启动 Safari，18.3 的 WebKit 确实在 index 3 加载（UUID `476D03CD`），但主可执行文件的绝对路径依赖仍在 index 52 加载系统 16.1（UUID `743EAFB4`），两份共存并打印 `Class ... is implemented in both` 警告。插入一个同 install name 的镜像不会替代绝对路径依赖，这条路只增加一份镜像，不换引擎。
+
 ### 十一·八 开关与回退
 
 任务给了二选一：编译期开关，或只在文档里写 `git revert`。**选了运行期开关**：这一半的故障模式是「某类进程加载到不该加载的 framework」，运行时开关是改一个文件即停，`git revert` 加重建与用户空间重启是以分钟计的动作。
