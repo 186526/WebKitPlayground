@@ -1,0 +1,43 @@
+diff --git a/BaseBin/systemhook/src/common/common.c b/BaseBin/systemhook/src/common/common.c
+index 488f5e3..205f493 100644
+--- a/BaseBin/systemhook/src/common/common.c
++++ b/BaseBin/systemhook/src/common/common.c
+@@ -156,6 +156,25 @@ static bool envbuf_variable_matches(const char *envp[], const char *name, const
+ 	return existingValue && !strcmp(existingValue, wanted);
+ }
+ 
++// The WebKit XPC services - WebContent, GPU, Networking and the captive-portal variant - all live
++// under a WebKit.framework/XPCServices directory, in both /System/Library/Frameworks and
++// /System/Library/PrivateFrameworks. They are the processes that load WebKit, WebCore and
++// JavaScriptCore; the UI process that asks launchd for them is compiled against the frameworks of
++// the running iOS. Handing a UI process another generation's frameworks breaks its object
++// lifetime assumptions, so the search paths below go to these helpers only.
++#define JB_WEBKIT_HELPER_PATH_COMPONENT "/WebKit.framework/XPCServices/com.apple.WebKit."
++
++static bool spawn_path_selects_webkit_helper(const char *path)
++{
++	size_t componentLength = sizeof(JB_WEBKIT_HELPER_PATH_COMPONENT) - 1;
++	for (const char *cursor = path; *cursor; cursor++) {
++		if (!strncmp(cursor, JB_WEBKIT_HELPER_PATH_COMPONENT, componentLength)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ // The search paths this hook hands to spawned processes, and what is already in place.
+ #define JB_SEARCH_PATH_COUNT 4
+ 
+@@ -292,6 +311,12 @@ static int spawn_exec_hook_common(bool isExec,
+ 			}
+ 		}
+ 	}
++	// The override carries one WebKit generation and the UI process runs another, so the paths are
++	// limited to the processes that load it. Every other spawn keeps the environment it would have
++	// had without this patch.
++	if (enableSearchPath && !spawn_path_selects_webkit_helper(path)) {
++		enableSearchPath = false;
++	}
+ 	jbSearchPathState searchPathState = jbSearchPathStateFor((const char **)envp, enableSearchPath, searchPathVariables);
+ 
+ 	int JBEnvAlreadyInsertedCount = (int)systemHookAlreadyInserted;

@@ -365,6 +365,16 @@ jobs:
           if [ -f dopamine-basebin/test-verify-basebin-artifacts.py ]; then
             python3 dopamine-basebin/test-verify-basebin-artifacts.py 2>&1 | tee "$LOGS/test-verify-basebin-artifacts.txt"
           fi
+          if [ -f dopamine-basebin/test-verify-systemhook-search-paths.py ]; then
+            python3 dopamine-basebin/test-verify-systemhook-search-paths.py 2>&1 | tee "$LOGS/test-verify-systemhook.txt"
+          fi
+
+      - name: Drive the patched search-path logic
+        run: |
+          set -euo pipefail
+          # The string checks above prove the names ship; this compiles the patched functions out
+          # of common.c and exercises which variables get written, and for which spawn paths.
+          python3 dopamine-basebin/logic-harness/run.py Dopamine 2>&1 | tee "$LOGS/logic-harness.txt"
 
       - name: Stage the artifact
         run: |

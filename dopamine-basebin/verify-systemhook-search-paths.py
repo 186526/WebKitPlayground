@@ -102,6 +102,10 @@ REQUIRED_STRINGS = (
 # The two directories the array must name, in either order.  Pairing a name with its directory
 # is checked in logic-harness/run.py; see the module docstring for why a string dump cannot.
 EXPECTED_DIRS = (FRAMEWORK_DIR, LIBRARY_DIR)
+# The path fragment that limits the four variables to the WebKit XPC services.  Without it every
+# spawned process gets the search paths, including a Safari or WeChat UI running the firmware's
+# own WebKit next to the overridden helpers, which is the arrangement that crashes.
+HELPER_PATH_COMPONENT = "/WebKit.framework/XPCServices/com.apple.WebKit."
 # Directory strings a search-path value must never be.  These are the shared roots the dedicated
 # directories exist to avoid: /Library/Frameworks holds other packages' frameworks, and /usr/lib
 # shares liblzma.5.dylib and libmrc.dylib leaf names with the shared cache.  The /var/jb/ forms are
@@ -271,6 +275,7 @@ def main(argv: list[str]) -> int:
             check(f"{arch}: keeps {wanted}", wanted in entries)
         for wanted in EXPECTED_DIRS:
             check(f"{arch}: contains the directory {wanted}", wanted in entries)
+        check(f"{arch}: contains the helper path component", HELPER_PATH_COMPONENT in entries)
         # The dedicated directories exist so the shared roots are never named.  Exact entries, so a
         # legitimate file path under /usr/lib is not mistaken for the directory itself.
         forbidden = [name for name in forbidden_strings if name in entries]

@@ -9,7 +9,9 @@ against the stock envbuf.c from the same tree, and exercises the behaviour:
   - jbSearchPathSet writes exactly the variables that are not in place;
   - jbSearchPathUnset removes exactly the values this hook would have written;
   - with DisableJBFrameworkPath on, or with JBROOT_PATH returning NULL, neither loop touches the
-    environment at all, so an empty environment stays empty and an inherited one is left alone.
+    environment at all, so an empty environment stays empty and an inherited one is left alone;
+  - which spawn paths the second patch claims: the four WebKit XPC services match, while a Safari
+    or WeChat UI, a WebKit framework binary and an unrelated WebKit-prefixed service do not.
 
 It also checks the source pairing that a string dump cannot see: which directory literal the
 patched array binds to each variable name, in common.c and in this file's own table, so the two
@@ -23,8 +25,9 @@ Usage:
   dopamine-basebin/logic-harness/run.py <path to a Dopamine 3.0.13 tree, patched or not>
 
 Exit status: 0 when every case passes, 1 otherwise.  The tree must be the one the patch is meant
-for: the script applies dopamine-basebin/0001-systemhook-set-search-paths.patch if the helpers are
-not already present, and refuses a tree where they are present but different from the patch.
+for: the script applies dopamine-basebin/0001-systemhook-set-search-paths.patch and, when present,
+0002-systemhook-limit-search-paths-to-webkit-helpers.patch if their markers are absent, and refuses
+a tree where the helpers are present but different from the patch.
 """
 from __future__ import annotations
 
@@ -230,6 +233,28 @@ int main(void) {
         envbuf_free(envc);
     }
 
+    /* Which spawns the paths are written for.  The helper spellings are the four the device
+       launches, one from each directory layout plus the captive-portal variant; every other
+       process that carries WebKit in its path is a UI or a framework binary and must not match. */
+    check("helper: WebContent", spawn_path_selects_webkit_helper(
+        "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/com.apple.WebKit.WebContent"));
+    check("helper: GPU", spawn_path_selects_webkit_helper(
+        "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/com.apple.WebKit.GPU"));
+    check("helper: Networking", spawn_path_selects_webkit_helper(
+        "/System/Library/PrivateFrameworks/WebKit.framework/XPCServices/com.apple.WebKit.Networking.xpc/com.apple.WebKit.Networking"));
+    check("helper: WebContent.CaptivePortal", spawn_path_selects_webkit_helper(
+        "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.CaptivePortal.xpc/com.apple.WebKit.WebContent.CaptivePortal"));
+    check("not a helper: Safari UI", !spawn_path_selects_webkit_helper("/Applications/MobileSafari.app/MobileSafari"));
+    check("not a helper: WebKit framework binary", !spawn_path_selects_webkit_helper(
+        "/System/Library/Frameworks/WebKit.framework/WebKit"));
+    check("not a helper: SafariServices", !spawn_path_selects_webkit_helper(
+        "/System/Library/PrivateFrameworks/SafariServices.framework/SafariServices"));
+    check("not a helper: a WebKit-prefixed service outside XPCServices", !spawn_path_selects_webkit_helper(
+        "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKitLegacy.Foo"));
+    check("not a helper: empty path", !spawn_path_selects_webkit_helper(""));
+    check("helper: the component at the very end", spawn_path_selects_webkit_helper(
+        "/x/WebKit.framework/XPCServices/com.apple.WebKit."));
+
     printf(failures ? "\nFAILURES: %d\n" : "\nALL PASS\n", failures);
     return failures != 0;
 }
@@ -334,12 +359,18 @@ def main() -> int:
         shutil.copytree(tree, work)
 
         source = (work / REL_COMMON).read_text()
-        if "jbSearchPathStateFor" not in source:
+        for patch in sorted(HERE.parent.glob("*.patch")):
+            if patch.name.startswith("0001-dyldhook"):
+                continue
+            if "jbSearchPathStateFor" in source and patch.name.startswith("0001-systemhook"):
+                continue
+            if "spawn_path_selects_webkit_helper" in source and patch.name.startswith("0002-"):
+                continue
             applied = subprocess.run(
-                ["git", "apply", str(PATCH)], cwd=work, capture_output=True, text=True, check=False
+                ["git", "apply", str(patch)], cwd=work, capture_output=True, text=True, check=False
             )
             if applied.returncode != 0:
-                print(f"git apply failed: {applied.stderr}", file=sys.stderr)
+                print(f"git apply failed for {patch.name}: {applied.stderr}", file=sys.stderr)
                 return 1
             source = (work / REL_COMMON).read_text()
 
