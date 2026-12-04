@@ -840,9 +840,15 @@ BOOTSTRAP_MUTATIONS = (
         "does not define peerIsOlderGeneration()",
     ),
     (
+        # Anchored on the tail of the narrower branch's RELEASE_LOG, not on the write alone: the
+        # absent-bitmap branch added for the 16.x shape writes the same `= true;` line, so a bare
+        # needle matches twice and the first replacement deletes the wrong branch. That is what
+        # happened on run 47348815132: the mutation took out the absent-bitmap write, the narrower
+        # branch kept its own, the checker stayed green, and this case reported the checker as
+        # having read a silent sentence as a violation.
         "a bootstrap patch whose narrower branch records nothing fails",
-        "+        peerIsOlderGenerationFlag() = true;\n",
-        "",
+        "ownLength);\n+        peerIsOlderGenerationFlag() = true;\n",
+        "ownLength);\n",
         "narrower-width branch does not record the predicate as true",
     ),
     (
@@ -2396,9 +2402,14 @@ def main() -> int:
     else:
         print("ok: the fixture passes with the real bootstrap patch")
     for description, right, wrong, expected_message in BOOTSTRAP_MUTATIONS:
-        if right not in real_bootstrap:
+        # Uniqueness, not just presence. A needle that occurs twice makes `replace(..., 1)` mutate the
+        # first occurrence, which may be a different branch than the case is about; the run then reads
+        # a patch that still satisfies the checker and blames the checker. run 47348815132 was exactly
+        # that, so a duplicated needle now fails here instead of downstream.
+        if real_bootstrap.count(right) != 1:
             failures += 1
-            print("FAIL: %s: the needle is not in the real bootstrap patch" % description)
+            print("FAIL: %s: the needle occurs %d times in the real bootstrap patch, expected once"
+                  % (description, real_bootstrap.count(right)))
             continue
         result = run(BASE, real_bootstrap.replace(right, wrong, 1))
         problems = []
