@@ -45,7 +45,7 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
 index b8112f7..6d632ff 100644
 --- a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
 +++ b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
-@@ -36,8 +36,28 @@
+@@ -36,8 +36,34 @@
  #import <wtf/spi/darwin/SandboxSPI.h>
  #import <wtf/text/StringToIntegerConversion.h>
  
@@ -57,9 +57,15 @@ index b8112f7..6d632ff 100644
 +// read. A process-level static rather than a member of the initializer delegate, because the read
 +// happens in AuxiliaryProcess::initialize, on the other side of the entry point boundary.
 +//
-+// Zero-initialised, so a process whose UI process sent no bitmap at all reads as same-generation and
-+// is not translated. That is the safe direction: a connection that needed translation fails the
-+// handshake visibly, while a connection that did not need it fails silently.
++// Zero-initialised, and the absent-bitmap case below sets it, so a UI process that sends no bitmap
++// at all is classified as older rather than left untranslated.
++//
++// That case is the one every 16.x UI process takes. The key "client-sdk-aligned-behaviors" does not
++// occur anywhere in the 16.1 dyld shared cache, in any fragment or in the .symbols file, and it
++// does occur in this build's WebKit, so a 16.1 ProcessLauncher never writes it. The lookup then
++// returns a null pointer and a zero length, which used to return false before the flag was touched,
++// leaving every helper with translation off and killing the first IPC message on
++// didReceiveInvalidMessage. Measured on the device 2026-12-04.
 +static std::atomic<bool>& peerIsOlderGenerationFlag()
 +{
 +    static std::atomic<bool> flag;
@@ -74,10 +80,16 @@ index b8112f7..6d632ff 100644
  XPCServiceInitializerDelegate::~XPCServiceInitializerDelegate()
  {
  }
-@@ -90,10 +110,72 @@ bool XPCServiceInitializerDelegate::getClientSDKAlignedBehaviors(SDKAlignedBehav
+@@ -90,10 +110,76 @@ bool XPCServiceInitializerDelegate::getClientSDKAlignedBehaviors(SDKAlignedBehav
      auto behaviorData = xpc_dictionary_get_data(m_initializerMessage, "client-sdk-aligned-behaviors", &length);
-     if (!length || !behaviorData)
-         return false;
+-    if (!length || !behaviorData)
+-        return false;
++    // No bitmap at all is the 16.x shape, and it has to be recorded as older here: this function
++    // returns before any width test runs, so leaving the flag alone would keep translation off.
++    if (!length || !behaviorData) {
++        peerIsOlderGenerationFlag() = true;
++        return false;
++    }
 -    RELEASE_ASSERT(length == behaviors.storageLengthInBytes());
 -    memcpy(behaviors.storage(), behaviorData, length);
  
