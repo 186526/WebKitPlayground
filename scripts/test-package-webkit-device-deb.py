@@ -133,7 +133,7 @@ def _dylib_command(kind: int, name: str, lc_str: int = 24) -> bytes:
 WEBKIT_SPAWN_MARKERS = (
     b"posix_spawnattr_set_registered_ports_np\0"
     b"Exiting: no XPC client connection from registered ports\0"
-    b"JavaScriptCoreUseJIT=0\0"
+    b"Could not mark helper %d debugged\0"
 )
 
 
@@ -587,13 +587,13 @@ def case_no_system_dependencies() -> None:
     print(f"PASS {label}")
 
 
-def case_interpreter_marker_missing() -> None:
-    """A build that lost the interpreter switch must fail, not ship a helper that cannot start.
+def case_debug_marker_missing() -> None:
+    """A build that lost the debug-marking call must fail, not ship a helper that dies in JSC.
 
-    The fixture carries every marker, so the only difference is the value the spawned helper would
-    read: =1 is what a build without the appended environment entry looks like.
+    The fixture carries every marker, so the only difference is the format string the marking call
+    logs with: an empty specifier is what a build without markHelperDebuggable() looks like.
     """
-    label = "a WebKit binary without the interpreter switch is rejected"
+    label = "a WebKit binary without the helper debug-marking call is rejected"
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         bin_dir = root / "bin"
@@ -602,9 +602,10 @@ def case_interpreter_marker_missing() -> None:
         product = build_product(root)
         binary = product / "WebKit.framework" / "WebKit"
         content = binary.read_bytes()
-        stripped = content.replace(b"JavaScriptCoreUseJIT=0\0", b"JavaScriptCoreUseJIT=1\0")
+        stripped = content.replace(b"Could not mark helper %d debugged\0",
+                                   b"Could not mark helper uid debugged\0")
         if stripped == content:
-            failures.append(f"{label}: the fixture carries no interpreter marker to strip")
+            failures.append(f"{label}: the fixture carries no debug-mark marker to strip")
             return
         binary.write_bytes(stripped)
         deb = root / "webkit.deb"
@@ -613,8 +614,8 @@ def case_interpreter_marker_missing() -> None:
         if result.returncode == 0:
             failures.append(f"{label}: exit 0, the packaging should have failed\n{combined}")
             return
-        if "Missing: interpreter: JavaScriptCoreUseJIT=0" not in combined:
-            failures.append(f"{label}: output does not name the interpreter switch\n{combined}")
+        if "Missing: debug-mark: Could not mark helper %d debugged" not in combined:
+            failures.append(f"{label}: output does not name the debug-mark marker\n{combined}")
             return
         if deb.exists():
             failures.append(f"{label}: a package was written despite the failed check")
@@ -2229,7 +2230,7 @@ exec {CP} "$@"''',
     case_absent_overlay()
     case_stray_top_level_copy()
     case_no_system_dependencies()
-    case_interpreter_marker_missing()
+    case_debug_marker_missing()
     case_unparseable_image()
     case_missing_table_destination()
     case_nonstandard_lc_str()

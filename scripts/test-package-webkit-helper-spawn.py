@@ -14,9 +14,9 @@ from pathlib import Path
 
 UI_MARKER = "posix_spawnattr_set_registered_ports_np"
 HELPER_MARKER = "Exiting: no XPC client connection from registered ports"
-INTERPRETER_MARKER = "JavaScriptCoreUseJIT=0"
-MARKERS = (UI_MARKER, HELPER_MARKER, INTERPRETER_MARKER)
-SIDES = {UI_MARKER: "UI", HELPER_MARKER: "helper", INTERPRETER_MARKER: "interpreter"}
+DEBUG_MARK_MARKER = "Could not mark helper %d debugged"
+MARKERS = (UI_MARKER, HELPER_MARKER, DEBUG_MARK_MARKER)
+SIDES = {UI_MARKER: "UI", HELPER_MARKER: "helper", DEBUG_MARK_MARKER: "debug-mark"}
 
 
 def case_name(present: tuple[str, ...]) -> str:
