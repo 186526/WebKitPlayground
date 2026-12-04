@@ -16,7 +16,7 @@ PATCHES = Path(__file__).resolve().parents[1] / "patches"
 UI_PATCH = PATCHES / "ios18-xpc-registered-port-ui.patch"
 HELPER_PATCH = PATCHES / "ios18-xpc-registered-port-helper.patch"
 XPC_MAIN_PATCH = PATCHES / "ios18-public-sdk-xpc-main.patch"
-UI_PATCH_SHA256 = "322752fec0101b39cac46987522a2fd6080a6c452fc46ce3afa6442e8a879e29"
+UI_PATCH_SHA256 = "ddcda125d5b69929c6751e4b99de0328692b02cceff3a7d30bc18e339b429d04"
 HELPER_PATCH_SHA256 = "fc8c07cad82e9b0a90e6d2680e3098f1a7496362615c7207020ee185ce0e7907"
 XPC_MAIN_PATCH_SHA256 = "3558e61c0e1bf5f81d82bb8c15424ce98d3f11eddd5e9fb8f71d0a95537f0946"
 LAUNCH_BLOCK = '''     launchWithExtensionKit(*this, m_launchOptions.processType, m_client, WTFMove(handler));
@@ -97,6 +97,10 @@ LAUNCH_FUNCTION = '''bool ProcessLauncher::launchWithRegisteredPort(ASCIILiteral
         return false;
     }
 
+    // The helper reaches JSC::initialize on its own thread as soon as exec returns, so the
+    // marking has to be issued here rather than after the connection handshake.
+    markHelperDebuggable(helperPID);
+
     auto childExitSource = adoptOSObject(dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, helperPID, DISPATCH_PROC_EXIT, dispatch_get_main_queue()));
     if (!childExitSource) {
         kill(helperPID, SIGKILL);
@@ -128,6 +132,62 @@ LAUNCH_FUNCTION = '''bool ProcessLauncher::launchWithRegisteredPort(ASCIILiteral
         failBeforeConnection();
     });
     return true;
+}'''
+MARK_HELPER_DEBUGGABLE = '''static void markHelperDebuggable(pid_t helperPID)
+{
+    // jbctl marks a process debugged for as long as the process lives. Without the marking
+    // the kernel ends the helper with PAC_EXCEPTION inside
+    // JSC::LinkBuffer::copyCompactAndLinkCode, reached from JSC::LLInt::initialize, when JSC
+    // first writes a JIT code page. uid 501 may mark its own children, so no root is needed,
+    // nothing is written to disk, and the marking stops existing when the helper exits. The
+    // device has no shell, so jbctl is started with posix_spawn rather than system().
+    auto pidText = String::number(helperPID).utf8();
+    char* arguments[] = { const_cast<char*>(jbctlExecutable), const_cast<char*>(jbctlMarkCommand), const_cast<char*>(pidText.data()), nullptr };
+    char* environment[] = { nullptr };
+
+    // The objects are initialised rather than passed as null, the shape the device measurement
+    // in tools/idevice-webkit/src/claim_images.c used.
+    posix_spawn_file_actions_t fileActions;
+    if (auto error = posix_spawn_file_actions_init(&fileActions)) {
+        RELEASE_LOG_ERROR(IPC, "Could not mark helper %d debugged: posix_spawn_file_actions_init returned %s", helperPID, strerror(error));
+        return;
+    }
+    auto destroyFileActions = makeScopeExit([&] { posix_spawn_file_actions_destroy(&fileActions); });
+    posix_spawnattr_t attributes;
+    if (auto error = posix_spawnattr_init(&attributes)) {
+        RELEASE_LOG_ERROR(IPC, "Could not mark helper %d debugged: posix_spawnattr_init returned %s", helperPID, strerror(error));
+        return;
+    }
+    auto destroyAttributes = makeScopeExit([&] { posix_spawnattr_destroy(&attributes); });
+
+    pid_t jbctlPID = 0;
+    if (auto error = posix_spawn(&jbctlPID, jbctlExecutable, &fileActions, &attributes, arguments, environment)) {
+        RELEASE_LOG_ERROR(IPC, "Could not mark helper %d debugged: posix_spawn returned %s", helperPID, strerror(error));
+        return;
+    }
+
+    // jbctl exits as soon as it has marked the process, and the helper is already spawned, so
+    // the wait is polled: a jbctl that never exits must not hold the launch, and a marking
+    // that fails only means the helper may crash.
+    int status = 0;
+    for (int step = 0; step < jbctlWaitSteps; ++step) {
+        auto waited = waitpid(jbctlPID, &status, WNOHANG);
+        if (waited == jbctlPID) {
+            if (status != 0)
+                RELEASE_LOG_ERROR(IPC, "Could not mark helper %d debugged: jbctl exited with status %d", helperPID, status);
+            return;
+        }
+        if (waited == -1 && errno != EINTR) {
+            RELEASE_LOG_ERROR(IPC, "Could not mark helper %d debugged: waitpid returned -1 with errno %d", helperPID, errno);
+            return;
+        }
+        usleep(jbctlWaitStepMilliseconds * 1000);
+    }
+    // A jbctl that never exits is killed and reaped so it does not outlive the launch as a
+    // child of the UI process; SIGKILL makes the blocking wait return without delay.
+    kill(jbctlPID, SIGKILL);
+    while (waitpid(jbctlPID, &status, 0) == -1 && errno == EINTR) { }
+    RELEASE_LOG_ERROR(IPC, "Could not mark helper %d debugged: jbctl still running after %d ms", helperPID, jbctlWaitSteps * jbctlWaitStepMilliseconds);
 }'''
 CANCEL_FUNCTION = '''void ProcessLauncher::cancelRegisteredPortListener()
 {
@@ -205,16 +265,6 @@ TERMINATE_BLOCK = ''' void ProcessLauncher::terminateXPCConnection()
 +#endif
 +
      if (!m_xpcConnection)'''
-CONTAINER_ENVIRONMENT_BLOCK = '''     if (const char* environmentTMPDIR = getenv("TMPDIR"))
-         xpc_dictionary_set_string(containerEnvironmentVariables.get(), "TMPDIR", environmentTMPDIR);
-+    // JavaScriptCoreUseJIT is read once, by VM::canUseAssembler()'s call_once, so it has to be in
-+    // the helper's environment before the entry point runs. Both spawn paths reach this
-+    // dictionary: each sends the same bootstrap message, and XPCServiceEventHandler applies
-+    // ContainerEnvironmentVariables with setenv before it calls the entry point. The posix_spawn
-+    // array in spawnHelperWithRegisteredPort stays alongside it, because that array sets the value
-+    // at exec and filters an inherited copy, so the registered-port path carries the value before
-+    // any helper code runs and getenv cannot return the UI process's value.
-+    xpc_dictionary_set_string(containerEnvironmentVariables.get(), "JavaScriptCoreUseJIT", "0");'''
 HELPER_LISTENER_BLOCK = '''+            if (!registeredPortBootstrapState.compare_exchange_strong(bootstrapState, RegisteredPortBootstrapState::TimedOut))
 +                return;
 +            RELEASE_LOG_FAULT(IPC, "Exiting: registered-port client timed out waiting for bootstrap");
@@ -315,13 +365,17 @@ def check_ui(patch):
     if patch.splitlines().count("+    bool launchWithRegisteredPort(ASCIILiteral);") != 1:
         raise ValueError("expected exactly one added boolean launchWithRegisteredPort declaration")
     check_function(hunks, LAUNCH_FUNCTION)
+    check_function(hunks, MARK_HELPER_DEBUGGABLE)
     check_function(hunks, CANCEL_FUNCTION)
     check_anchored_block(patch, DESTROY_BLOCK)
     check_anchored_block(patch, TERMINATE_BLOCK)
-    check_anchored_block(patch, CONTAINER_ENVIRONMENT_BLOCK)
-    interpreter_additions = patch.splitlines().count('+    xpc_dictionary_set_string(containerEnvironmentVariables.get(), "JavaScriptCoreUseJIT", "0");')
-    if interpreter_additions != 1:
-        raise ValueError(f"expected one JavaScriptCoreUseJIT bootstrap entry, got {interpreter_additions}")
+    # JavaScriptCoreUseJIT is not a JSC switch: the 18.3 JavaScriptCore exports no JSC_*
+    # environment name at all, and the lone literal beside the sanitising-stack text is
+    # unrelated. Setting it changes nothing, so the patch must not carry it.
+    if "JavaScriptCoreUseJIT" in patch:
+        raise ValueError("JavaScriptCoreUseJIT is dead configuration and must not appear in the patch")
+    if patch.count('+    markHelperDebuggable(helperPID);') != 1:
+        raise ValueError("expected exactly one markHelperDebuggable call")
     outside_launch = source.replace(LAUNCH_FUNCTION, "", 1)
     if outside_launch.count("cancelRegisteredPortListener()") != CANCEL_REFERENCES_OUTSIDE_LAUNCH:
         raise ValueError("unexpected cancelRegisteredPortListener() reference count outside launchWithRegisteredPort")
@@ -378,12 +432,18 @@ def check_regressions(ui_patch, helper_patch):
         (resume, ""),
         (handler, resume + handler),
     ])
-    interpreter = '+    xpc_dictionary_set_string(containerEnvironmentVariables.get(), "JavaScriptCoreUseJIT", "0");\n'
-    check_regression(check_ui, ui_patch, "JavaScriptCoreUseJIT dropped from the bootstrap dictionary", [
-        (interpreter, ""),
+    spawn_log = '+    RELEASE_LOG(IPC, "Spawning %s with a registered port", name.characters());\n'
+    check_regression(check_ui, ui_patch, "JavaScriptCoreUseJIT reintroduced in the spawn environment", [
+        (spawn_log, spawn_log + '+    char interpreterMode[] = "JavaScriptCoreUseJIT=0";\n'),
     ])
-    check_regression(check_ui, ui_patch, "JavaScriptCoreUseJIT set to 1 in the bootstrap dictionary", [
-        (interpreter, interpreter.replace('"0");', '"1");')),
+    mark_call = "+    markHelperDebuggable(helperPID);\n"
+    check_regression(check_ui, ui_patch, "markHelperDebuggable call dropped", [
+        (mark_call, ""),
+    ])
+    check_regression(check_ui, ui_patch, "markHelperDebuggable moved after the exit source is resumed", [
+        (mark_call, ""),
+        ("+    dispatch_resume(childExitSource.get());\n",
+         "+    dispatch_resume(childExitSource.get());\n" + mark_call),
     ])
     for description, anchor, replacement in (
         ("if (false) at start of cancelRegisteredPortListener", cleanup_opening, cleanup_opening + "+    if (false)\n"),
