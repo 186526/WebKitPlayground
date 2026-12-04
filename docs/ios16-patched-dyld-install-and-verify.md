@@ -912,14 +912,14 @@ NOT writable by mobile
 
 第 2 步那一行指向第五节的整段命令，不要换成一条 `ln -s /var/jb/usr …/WebKitOverride/usr`。设备上的 `usr` 是「真目录 + 内部 `lib -> /var/jb/usr/lib`」，在那个形状上 `ln -s` 会把链接造进目录里得到 `usr/usr`，退出码仍是 0，从退出码看不出错。两种形态都成立，第五节第 2 步那段先探测再创建，两种形状都不会被改成 `usr/usr`。
 
-第 3 步的风险：`basebin_generate` 返回 2/3/4 时 `launchdhook` 在 `update.m:223-228` 调 `abort_with_reason(7, 1, ...)`。表现是这次用户空间重启没有建起新的 `gen/dyld`，与某个 app 崩溃不同。这条代码路径的风险不是第 3 步的主要风险：实际发生过的后果是第五节开头记的那五次内核 panic，而那五次里 `jbctl` 与 `launchdhook` 都没有机会跑完，panic 打断了用户空间重启本身。恢复手段是手动重新越狱，即用户在设备上打开 Dopamine 再点一次；第五节第 5 步那三条回退命令在那次事件里没有执行过，因为设备进不到能执行它们的登录状态。
+第 3 步的风险：`basebin_generate` 返回 2/3/4 时 `launchdhook` 在 `update.m:223-228` 调 `abort_with_reason(7, 1, ...)`。表现是这次用户空间重启没有建起新的 `gen/dyld`，与某个 app 崩溃不同。这条代码路径的风险不是第 3 步的主要风险：实际发生过的后果是第五节开头记的那五次内核 panic，而那五次里 `jbctl` 与 `launchdhook` 都没有机会跑完，panic 打断了用户空间重启本身。**恢复手段是关机重启，然后在 Dopamine 里重新越狱。** 已越狱状态下 Dopamine 没有独立的 `Rejailbreak` 按钮，2026-12-05 用设备确认过；关机重启是唯一能让 `prepareBootstrap`（`DOJailbreaker.m:633`）重新执行的状态，因为做到这一点需要越狱标记已经不在。Dopamine 的 `Reboot Userspace` 只重启用户空间，不重跑第 1 到第 3 步，`basebin` 不会因此恢复。第五节第 5 步那三条回退命令在那次事件里没有执行过，因为设备进不到能执行它们的登录状态。
 
 **最坏情况的边界。** 系统分区全程未被写入（`/` 是 sealed，`/usr/lib` 是 `.fakelib` 的 bindfs 挂载），`dyld.orig` 由 `jbctl update` 那条分支保留原样，`gen/dyld` 每次由它现场合成。这保住了「原文件还在」，不保证「回退命令能执行」。决定回退能否执行的是「还能不能登录」，而本节的回退命令全部通过 `ssh` 执行：
 
 | 情形 | 回退能不能执行 | 依据 |
 | --- | --- | --- |
 | 新 `gen/dyld` 让部分进程起不来，`ssh` 仍能登录 | ①②③ 都能执行，执行后 `gen/dyld` 回到 974016 | 未实测。判据是第 4 步那四条在回退后复读，尤其 `gen/dyld` 974016 与 `1 0 0 1` |
-| 内核 panic、设备停在紫屏或重启循环，`ssh` 拒绝连接 | **不能执行**，实测的唯一手段是手动重新越狱（打开 Dopamine），之后设备回到出厂形态 | 2026-11-26 00:51–01:00 五次 panic，时刻与 `panicString` 见第五节开头 |
+| 内核 panic、设备停在紫屏或重启循环，`ssh` 拒绝连接 | **不能执行**，唯一手段是关机重启后在 Dopamine 里重新越狱，之后设备回到出厂形态 | 2026-11-26 00:51–01:00 五次 panic，时刻与 `panicString` 见第五节开头；`Rejailbreak` 按钮不存在的读数见上一段 |
 
 这条路线在设备上落到第二行一次：那次 `ssh` 从 `No route to host` 到 `Connection refused` 反复，始终没有进入过第一行，所以「第 5 步 ③ 一定能把 `gen/dyld` 换回 974016」这个说法只在第一行成立。若连 Dopamine 也起不来，从 TrollStore 重装 `Dopamine.app` 会解包出厂的 `basebin.tar` 并重建，这一步同样没有实测过。
 
