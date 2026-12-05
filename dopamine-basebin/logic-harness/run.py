@@ -442,24 +442,51 @@ def main() -> int:
         shutil.copytree(tree, work)
 
         source = (work / REL_COMMON).read_text()
-        for patch in sorted(HERE.parent.glob("*.patch")):
-            if patch.name.startswith("0001-dyldhook"):
-                continue
-            # Only the patches that touch common.c belong to this harness.  Later patches touch
-            # other files (0003 rewrites jbdomain_systemwide.c), and applying one here would fail
-            # for a reason that says nothing about the search-path logic.
-            if str(REL_COMMON) not in patch.read_text():
-                continue
-            if "jbSearchPathStateFor" in source and patch.name.startswith("0001-systemhook"):
-                continue
-            if "spawn_path_selects_webkit_helper" in source and patch.name.startswith("0002-"):
-                continue
-            applied = subprocess.run(
-                ["git", "apply", str(patch)], cwd=work, capture_output=True, text=True, check=False
+        # Only the patches that touch common.c belong to this harness.  Later patches touch other
+        # files (0003 rewrites jbdomain_systemwide.c), and applying one here would fail for a reason
+        # that says nothing about the search-path logic.
+        common_patches = [
+            patch
+            for patch in sorted(HERE.parent.glob("*.patch"))
+            if not patch.name.startswith("0001-dyldhook") and str(REL_COMMON) in patch.read_text()
+        ]
+
+        # The caller may hand in a stock tree or one the build already patched; CI hands in the
+        # latter.  A name-based skip list went stale the moment a third patch touched common.c: 0004
+        # was neither 0001 nor 0002, so it was applied onto a tree that already carried it and the
+        # harness died on `patch does not apply` at line 311.  A per-patch reverse check does not
+        # work either -- the patches stack, and 0004 rewrites a line 0002 added, so reversing 0001
+        # alone fails on a fully patched tree.  What does work is asking whether the whole stack
+        # reverses in order: only then is the tree already patched.
+        probe = Path(tmp) / "probe"
+        shutil.copytree(tree, probe)
+        already_patched = True
+        for patch in reversed(common_patches):
+            reversed_stack = subprocess.run(
+                ["git", "apply", "--reverse", str(patch)],
+                cwd=probe,
+                capture_output=True,
+                text=True,
+                check=False,
             )
-            if applied.returncode != 0:
-                print(f"git apply failed for {patch.name}: {applied.stderr}", file=sys.stderr)
-                return 1
+            if reversed_stack.returncode != 0:
+                already_patched = False
+                break
+
+        if not already_patched:
+            for patch in common_patches:
+                applied = subprocess.run(
+                    ["git", "apply", str(patch)], cwd=work, capture_output=True, text=True, check=False
+                )
+                if applied.returncode != 0:
+                    print(
+                        f"git apply failed for {patch.name}: {applied.stderr}"
+                        "\nThe tree is partly patched: the whole stack neither reverses nor applies."
+                        " Pass a stock 3.0.13 tree or one with every patch in dopamine-basebin/ already"
+                        " applied.",
+                        file=sys.stderr,
+                    )
+                    return 1
             source = (work / REL_COMMON).read_text()
 
         build = Path(tmp) / "build"
