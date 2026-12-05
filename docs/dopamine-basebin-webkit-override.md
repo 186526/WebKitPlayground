@@ -1980,3 +1980,82 @@ WebContent 本就带 `dynamic-codesigning`，所以「能执行自生成代码�
 - 没有在设备上验证过。`launchdhook.dylib` 已由 CI 重建并装进 `Dopamine.app/basebin.tar`，但新成员要生效需要一次重新越狱，也就是在 Dopamine App 里点一次越狱；在此之前设备上跑的还是旧 `launchdhook`（`77c6e373…`），helper 仍然没有许可。
 - 补丁生效后要看的判据有两条，缺一不可：没有新的 `com.apple.WebKit.*.ips`，且 helper 的存活时间超过 `JSC::initialize` 那一段。只满足第一条不够——helper 起不来时也可能不写崩溃报告。
 - `DisableJBFrameworkPath` 置真时 helper 退回固件 WebKit、不再需要这个许可，但本补丁仍然会给。这是刻意保留的简单性：那个开关是排障用的临时手段，让许可跟着它走会给「关掉覆盖」增加一条容易忘的路径。要改的话，读 `jbuserconfig_get_value("DisableJBFrameworkPath")` 加一个前置判断即可。
+
+## 十五、让点名的 UI 进程也拿到覆盖路径
+
+这一节回答一个问题：helper 已经能吃到覆盖目录的 18.3，UI 进程能不能也吃。`0002` 当时把整条搜索路径限定在四个 WebKit XPC 服务上，理由是 UI 进程换代会崩。这次把那条理由拆开来测，结论是它描述的是另一种形态的崩溃，与 exec 期整树替换无关。
+
+### 十五·一 `0002` 拦住 UI 的那条理由是第二种形态
+
+`0002` 的提交信息写的是：只上 `0001` 时，16.1 的 Safari UI 与 18.3 helper 并存，会在 1 秒内于 `com.apple.SafariCore.RemotePlistController.internalQueue` 上 double-free。`build-state.md` 七·九给出了那条崩溃的完整因果：
+
+- 进程里同时有两份 `JavaScriptCore`：共享缓存那份 16.1 的，与 tweak 用 `dlopen` 追加进来的 18.3 那份。
+- 18.3 那份以 `RTLD_NOW|RTLD_GLOBAL` 加载，于是全局符号查找把 `WTF::initializeMainThread` 答成 18.3 那份。
+- `WebKit2Initialize` 因此只写活了 18.3 的 `s_mainRunLoop`，16.1 那份留在 0。
+- 16.1 的 `SafariCore` 仍然调共享缓存里的 `WTF::RunLoop::dispatch`，它从 16.1 的 `s_mainRunLoop` 取 `this`，在 `this+0x30` 做 CAS，落在未映射页，`SIGSEGV`、`KERN_INVALID_ADDRESS at 0x30`。
+
+这条链的前提是「16.1 那份已经在进程里」。所以它只在一种形态下成立：进程先按主二进制写死的 `/System` 路径绑定了共享缓存的 16.1，之后又被追加了第二份。`dlopen` 型宿主、tweak 注入、以及任何「已经跑起来再补一份」的做法都落在这个形态里。
+
+### 十五·二 exec 期整树替换是第二种形态，实测不崩
+
+UI 进程如果在 `exec` 那一刻就带着 `DYLD_FRAMEWORK_PATH`，它在装载期只会解析到一份：覆盖目录里的 18.3。进程里根本不存在 16.1 的 `JavaScriptCore`，也就没有第二个 `s_mainRunLoop` 槽位可以留给 0。
+
+2026-12-06 03:17 在设备上直接验证了这一点。以 root 起一个 `MobileSafari`，环境里带 `DYLD_FRAMEWORK_PATH=/var/jb/Library/WebKitOverride` 与 `DYLD_LIBRARY_PATH=/var/jb/Library/WebKitOverride/usr/lib`，然后读它的镜像表：
+
+```
+[ 15] /private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22DEC1CDCC29B90C60C18A22DDD057613BBD33717E603CEB/dopamine-ML13U0/procursus/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore
+[ 18] …/procursus/Library/Frameworks/WebKit.framework/WebKit
+[399] …/procursus/Library/Frameworks/WebCore.framework/WebCore
+```
+
+三份全部来自覆盖目录，`/System` 一份都没有。进程活过 27 秒，`CrashReporter` 没有新增条目，`launchd.log` 里只有一条 `sent an invalid request`（该进程是手工拉起的，没有经过 runningboardd，这条是预期内）。
+
+这个形状与 2026-11-27 那次整树读数是同一个：那次以七份镜像、全部来自覆盖目录、无崩溃收场。
+
+### 十五·三 `0004` 做什么
+
+补丁只加一个配置键，不改默认行为：
+
+```
+/var/jb/basebin/config.plist
+    <key>UISearchPathProcesses</key>
+    <array>
+        <string>/Applications/MobileSafari.app/MobileSafari</string>
+    </array>
+```
+
+`spawn_path_selects_named_ui()` 逐条读这个数组，与传给 `posix_spawn` 的路径做整串比较。数组不存在、不是数组、或为空时，判定与 `0002` 完全一致。helper 的判定不变，仍然按 `/WebKit.framework/XPCServices/com.apple.WebKit.` 这个路径片段匹配，所以打开某个 UI 进程不会改变 helper 拿到什么。
+
+调用点是 `0002` 那一条判断的第三个条件：
+
+```
+if (enableSearchPath && !spawn_path_selects_webkit_helper(path) && !spawn_path_selects_named_ui(path)) {
+    enableSearchPath = false;
+}
+```
+
+名单放在 `config.plist` 而不是编译进二进制，是为了回退不需要重新构建也不需要重新越狱：删掉那个键、重启一次用户空间即可。
+
+### 十五·四 验证
+
+- 逻辑 harness 的 `logic-harness/run.py` 新增 11 个 case，覆盖「没有这个键」「空数组」「精确命中」「另一个 app」「只写 bundle 目录」「多一层后缀」与三种判定组合，全套 63 项通过。harness 不链接 libxpc，用一个只回答「是不是数组」「元素个数」「第 i 个字符串」的桩驱动 `spawn_path_selects_named_ui`。
+- `verify-systemhook-search-paths.py` 新增一条断言：`UISearchPathProcesses` 这个字符串必须出现在产物里。设备上现装的那份 `systemhook.dylib`（`78b36c72…`）在这条断言上失败，符合预期，因为它还没有 `0004`。
+- CI 的 `basebin-build.yml` 在 `Verify the shipped dylibs and the tar` 这一步调用上面两个脚本，任何一个返回非零都会让作业失败。
+
+### 十五·五 生效条件与回退
+
+`systemhook.dylib` 是 basebin 的成员，换它只能替换 `Dopamine.app/basebin.tar` 后重新越狱，和 `0003` 一样。重新越狱之后要读三个数：
+
+```
+ssh mobile@192.168.2.136 'export PATH=/var/jb/usr/bin:$PATH; sha256sum /var/jb/basebin/systemhook.dylib /var/jb/basebin/launchdhook.dylib'
+```
+
+期望 `systemhook.dylib` 带 `UISearchPathProcesses`（用 `verify-systemhook-search-paths.py` 直接判），`launchdhook.dylib` 仍是 `f04e0101…`。然后确认 `config.plist` 里有那个键，再冷启动一次 Safari 并读它的镜像表：判据是三份 framework 全部以 `/private/preboot/.../procursus/Library/` 开头。
+
+回退是删掉 `config.plist` 里那个键并重启用户空间，不需要重新越狱。
+
+### 十五·六 这一节没有做的事
+
+- `0004` 的二进制没有在设备上跑过。CI 产出之后要等一次重新越狱。
+- 哪几个 UI 进程可以安全换，目前只有 `MobileSafari` 有实测。Chrome 与微信是 `dlopen` 型宿主，它们的 helper 派生路径与 Safari 不同，要各自验证，这一节不把它们列为已验证。
+- `UISearchPathProcesses` 的匹配用的是 `posix_spawn` 收到的那个 `path` 字符串，它是否总等于进程的 `procPath` 只在 Safari 上核过；其它 app 的路径形态（尤其是容器 UUID 会变的那种）要先读一次 `procPath` 再写进名单。

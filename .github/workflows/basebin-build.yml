@@ -252,36 +252,40 @@ jobs:
             echo "verify-systemhook-search-paths.py is not in this checkout; DYLD_INSERT_LIBRARIES and the search-path names are checked by reading strings below."
           fi
 
+      - name: Test the branch-call counter
+        run: |
+          set -euo pipefail
+          # The counter silently returning 0 is exactly the failure it was written to replace, so
+          # its fixture tests run before it is trusted to judge the artifact.
+          python3 "$BASEDIR/dopamine-basebin/test-count-branch-calls.py" | tee "$LOGS/count-branch-calls-test.txt"
+
       - name: Assert the launchdhook branch reached the shipped bytes
         run: |
           set -euo pipefail
           # A string dump cannot see this.  The component literal is already in launchdhook from
           # 0002, which compiles systemhook's common.c into the same dylib, so counting it proves
           # nothing about 0003.  What 0003 adds is calls: the trusted-root loop and the component
-          # walk call string_has_prefix four more times inside systemwide_process_checkin, and the
-          # count is a property of the emitted code, not of the strings it happens to carry.
-          # The tar is under Dopamine/, which the earlier steps cd into; this step starts at the
-          # workspace root, so the path is written out rather than left relative.  It read
-          # `BaseBin/basebin.tar` and failed with `tar: BaseBin/basebin.tar: m: No such file or
-          # directory` — tar reporting the missing directory, not the file.
+          # walk call string_has_prefix four more times inside systemwide_process_checkin.
+          #
+          # The count comes from count-branch-calls.py, which decodes the Mach-O here.  An earlier
+          # version shelled out to `llvm-objdump --macho --disassemble`, which the macos-15 runner
+          # does not carry -- step 10 only shims `llvm-nm` -- so the pipeline counted 0 and failed
+          # on a binary that does carry the calls (run 47561028837, both slices reported 0 while
+          # the same artifact counts 6 with a real disassembler).
+          #
+          # The tar lives under Dopamine/, and this step starts at the workspace root, so the path
+          # is written out: the first version read `BaseBin/basebin.tar` and died on `tar:
+          # BaseBin/basebin.tar: m: No such file or directory`.
           mkdir -p "$LOGS/tarcheck"
           tar -xf "$BASEDIR/Dopamine/BaseBin/basebin.tar" -C "$LOGS/tarcheck" basebin/launchdhook.dylib
           hook="$LOGS/tarcheck/basebin/launchdhook.dylib"
           test -f "$hook" || { echo "launchdhook.dylib is not in the tar" >&2; exit 1; }
 
-          status=0
-          for arch in arm64e arm64; do
-            calls=$(llvm-objdump --macho --arch=$arch --disassemble --symbolize-operands "$hook" 2>/dev/null \
-              | awk '/^_systemwide_process_checkin:$/{f=1;next} f&&/^[A-Za-z_][A-Za-z0-9_.]*:$/{exit} f' \
-              | grep -cE 'bl.*_string_has_prefix' || true)
-            echo "$arch string_has_prefix calls inside systemwide_process_checkin: $calls"
-            # 2 is the stock app-prefix pair; fewer than 6 means the new branch did not make it in.
-            if [ "$calls" -lt 6 ]; then
-              echo "::error::$arch has $calls calls, expected at least 6: 0003 is not in the shipped launchdhook"
-              status=1
-            fi
-          done
-          exit $status
+          # 2 is the stock app-prefix pair, measured on the stock artifact; fewer than 6 means the
+          # new branch did not make it in.  Both numbers are from the device's own dylib pair.
+          python3 "$BASEDIR/dopamine-basebin/count-branch-calls.py" \
+            "$hook" systemwide_process_checkin string_has_prefix --min 6 \
+            | tee "$LOGS/launchdhook-branch-calls.txt"
 
       - name: Check systemhook search-path strings
         run: |
