@@ -362,6 +362,11 @@ def main() -> int:
         for patch in sorted(HERE.parent.glob("*.patch")):
             if patch.name.startswith("0001-dyldhook"):
                 continue
+            # Only the patches that touch common.c belong to this harness.  Later patches touch
+            # other files (0003 rewrites jbdomain_systemwide.c), and applying one here would fail
+            # for a reason that says nothing about the search-path logic.
+            if str(REL_COMMON) not in patch.read_text():
+                continue
             if "jbSearchPathStateFor" in source and patch.name.startswith("0001-systemhook"):
                 continue
             if "spawn_path_selects_webkit_helper" in source and patch.name.startswith("0002-"):
