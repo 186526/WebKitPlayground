@@ -1,0 +1,36 @@
+diff --git a/BaseBin/systemhook/src/common/common.c b/BaseBin/systemhook/src/common/common.c
+--- a/BaseBin/systemhook/src/common/common.c
++++ b/BaseBin/systemhook/src/common/common.c
+@@ -172,6 +172,23 @@ static bool spawn_path_selects_webkit_helper(const char *path)
+ 	return false;
+ }
+ 
++// A UI process named in UISearchPathProcesses.  A UI that is exec'd with the search paths in its
++// environment binds one generation at load time, which is the shape measured to survive; the crash
++// 0002 was written for is the other shape, where an already running 16.1 process gets a second
++// JavaScriptCore appended and the 16.1 s_mainRunLoop slot stays 0.  The list stays empty until
++// someone writes it into config.plist, so a device that does not ask keeps 0002's behaviour.
++static bool spawn_path_selects_named_ui(const char *path)
++{
++	xpc_object_t list = jbuserconfig_get_value("UISearchPathProcesses");
++	if (!list || xpc_get_type(list) != XPC_TYPE_ARRAY) return false;
++	size_t count = xpc_array_get_count(list);
++	for (size_t i = 0; i < count; i++) {
++		const char *entry = xpc_array_get_string(list, i);
++		if (entry && !strcmp(entry, path)) return true;
++	}
++	return false;
++}
++
+ // The search paths this hook hands to spawned processes, and what is already in place.
+ #define JB_SEARCH_PATH_COUNT 4
+ 
+@@ -311,7 +328,7 @@ static int spawn_exec_hook_common(bool isExec,
+ 	// The override carries one WebKit generation and the UI process runs another, so the paths are
+ 	// limited to the processes that load it. Every other spawn keeps the environment it would have
+ 	// had without this patch.
+-	if (enableSearchPath && !spawn_path_selects_webkit_helper(path)) {
++	if (enableSearchPath && !spawn_path_selects_webkit_helper(path) && !spawn_path_selects_named_ui(path)) {
+ 		enableSearchPath = false;
+ 	}
+ 	jbSearchPathState searchPathState = jbSearchPathStateFor((const char **)envp, enableSearchPath, searchPathVariables);

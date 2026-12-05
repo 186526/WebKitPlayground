@@ -57,6 +57,51 @@ static void check(const char *name, bool ok) {
     else printf("PASS: %s\n", name);
 }
 
+/* The named-UI list is read through libxpc, which this harness does not link.  These stubs model
+   only what spawn_path_selects_named_ui asks: a dictionary lookup that answers NULL unless the
+   case installed an array, and an array of C strings.  Nothing here is a general xpc mock. */
+#define XPC_TYPE_ARRAY ((xpc_type_t)1)
+typedef void *xpc_object_t;
+typedef void *xpc_type_t;
+
+static xpc_object_t g_stub_list;
+static const char *const *g_stub_entries;
+static size_t g_stub_count;
+/* A separate flag rather than "count != 0", so an installed-but-empty array is distinguishable
+   from no key at all: real xpc answers a dictionary holding an empty array here. */
+static int g_stub_is_array;
+
+static xpc_object_t jbuserconfig_get_value(const char *key) {
+    (void)key;
+    return g_stub_list;
+}
+static xpc_type_t xpc_get_type(xpc_object_t object) {
+    (void)object;
+    return g_stub_is_array ? XPC_TYPE_ARRAY : (xpc_type_t)2;
+}
+static size_t xpc_array_get_count(xpc_object_t object) {
+    (void)object;
+    return g_stub_count;
+}
+static const char *xpc_array_get_string(xpc_object_t object, size_t index) {
+    (void)object;
+    return index < g_stub_count ? g_stub_entries[index] : NULL;
+}
+
+static void stub_ui_list(const char *const *entries, size_t count) {
+    g_stub_is_array = entries != NULL;
+    g_stub_list = entries != NULL ? (xpc_object_t)1 : NULL;
+    g_stub_entries = entries;
+    g_stub_count = count;
+}
+
+static void stub_ui_list_empty_array(void) {
+    g_stub_is_array = 1;
+    g_stub_list = (xpc_object_t)1;
+    g_stub_entries = NULL;
+    g_stub_count = 0;
+}
+
 /* Extracted verbatim from the patched common.c by run.py. */
 #include "helpers.inc"
 
@@ -254,6 +299,44 @@ int main(void) {
     check("not a helper: empty path", !spawn_path_selects_webkit_helper(""));
     check("helper: the component at the very end", spawn_path_selects_webkit_helper(
         "/x/WebKit.framework/XPCServices/com.apple.WebKit."));
+
+    /* The named-UI escape hatch.  With no list installed nothing matches, so 0002's behaviour is
+       what a device that never writes the key gets.  With a list installed only the exact paths
+       in it match: the comparison is per whole path, not a prefix or a bundle identifier. */
+    stub_ui_list(NULL, 0);
+    check("named UI: no key selects nothing",
+          !spawn_path_selects_named_ui("/Applications/MobileSafari.app/MobileSafari"));
+
+    stub_ui_list_empty_array();
+    check("named UI: an empty array selects nothing",
+          !spawn_path_selects_named_ui("/Applications/MobileSafari.app/MobileSafari"));
+
+    static const char *const safariOnly[] = { "/Applications/MobileSafari.app/MobileSafari" };
+    stub_ui_list(safariOnly, 1);
+    check("named UI: the listed path matches",
+          spawn_path_selects_named_ui("/Applications/MobileSafari.app/MobileSafari"));
+    check("named UI: another app does not match",
+          !spawn_path_selects_named_ui(
+              "/var/containers/Bundle/Application/25D51062-B818-4434-94C6-1D163B9C6C06/stable.app/Chrome"));
+    check("named UI: the bundle directory is not a prefix match",
+          !spawn_path_selects_named_ui("/Applications/MobileSafari.app"));
+    check("named UI: a longer path does not match",
+          !spawn_path_selects_named_ui("/Applications/MobileSafari.app/MobileSafariHelper"));
+
+    /* The decision the caller makes: helpers are admitted by their path, a UI only when named. */
+    stub_ui_list(NULL, 0);
+    check("decision: helper without any config is admitted",
+          spawn_path_selects_webkit_helper(
+              "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/com.apple.WebKit.WebContent"));
+    check("decision: Safari UI without config is refused",
+          !spawn_path_selects_webkit_helper("/Applications/MobileSafari.app/MobileSafari")
+          && !spawn_path_selects_named_ui("/Applications/MobileSafari.app/MobileSafari"));
+
+    stub_ui_list(safariOnly, 1);
+    check("decision: Safari UI with config is admitted",
+          !spawn_path_selects_webkit_helper("/Applications/MobileSafari.app/MobileSafari")
+          && spawn_path_selects_named_ui("/Applications/MobileSafari.app/MobileSafari"));
+    stub_ui_list(NULL, 0);
 
     printf(failures ? "\nFAILURES: %d\n" : "\nALL PASS\n", failures);
     return failures != 0;
