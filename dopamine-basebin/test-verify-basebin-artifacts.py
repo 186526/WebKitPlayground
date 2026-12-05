@@ -70,6 +70,9 @@ LAUNCHDHOOK_PATCHED = (
     # 0002 limits the search paths to the WebKit XPC services; without this entry the
     # verifier fails the member as one that would hand them to every spawn.
     "/WebKit.framework/XPCServices/com.apple.WebKit.",
+    # 0004 reads this config key to allow a named UI process the same paths; the verifier
+    # asserts the key is in the dylib, so a healthy member carries it.
+    "UISearchPathProcesses",
 )
 LAUNCHDHOOK_STOCK = ("DYLD_INSERT_LIBRARIES",)
 
