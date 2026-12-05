@@ -260,8 +260,12 @@ jobs:
           # nothing about 0003.  What 0003 adds is calls: the trusted-root loop and the component
           # walk call string_has_prefix four more times inside systemwide_process_checkin, and the
           # count is a property of the emitted code, not of the strings it happens to carry.
+          # The tar is under Dopamine/, which the earlier steps cd into; this step starts at the
+          # workspace root, so the path is written out rather than left relative.  It read
+          # `BaseBin/basebin.tar` and failed with `tar: BaseBin/basebin.tar: m: No such file or
+          # directory` — tar reporting the missing directory, not the file.
           mkdir -p "$LOGS/tarcheck"
-          tar -xf BaseBin/basebin.tar -C "$LOGS/tarcheck" basebin/launchdhook.dylib
+          tar -xf "$BASEDIR/Dopamine/BaseBin/basebin.tar" -C "$LOGS/tarcheck" basebin/launchdhook.dylib
           hook="$LOGS/tarcheck/basebin/launchdhook.dylib"
           test -f "$hook" || { echo "launchdhook.dylib is not in the tar" >&2; exit 1; }
 
