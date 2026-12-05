@@ -252,6 +252,33 @@ jobs:
             echo "verify-systemhook-search-paths.py is not in this checkout; DYLD_INSERT_LIBRARIES and the search-path names are checked by reading strings below."
           fi
 
+      - name: Assert the launchdhook branch reached the shipped bytes
+        run: |
+          set -euo pipefail
+          # A string dump cannot see this.  The component literal is already in launchdhook from
+          # 0002, which compiles systemhook's common.c into the same dylib, so counting it proves
+          # nothing about 0003.  What 0003 adds is calls: the trusted-root loop and the component
+          # walk call string_has_prefix four more times inside systemwide_process_checkin, and the
+          # count is a property of the emitted code, not of the strings it happens to carry.
+          mkdir -p "$LOGS/tarcheck"
+          tar -xf BaseBin/basebin.tar -C "$LOGS/tarcheck" basebin/launchdhook.dylib
+          hook="$LOGS/tarcheck/basebin/launchdhook.dylib"
+          test -f "$hook" || { echo "launchdhook.dylib is not in the tar" >&2; exit 1; }
+
+          status=0
+          for arch in arm64e arm64; do
+            calls=$(llvm-objdump --macho --arch=$arch --disassemble --symbolize-operands "$hook" 2>/dev/null \
+              | awk '/^_systemwide_process_checkin:$/{f=1;next} f&&/^[A-Za-z_][A-Za-z0-9_.]*:$/{exit} f' \
+              | grep -cE 'bl.*_string_has_prefix' || true)
+            echo "$arch string_has_prefix calls inside systemwide_process_checkin: $calls"
+            # 2 is the stock app-prefix pair; fewer than 6 means the new branch did not make it in.
+            if [ "$calls" -lt 6 ]; then
+              echo "::error::$arch has $calls calls, expected at least 6: 0003 is not in the shipped launchdhook"
+              status=1
+            fi
+          done
+          exit $status
+
       - name: Check systemhook search-path strings
         run: |
           set -euo pipefail
