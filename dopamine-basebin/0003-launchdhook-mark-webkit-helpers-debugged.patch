@@ -1,0 +1,70 @@
+diff --git a/BaseBin/launchdhook/src/jbserver/jbdomain_systemwide.c b/BaseBin/launchdhook/src/jbserver/jbdomain_systemwide.c
+index 6bef897..2c1cf71 100644
+--- a/BaseBin/launchdhook/src/jbserver/jbdomain_systemwide.c
++++ b/BaseBin/launchdhook/src/jbserver/jbdomain_systemwide.c
+@@ -174,6 +174,51 @@ int systemwide_trust_file_by_path(const char *path)
+ 	return r;
+ }
+ 
++// The WebKit XPC services load the override's WebKit, WebCore and JavaScriptCore, one
++// generation newer than the UI process they serve. JSC writes its first JIT code page during
++// JSC::initialize, reached from XPCServiceInitializer after this check-in returns, so the page
++// faults before anything else can run. cs_allow_invalid with the fully-debugged argument clears
++// CS_KILL and CS_HARD, which is what stops the kernel from ending the helper inside
++// JSC::LinkBuffer::copyCompactAndLinkCode. The helper paths match neither of the app prefixes
++// below, so without this branch they never receive it.
++//
++// The component is spelled the same way in systemhook, which uses it to decide who receives the
++// override search paths. Both spellings have to agree: paths without the override and an
++// allowance for it help nothing, and an allowance without the override enables JIT in a helper
++// still running the firmware's WebKit.
++#define JB_WEBKIT_HELPER_PATH_COMPONENT "/WebKit.framework/XPCServices/com.apple.WebKit."
++
++// Every process runs systemwide_process_checkin, so the component test alone would let any process
++// name itself into the invalid-page allowance by choosing where its executable lives. Require a
++// trusted root first: the system tree, the cryptex copy of it, and the jailbreak's own directories.
++static bool path_selects_webkit_helper(const char *path)
++{
++	// JBROOT_PATH expands to /var/jb on this install; the trailing slash keeps the test from also
++	// matching a sibling such as /var/jbx.
++	const char *trustedRoots[] = {
++		"/System/Library/",
++		"/private/preboot/",
++		JBROOT_PATH("/Library/"),
++	};
++	bool rooted = false;
++	for (size_t i = 0; i < sizeof(trustedRoots) / sizeof(trustedRoots[0]); i++) {
++		if (string_has_prefix(path, trustedRoots[i])) {
++			rooted = true;
++			break;
++		}
++	}
++	if (!rooted) return false;
++
++	// The component sits mid-path, so a prefix test on it is not enough either. This runs once per
++	// process that reaches check-in, and helper paths are short.
++	for (const char *cursor = path; *cursor; cursor++) {
++		if (string_has_prefix(cursor, JB_WEBKIT_HELPER_PATH_COMPONENT)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ int systemwide_process_checkin(audit_token_t *processToken, char **rootPathOut, char **bootUUIDOut, char **sandboxExtensionsOut, bool *fullyDebuggedOut, bool *forceCSAdhocOut)
+ {
+ 	// Fetch process info
+@@ -217,6 +262,13 @@ int systemwide_process_checkin(audit_token_t *processToken, char **rootPathOut,
+ 			fullyDebugged = true;
+ 		}
+ 	}
++	else if (path_selects_webkit_helper(procPath)) {
++		// The helper runs a WebKit generation the app it serves was not built against, so its
++		// JIT pages are invalid to the kernel. It needs the same invalid-page allowance an app
++		// marked for debugging receives; the user preference does not apply because the helper
++		// is not an app and holds no user data.
++		fullyDebugged = true;
++	}
+ 	*fullyDebuggedOut = fullyDebugged;
+ 
+ 	// CS_ADHOC needs to be forced in dyld's fcntl hook on SPTM devices

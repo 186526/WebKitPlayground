@@ -1875,3 +1875,95 @@ print(n, m, [stock[24+i*22:24+i*22+20] for i in range(n)]
 - 没有构建 `launchdhook.dylib`：交付的二进制取自 CI 构建产物 `basebin-tar`（artifact 14849117614，run 45237030318），本机没有 macOS 与 iPhoneOS SDK，无法重建。
 - 没有验证「装完之后 app 真的从 `/var/jb` 取 WebKit」。这需要一次用户空间重启，属于用户确认的动作。
 - 没有验证新 `basebin.tc` 在设备上被内核接受。本机无法上传信任缓存，也无法运行需要内核调用的路径。
+
+## 十四、给 WebKit helper 清掉 JIT 相关的代码签名位
+
+### 十四·一 这一节补的是哪一段
+
+第十三节让 helper 加载 18.3 的 `WebKit`，这一节解决随之而来的第二件事：那份 `WebKit` 起不来。
+
+`WebKitPlayground` 的 18.3 产物在 `JSC::initialize` 里写第一页 JIT 代码。调用链是 `JSC::initialize` → `JSC::LLInt::initialize` → `JSC::LLInt::createJSGateThunk` → `JSC::LinkBuffer::linkCode` → `JSC::LinkBuffer::copyCompactAndLinkCode` → `_platform_memmove`。这次的写入落在 `JS JIT generated code` 区，崩溃报告里那一行是：
+
+```
+0x84ab00000 is in 0x84aafc000-0x86aafc000
+--->  JS JIT generated code    84aafc000-86aafc000 [512.0M] rwx/rwx SM=ZER
+```
+
+内核拒绝这次写入，进程被终止。设备读数有两条，指向同一件事：
+
+| 来源 | 读数 |
+| --- | --- |
+| 崩溃报告 `com.apple.WebKit.WebContent-2026-12-06-011209.000.ips` | `termination.namespace = PAC_EXCEPTION`，`EXC_BAD_ACCESS`，`KERN_PROTECTION_FAILURE at 0x000000084ab00000` |
+| `/var/log/com.apple.xpc.launchd/launchd.log` | `exited with exit reason (namespace: 28 code: 0x2)`，紧接 `process exited in a dirty state` |
+
+`namespace: 28` 是 `OS_REASON_CODESIGNING`，`code: 0x2` 是 `CODESIGNING_EXIT_REASON_INVALID_PAGE`。内核的判据在 `bsd/kern/kern_cs.c` 的 `cs_invalid_page`：`flags & CS_KILL` 为真时置 `CS_KILLED` 并发 `SIGKILL`。要让它活下来，需要清掉 `CS_KILL` 与 `CS_HARD`，这正是 `cs_allow_invalid(proc, true)` 做的事。
+
+### 十四·二 为什么 helper 从来没拿到这个许可
+
+Dopamine 在 `BaseBin/launchdhook/src/jbserver/jbdomain_systemwide.c` 的 `systemwide_process_checkin()` 里决定每个进程拿不拿：
+
+```c
+bool fullyDebugged = false;
+if (string_has_prefix(procPath, "/private/var/containers/Bundle/Application") || string_has_prefix(procPath, JBROOT_PATH("/Applications"))) {
+    // This is an app, enable CS_DEBUGGED based on user preference
+    if (jbsetting(markAppsAsDebugged)) {
+        fullyDebugged = true;
+    }
+}
+*fullyDebuggedOut = fullyDebugged;
+cs_allow_invalid(proc, fullyDebugged);
+```
+
+WebKit helper 的路径是 `/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/com.apple.WebKit.WebContent`，或者它的 cryptex 形态 `/private/preboot/Cryptexes/OS/System/Library/...`，两个 app 前缀都不匹配，所以 `fullyDebugged` 恒为 `false`。走到 `cs_allow_invalid(proc, false)` 时只做 `pmap_cs_allow_invalid`，不动 `CS_KILL`；`libjailbreak` 的 `kernel.c` 里清位的整段逻辑还被 `if (emulateFully || !host_is_arm64e())` 挡住，本设备是 arm64e，不进入。
+
+设备上实测确认过这个差别。用 `posix_spawn` 带 `POSIX_SPAWN_START_SUSPENDED` 起一个系统路径的 WebContent stub，再 `jbctl proc_set_debugged`：
+
+```
+suspended  before: 0x26803b09 [VALID|HARD|KILL]
+jbctl: 0 Successfully marked proc of pid 9674 as debugged
+suspended  after : 0x36803809 [VALID|DEBUGGED]
+```
+
+`HARD` 与 `KILL` 都被清掉了。`SIGCONT` 之后该进程活了 200ms 并以退出码 1 正常退出，没有 PAC 崩溃。
+
+用户态抢跑行不通：helper 从 `Successfully spawned` 到 `exited with exit reason` 只有约 190ms（`launchd.log` 里 9312 是 01:22:44.245586 到 .434268），而 `ps` 轮询一次要 fork 一个进程，一轮上百毫秒，赶不上。所以必须在 check-in 路径里做，那里在 `dyld_start` 之前，早于 JSC 初始化。
+
+### 十四·三 补丁做什么
+
+`0003-launchdhook-mark-webkit-helpers-debugged.patch`，只动 `jbdomain_systemwide.c`，`+52 −0`。两处改动：
+
+1. 新增 `path_selects_webkit_helper()`，先要求路径位于三个可信根之下，再匹配组件串。
+2. 在原有 app 判断之后加一个 `else if`，命中时 `fullyDebugged = true`。
+
+可信根是 `/System/Library/`、`/private/preboot/`（cryptex）与 `JBROOT_PATH("/Library/")`（越狱自身目录）。**这一步不能省**：`systemwide_process_checkin` 对每个 check-in 的进程都跑，而 `systemwide_domain_allowed` 默认放行所有调用方，所以只做组件子串匹配的话，任何 app 都能把自己的可执行文件放到含该子串的路径下拿到这个许可，绕开 `platform_set_process_debugged` 那道 `CS_PLATFORM_BINARY` 校验。三个前缀都带尾斜杠，`/var/jbx` 这类同名前缀因此不匹配。
+
+组件串 `"/WebKit.framework/XPCServices/com.apple.WebKit."` 与 `0002-systemhook-limit-search-paths-to-webkit-helpers.patch:15` 同名同值。两处落在不同编译单元，不会重复定义，但**必须同时改**：只有搜索路径没有许可，helper 加载 18.3 后照样死在 JIT 首写；只有许可没有搜索路径，helper 跑的还是固件的 WebKit，许可白给。
+
+### 十四·四 验证
+
+`logic-harness/run-launchdhook.py` 把补丁里的宏与函数从源码抽出来编译，跑四组用例：
+
+| 组 | 内容 | 期望 |
+| --- | --- | --- |
+| helper 路径 | WebContent、Networking、GPU、CaptivePortal、Development 五个 `.xpc` | 全部拿到许可 |
+| 容器 app | 微信、Chrome 的 `/private/var/containers/Bundle/Application/...` | 由用户偏好决定，开关两态都测 |
+| 非 helper | Safari、两代 `WebKit`、`WebKitLegacy`、`xpcproxy`、`bash` 等 9 条 | 全部不拿到 |
+| 不可信根 | 沙箱内自建路径、`/var/mobile/Documents`、`/var/jbx`、`/tmp` 各一条 | 全部不拿到 |
+
+变异测试做了两轮，确认这个 harness 抓得住回归：把组件串放宽到 `"/WebKit.framework/"`，4 条非 helper 路径立刻报 FAIL；收窄到只匹配 GPU，4 个其它 helper 报 FAIL；删掉可信根限制，4 条不可信根用例全部报 FAIL。恢复补丁后全绿。
+
+`git apply --check` 在 tag `3.0.13` 的干净源码树上通过。
+
+### 十四·五 代价
+
+`fullyDebugged = true` 在 arm64e 上比默认分支多三件事：清 `CS_KILL | CS_HARD` 并置 `CS_DEBUGGED`；`task_set_memory_ownership_transfer(task, true)`；`vm_map` 的 `switch_protect = false`、`cs_debugged = true`。最后一条意味着进程可以改写已有的可执行页，不只是 JIT 区。
+
+WebContent 本就带 `dynamic-codesigning`，所以「能执行自生成代码」不是新增能力；新增的是「写代码页不被内核终止」。代价是：一个已经被攻破的 WebContent 可以改写自己的代码页而不触发 `cs_invalid_page`，代码签名在 helper 内部这一层纵深防御被关掉。这是把许可放在 check-in 路径上的固有代价。
+
+沙盒不受影响：`cs_allow_invalid` 只改 `csflags`、`task_can_transfer_memory_ownership`、`vm_map->flags` 的两位与 pmap 的许可位，不碰 `proc_ro->label`，而沙盒判定按 label 与扩展逐个操作进行。`markAppsAsDebugged` 打开时 Dopamine 已经给每个第三方 app 同样的许可，那些 app 仍受沙盒约束，是现成的经验证据。
+
+### 十四·六 这一节没有做的事
+
+- 没有构建，也没有安装。补丁、harness 与本机验证都在源码层完成；`launchdhook.dylib` 需要 CI 的 macOS runner 重建，本机是 Linux，没有 iPhoneOS SDK。
+- 没有在设备上验证。这需要一次 basebin tar 替换与重新越狱，属于会改设备状态的动作。
+- `DisableJBFrameworkPath` 置真时 helper 退回固件 WebKit、不再需要这个许可，但本补丁仍然会给。这是刻意保留的简单性：那个开关是排障用的临时手段，让许可跟着它走会给「关掉覆盖」增加一条容易忘的路径。要改的话，读 `jbuserconfig_get_value("DisableJBFrameworkPath")` 加一个前置判断即可。

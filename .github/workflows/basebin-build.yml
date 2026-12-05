@@ -376,6 +376,14 @@ jobs:
           # of common.c and exercises which variables get written, and for which spawn paths.
           python3 dopamine-basebin/logic-harness/run.py Dopamine 2>&1 | tee "$LOGS/logic-harness.txt"
 
+      - name: Drive the launchdhook helper decision
+        run: |
+          set -euo pipefail
+          # A string dump cannot show which processes the branch claims. This compiles the patched
+          # decision out of jbdomain_systemwide.c and answers it for every path the device spawns,
+          # including the four that spell the component outside every trusted root.
+          python3 dopamine-basebin/logic-harness/run-launchdhook.py Dopamine 2>&1 | tee "$LOGS/logic-harness-launchdhook.txt"
+
       - name: Stage the artifact
         run: |
           set -euo pipefail

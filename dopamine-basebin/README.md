@@ -17,6 +17,8 @@ can override the copy inside the dyld shared cache.
 | `verify-systemhook-search-paths.py` | Asserts the four search-path names and both dedicated directories in a built `systemhook.dylib`, or in `launchdhook.dylib` with `--kind launchdhook`. |
 | `test-verify-systemhook-search-paths.py` | Regression tests for that verifier, including the stock `launchdhook` that must fail. Needs only `python3`. |
 | `macho_fixture.py` | Builds the minimal Mach-O images both test suites use, so neither needs clang or a device. `build_code_directory(hash_type=...)` and `build_macho(code_directories=[...])` can produce the dual-CodeDirectory shape the patched members really have. |
+| `0003-launchdhook-mark-webkit-helpers-debugged.patch` | Gives the WebKit XPC services the invalid-page allowance their JIT needs. The helper paths match neither app prefix in `systemwide_process_checkin`, so without this branch `CS_KILL` is never cleared and JSC dies on its first JIT page write. Applies to tag `3.0.13`. |
+| `logic-harness/run-launchdhook.py` | Drives that decision over the paths a device spawns: the five `.xpc` services get the allowance, container apps still answer to the user preference, and the framework binaries, the legacy tree, the UI processes and four paths outside every trusted root do not. |
 
 A second patch, `0001-systemhook-set-search-paths.patch`, comes from the
 systemhook work and is applied from the same directory when present. It adds
