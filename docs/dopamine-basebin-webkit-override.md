@@ -780,11 +780,25 @@ $ launchctl setenv DYLD_FRAMEWORK_PATH /var/jb/Library/Frameworks \
 开关是 `config.plist` 里的一个布尔键，`systemhook` 每次 spawn 读一次（`jbuserconfig_get_value`，官方 `:99-119`，按 mtime 缓存解析结果）：
 
 ```sh
-# 停用
-/var/jb/usr/bin/plutil -insert DisableJBFrameworkPath -bool true /var/jb/basebin/config.plist
+# 停用（文件不存在时先建）
+/var/jb/usr/bin/python3 -c "
+import plistlib, os
+p = '/var/jb/basebin/config.plist'
+d = plistlib.load(open(p, 'rb')) if os.path.exists(p) else {}
+d['DisableJBFrameworkPath'] = True
+plistlib.dump(d, open(p, 'wb'))
+"
 # 恢复
-/var/jb/usr/bin/plutil -remove DisableJBFrameworkPath /var/jb/basebin/config.plist
+/var/jb/usr/bin/python3 -c "
+import plistlib, os
+p = '/var/jb/basebin/config.plist'
+d = plistlib.load(open(p, 'rb')) if os.path.exists(p) else {}
+d.pop('DisableJBFrameworkPath', None)
+plistlib.dump(d, open(p, 'wb'))
+"
 ```
+
+设备上没有 `plutil`，所以这里用 `python3` 的 `plistlib`。两个方向都已在本机核对过写出的 XML 能被读回。
 
 键不存在、文件不可读、或值不是布尔真时一律视为启用。写入 `true` 后 `enableSearchPath` 为假，`jbSearchPathStateFor`（`:177-191`）在入口 `:180` 直接返回初始状态（`present[]` 全假、`allPresent = true`、`anyPresent = false`），两个循环在各自入口 `:196` 与 `:206` 直接返回。效果是：
 
@@ -2014,7 +2028,17 @@ UI 进程如果在 `exec` 那一刻就带着 `DYLD_FRAMEWORK_PATH`，它在装�
 
 ### 十五·三 `0004` 做什么
 
-补丁只加一个配置键，不改默认行为：
+补丁只加一个配置键，不改默认行为。`config.plist` 是上游 Dopamine 已有的机制（同一文件里还有 `ProcessBlacklist`），**默认不存在**。设备上没有 `plutil`（`/var/jb/usr/bin/plutil` 不存在），用 `python3` 的 `plistlib` 创建；下面这条已在设备上跑过并读回：
+
+```sh
+/var/jb/usr/bin/python3 -c "
+import plistlib
+plistlib.dump({'UISearchPathProcesses': ['/Applications/MobileSafari.app/MobileSafari']},
+              open('/var/jb/basebin/config.plist', 'wb'))
+"
+```
+
+结果形如：
 
 ```
 /var/jb/basebin/config.plist
