@@ -2062,21 +2062,25 @@ if (enableSearchPath && !spawn_path_selects_webkit_helper(path) && !spawn_path_s
 
 ### 十五·四 验证
 
-- 逻辑 harness 的 `logic-harness/run.py` 新增 11 个 case，覆盖「没有这个键」「空数组」「精确命中」「另一个 app」「只写 bundle 目录」「多一层后缀」与三种判定组合，全套 63 项通过。harness 不链接 libxpc，用一个只回答「是不是数组」「元素个数」「第 i 个字符串」的桩驱动 `spawn_path_selects_named_ui`。
-- `verify-systemhook-search-paths.py` 新增一条断言：`UISearchPathProcesses` 这个字符串必须出现在产物里。设备上现装的那份 `systemhook.dylib`（`78b36c72…`）在这条断言上失败，符合预期，因为它还没有 `0004`。
+- 逻辑 harness 的 `logic-harness/run.py` 新增 11 个 case，覆盖「没有这个键」「空数组」「精确命中」「另一个 app」「只写 bundle 目录」「多一层后缀」与三种判定组合，全套 63 项通过。harness 不链接 libxpc，用一个只回答「是不是数组」「元素个数」「第 i 个字符串」的桩驱动 `spawn_path_selects_named_ui`。CI 里这棵树已经打过全部补丁，harness 现在靠「把 `common.c` 的补丁整栈反向应用」判断这一点，不再按文件名前缀，见提交 `8231677`。
+- `verify-systemhook-search-paths.py` 新增一条断言：`UISearchPathProcesses` 这个字符串必须出现在产物里，两个方向的 fixture 都覆盖（有这个键要通过，去掉这个键要失败并指名它）。
 - CI 的 `basebin-build.yml` 在 `Verify the shipped dylibs and the tar` 这一步调用上面两个脚本，任何一个返回非零都会让作业失败。
+
+2026-12-06 04:18 的 CI run `47564044683` 是第一次全绿，产物 `basebin.tar` 为 6144000 字节 / `254e967d…`，其中 `launchdhook.dylib` 是 `31274ec7…`、`systemhook.dylib` 是 `f80f1268…`。
 
 ### 十五·五 生效条件与回退
 
-`systemhook.dylib` 是 basebin 的成员，换它只能替换 `Dopamine.app/basebin.tar` 后重新越狱，和 `0003` 一样。重新越狱之后要读三个数：
+`systemhook.dylib` 是 basebin 的成员，换它只能替换 `Dopamine.app/basebin.tar` 后重新越狱，和 `0003` 一样。那份 tar 已于 2026-12-06 04:22 装进设备，回滚副本在 `/var/mobile/Documents/dopamine-app-basebin-pre-20261206042215.tar`。重新越狱之后要读两个哈希：
 
 ```
 ssh mobile@192.168.2.136 'export PATH=/var/jb/usr/bin:$PATH; sha256sum /var/jb/basebin/systemhook.dylib /var/jb/basebin/launchdhook.dylib'
 ```
 
-期望 `systemhook.dylib` 带 `UISearchPathProcesses`（用 `verify-systemhook-search-paths.py` 直接判），`launchdhook.dylib` 仍是 `f04e0101…`。然后确认 `config.plist` 里有那个键，再冷启动一次 Safari 并读它的镜像表：判据是三份 framework 全部以 `/private/preboot/.../procursus/Library/` 开头。
+期望 `systemhook.dylib` = `f80f1268…`、`launchdhook.dylib` = `31274ec7…`。两者都对上才说明越狱确实从新 tar 解包了；只对上其中一个说明解包不完整，不要去配 `config.plist`。
 
-回退是删掉 `config.plist` 里那个键并重启用户空间，不需要重新越狱。
+然后按十五·三建 `config.plist` 里的 `UISearchPathProcesses`，再冷启动一次 Safari 并读它的镜像表：判据是三份 framework 全部以 `/private/preboot/.../procursus/Library/` 开头。
+
+回退是删掉 `config.plist` 里那个键并重启用户空间，不需要重新越狱；要连 0003/0004 一起退，把上面那份回滚 tar 拷回 App bundle 再越狱一次。
 
 ### 十五·六 这一节没有做的事
 
