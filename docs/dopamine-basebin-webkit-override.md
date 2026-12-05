@@ -1928,6 +1928,17 @@ suspended  after : 0x36803809 [VALID|DEBUGGED]
 
 用户态抢跑行不通：helper 从 `Successfully spawned` 到 `exited with exit reason` 只有约 190ms（`launchd.log` 里 9312 是 01:22:44.245586 到 .434268），而 `ps` 轮询一次要 fork 一个进程，一轮上百毫秒，赶不上。所以必须在 check-in 路径里做，那里在 `dyld_start` 之前，早于 JSC 初始化。
 
+### 十四·二之一 helper 确实会走到这个 check-in
+
+`systemwide_process_checkin()` 只在被调用时才有机会改判，所以这个分支成立的前提是 helper 会 check in。这条链每一环都在源码里，没有一环靠推断：
+
+1. `launchd` 用 `posix_spawn` 拉起 helper。`systemhook` 的 `spawn_exec_hook_common`（`BaseBin/systemhook/src/common/common.c:238`）在 spawn 之前拿到可执行文件路径，`0002` 就在这里决定谁拿搜索路径。同一函数给进程注入 `DYLD_INSERT_LIBRARIES=/usr/lib/systemhook.dylib`（`:454-460`）。
+2. helper 的 `dyld` 是 `gen/dyld`，也就是合并了 `dyldhook` 的那一份。`dyldhook_init` 在 `dyld_start` 之前读 `DYLD_INSERT_LIBRARIES`，只要其中含 `"/systemhook.dylib"` 就调 `dyldhook_perform_checkin()`（`BaseBin/dyldhook/src/main.c:199-216`）。
+3. `dyldhook_perform_checkin` 走 mach 消息而不是 XPC：`jbclient_mach_send_msg` 用 `msgh_id = 0x40000000 | 206` 发给 launchd 的 bootstrap port（`BaseBin/libjailbreak/src/jbclient_mach.c:44-47`）。源码在那一行给的注释是「206: magic value to make WebContent work (seriously, this is the only ID that the WebContent sandbox allows)」。XPC 那条路在这类进程上不可用，`BaseBin/systemhook/src/main.c:359-360` 写明「This code path is taken inside xpcproxy on iOS 16, because launchd apparently no longer passes it a bootstrap port」。
+4. `launchdhook` 在 launchd 内收到这条消息，`jbserver_received_mach_message` 先过 `systemwide_domain_allowed`，再调 `systemwide_process_checkin`（`BaseBin/launchdhook/src/jbserver/jbserver_mach.c:45-69`）。`0003` 的 `else if` 分支就落在这第四步，`cs_allow_invalid(proc, fullyDebugged)` 紧接其后执行。
+
+崩溃报告里 helper 的 `procPath` 是 `/private/preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/com.apple.WebKit.WebContent`，命中的是 `/private/preboot/` 这个可信根。设备上 `/var/jb` 是指向 `/private/preboot/…/procursus/` 的符号链接，所以 `JBROOT_PATH("/Library/")` 展开出来是符号链接路径，与 `proc_pidpath` 返回的解析后路径不一定逐字相同；这条读数说明这个差异不影响判定，因为 cryptex 根已经覆盖。
+
 ### 十四·三 补丁做什么
 
 `0003-launchdhook-mark-webkit-helpers-debugged.patch`，只动 `jbdomain_systemwide.c`，`+52 −0`。两处改动：
@@ -1964,6 +1975,6 @@ WebContent 本就带 `dynamic-codesigning`，所以「能执行自生成代码�
 
 ### 十四·六 这一节没有做的事
 
-- 没有构建，也没有安装。补丁、harness 与本机验证都在源码层完成；`launchdhook.dylib` 需要 CI 的 macOS runner 重建，本机是 Linux，没有 iPhoneOS SDK。
-- 没有在设备上验证。这需要一次 basebin tar 替换与重新越狱，属于会改设备状态的动作。
+- 没有在设备上验证过。`launchdhook.dylib` 已由 CI 重建并装进 `Dopamine.app/basebin.tar`，但新成员要生效需要一次重新越狱，也就是在 Dopamine App 里点一次越狱；在此之前设备上跑的还是旧 `launchdhook`（`77c6e373…`），helper 仍然没有许可。
+- 补丁生效后要看的判据有两条，缺一不可：没有新的 `com.apple.WebKit.*.ips`，且 helper 的存活时间超过 `JSC::initialize` 那一段。只满足第一条不够——helper 起不来时也可能不写崩溃报告。
 - `DisableJBFrameworkPath` 置真时 helper 退回固件 WebKit、不再需要这个许可，但本补丁仍然会给。这是刻意保留的简单性：那个开关是排障用的临时手段，让许可跟着它走会给「关掉覆盖」增加一条容易忘的路径。要改的话，读 `jbuserconfig_get_value("DisableJBFrameworkPath")` 加一个前置判断即可。
