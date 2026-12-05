@@ -1969,6 +1969,8 @@ suspended  after : 0x36803809 [VALID|DEBUGGED]
 
 `fullyDebugged = true` 在 arm64e 上比默认分支多三件事：清 `CS_KILL | CS_HARD` 并置 `CS_DEBUGGED`；`task_set_memory_ownership_transfer(task, true)`；`vm_map` 的 `switch_protect = false`、`cs_debugged = true`。最后一条意味着进程可以改写已有的可执行页，不只是 JIT 区。
 
+清位之所以能救活进程，读的是 `bsd/kern/kern_cs.c:248-317` 的 `cs_invalid_page`：`flags & CS_KILL` 时才置 `CS_KILLED`、`send_kill = 1` 并发 `SIGKILL`（`:274-279`、`:306-311`）；`flags & CS_HARD` 时才置 `retval = 1` 拒绝这次映射（`:282-284`）。两位都不在时它只清 `CS_VALID`，`retval` 保持 0，页故障按成功返回，进程带着「已失效」标记继续运行。`vm_fault.c:2773` 用这个返回值决定是否把这次访问当成拒绝并生成 `OS_REASON_CODESIGNING` 退出原因，所以清位后连退出原因都不会产生。
+
 WebContent 本就带 `dynamic-codesigning`，所以「能执行自生成代码」不是新增能力；新增的是「写代码页不被内核终止」。代价是：一个已经被攻破的 WebContent 可以改写自己的代码页而不触发 `cs_invalid_page`，代码签名在 helper 内部这一层纵深防御被关掉。这是把许可放在 check-in 路径上的固有代价。
 
 沙盒不受影响：`cs_allow_invalid` 只改 `csflags`、`task_can_transfer_memory_ownership`、`vm_map->flags` 的两位与 pmap 的许可位，不碰 `proc_ro->label`，而沙盒判定按 label 与扩展逐个操作进行。`markAppsAsDebugged` 打开时 Dopamine 已经给每个第三方 app 同样的许可，那些 app 仍受沙盒约束，是现成的经验证据。
