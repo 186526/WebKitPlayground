@@ -1,0 +1,102 @@
+#!/var/jb/usr/bin/python3
+"""按偏好把覆盖名单写进 basebin/config.plist。
+
+    webkit-override-sync --apply      应用一次
+    webkit-override-sync --daemon     守护进程：轮询偏好与容器根
+
+守护进程只读偏好，永不写偏好；写偏好的是设置页（cfprefsd 代写）。
+"""
+
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import app_scanner
+import override_merge as om
+
+
+def log(message):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    sys.stdout.write("%s %s\n" % (stamp, message))
+    sys.stdout.flush()
+
+
+def apply_once():
+    """应用一次。返回是否改动了 basebin/config.plist。"""
+    prefs = om.read_plist(om.MAIN_PREFS)
+    enabled = prefs.get("enabled", True)
+    polyfills = prefs.get("polyfillsSchemeHijack", False)
+    apps = om.load_apps()
+    overrides = om.read_plist(om.APPS_PREFS)
+    effective = om.effective_applications(apps, overrides)
+    paths = om.selected_paths(apps, effective)
+    changed = om.apply_basebin(enabled, paths)
+    if changed:
+        if enabled and paths:
+            log("写入名单 %d 条路径" % len(paths))
+        else:
+            log("覆盖关闭或名单为空，已写 DisableJBFrameworkPath=true")
+    if om.write_polyfills_flag(polyfills):
+        om.kill_cfprefsd()
+        log("Polyfills 接管改为 %s，已让 cfprefsd 缓存失效" % bool(polyfills))
+    if om.refresh_settings_page():
+        log("设置页已刷新")
+    return changed
+
+
+def mtime_of(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0
+
+
+def same_mapping(left, right):
+    if set(left) != set(right):
+        return False
+    for bundle_id in left:
+        if left[bundle_id].get("paths") != right[bundle_id].get("paths"):
+            return False
+    return True
+
+
+def daemon_loop():
+    log("守护进程启动")
+    last_main = mtime_of(om.MAIN_PREFS)
+    last_apps = mtime_of(om.APPS_PREFS)
+    last_scan = 0.0
+    apply_once()
+    while True:
+        time.sleep(2)
+        main_mtime = mtime_of(om.MAIN_PREFS)
+        apps_mtime = mtime_of(om.APPS_PREFS)
+        if main_mtime != last_main or apps_mtime != last_apps:
+            last_main = main_mtime
+            last_apps = apps_mtime
+            log("偏好变化，重新应用")
+            apply_once()
+        now = time.time()
+        if now - last_scan >= 30:
+            last_scan = now
+            before = om.load_apps()
+            after = app_scanner.scan_applications()
+            if not same_mapping(before, after):
+                om.save_apps(after)
+                log("应用清单变化，已重写 apps.json")
+                apply_once()
+    return 0
+
+
+def main(argv):
+    if "--daemon" in argv:
+        return daemon_loop()
+    if "--apply" in argv or len(argv) == 1:
+        apply_once()
+        return 0
+    sys.stderr.write("用法：webkit-override-sync [--apply|--daemon]\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

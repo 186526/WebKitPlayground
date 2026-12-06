@@ -149,6 +149,53 @@ Use `User-Agent` to verify that replaced WebKit is active:
 
 If `WKDebugUA/1.0` is present, traffic is using the replaced WebKit build from this repo.
 
+## Package the override for a jailbroken device
+
+`packaging/` builds a `dpkg`-managed deb that puts the 18.3 frameworks in
+`/var/jb/Library/WebKitOverride` and lets each app opt in through a settings pane:
+
+```bash
+bash packaging/build-override-deb.sh      # builds artifacts/net.sunoaki.webkit-override_<version>_iphoneos-arm64.deb
+bash packaging/test-override-deb.sh       # six-case regression in an isolated root, must end with 失败 0 项
+```
+
+Install with `dpkg -i`, remove with `dpkg -r`, clean up with `dpkg --purge`.
+The total switch writes `DisableJBFrameworkPath` and `UISearchPathProcesses` in
+`/var/jb/basebin/config.plist`; turning it off does not move or delete any file.
+Uninstalling restores that plist byte for byte from a baseline taken at install time.
+
+- User-facing guide: [`docs/webkit-override.md`](docs/webkit-override.md)
+- Command-by-command runbook with pass/fail criteria: [`docs/webkit-override-agent.md`](docs/webkit-override-agent.md)
+
+Known issues with the override active: Chrome crashes, and Safari's share sheet
+stops working. Both are documented in the guides above.
+
+## Version range probe site
+
+`pages/` holds a static site that maps a real `AppleWebKit/xxx` version to the
+iOS/iPadOS release range it shipped in, plus which of twelve JS and WASM features
+have source-level implementations in that range. The twelve probes form nine
+distinct feature vectors across the 64 tags. The site also lists the macOS
+releases that shipped each Safari version:
+
+```bash
+python3 pages/build-versions.py --repo /path/to/webkit > pages/versions.json
+bash packaging/publish-pages.sh            # dry run: prints the orphan commit sha
+bash packaging/publish-pages.sh --push     # force-pushes that commit to gh-pages
+```
+
+`--repo` is required and has no default. The twelve probes read `Source/JavaScriptCore`
+files from each of the 64 `releases/Apple/*-iOS-*` tags. A source-level
+implementation does not mean the feature is enabled at runtime, and
+`AppleWebKit/605.1.15` is a frozen UA string that cannot be used to tell versions apart.
+
+The macOS column comes from `pages/macos-availability.json`, which is transcribed
+by hand from the Safari release notes on `developer.apple.com` and quoted verbatim.
+`--macos` points at a different file when needed. One Safari version ships on up to
+three macOS majors at once (Safari 16.1 covers Big Sur, Monterey and Ventura), so
+the column lists platforms instead of a range. Safari 15.1 and 15.3 have no entry in
+Apple's release-note index, so those rows carry no macOS mapping rather than a guess.
+
 ## Troubleshooting
 
 ### iOS 16.1 required cherry-picks

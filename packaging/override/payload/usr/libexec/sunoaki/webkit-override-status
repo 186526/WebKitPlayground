@@ -1,0 +1,50 @@
+#!/var/jb/usr/bin/python3
+"""打印每个应用的候选路径，以及名单里命中的那一条。
+
+排查「开关打开了、应用还是走 16.1」时先跑这个：命中为空说明 spawn 时传进来
+的字符串是第三种形态，不是 /var 与 /private/var 两种前缀能覆盖的。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import override_merge as om
+
+
+def main():
+    data = om.read_plist(om.BASEBIN_CONFIG)
+    listed = data.get(om.SEARCH_KEY) or []
+    listed_set = set(listed)
+    apps = om.load_apps()
+    overrides = om.read_plist(om.APPS_PREFS)
+    effective = om.effective_applications(apps, overrides)
+    enabled = om.read_plist(om.MAIN_PREFS).get("enabled", True)
+
+    print("总开关：%s" % ("开" if enabled else "关"))
+    print("DisableJBFrameworkPath：%s" % data.get(om.DISABLE_KEY, "(缺键)"))
+    print("名单条目数：%d" % len(listed))
+    print("应用数：%d，生效勾选：%d" % (len(apps), sum(1 for v in effective.values() if v)))
+    print("")
+    for bundle_id in sorted(apps, key=lambda key: om.sort_key(key, apps[key])):
+        info = apps[bundle_id]
+        mark = "*" if effective.get(bundle_id) else " "
+        print("%s %s (%s)" % (mark, info.get("name") or bundle_id, bundle_id))
+        for candidate in info.get("paths") or []:
+            hit = "命中" if candidate in listed_set else "未列"
+            print("    %-9s %s" % (hit, candidate))
+    unlisted = [path for path in listed if path not in set(
+        variant
+        for info in apps.values()
+        for variant in (info.get("paths") or [])
+    )]
+    if unlisted:
+        print("")
+        print("名单里不属于任何已知应用的条目：")
+        for path in unlisted:
+            print("    %s" % path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

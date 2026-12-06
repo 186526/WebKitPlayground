@@ -1,0 +1,150 @@
+# 18.3 WebKit 覆盖层
+
+这个包把 iOS 18.3 的 `WebKit.framework`、`WebCore.framework`、`JavaScriptCore.framework` 等五套框架放到 `/var/jb/Library/WebKitOverride`，再借助 `launchdhook` 的 `UISearchPathProcesses` 名单，让指定的应用在启动时优先加载 18.3 的框架。界面的其余部分仍是系统的 16.1。
+
+包装后被 `dpkg` 管理，可在设置里按应用开关，卸载会把第三方文件逐字节还原。
+
+## 安装
+
+前提：Dopamine 或同等 rootless 越狱，已有 18.3 框架包（`net.sunoaki.custom-webkit` 或 `com.82flex.custom-webkit`）。
+
+```bash
+scp artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb \
+    mobile@<设备地址>:/tmp/
+ssh mobile@<设备地址> 'sudo dpkg -i /tmp/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb'
+```
+
+装完立刻生效，不需要重启，也不需要重新越狱。`postinst` 会做八件事：建目录、备份 `basebin/config.plist`、建 `/usr/lib` 镜像链接、写 Polyfills 默认值、扫描应用、初始化偏好、应用一次名单、拉起守护进程。
+
+设置页位置：**设置 → WebKit 覆盖**。
+
+## 设置页里有什么
+
+| 开关 | 作用 | 默认 |
+| --- | --- | --- |
+| 启用 18.3 WebKit | 总开关。关闭后写入 `DisableJBFrameworkPath=true` 并清空名单，所有应用回到 16.1 | 开 |
+| Polyfills 接管网页请求 | 让 Polyfills 接管 `http`/`https`。18.3 下会让 Safari 崩溃 | 关 |
+| 每个应用一行 | 该应用是否加载 18.3 框架 | 浏览器开，其它关 |
+
+改完开关需要重新打开对应应用。已经运行的应用不会中途换框架。
+
+关闭总开关或把名单清空，行为是一样的：都按「关闭」处理，目录与文件一律不动。
+
+## 为什么关掉就回到 16.1
+
+名单写在 `/var/jb/basebin/config.plist` 的两个键里：
+
+| 键 | 关闭时 | 开启时 |
+| --- | --- | --- |
+| `DisableJBFrameworkPath` | `true` | `false` |
+| `UISearchPathProcesses` | 空数组 | 勾选应用的绝对路径 |
+
+`launchdhook` 在每个进程 spawn 时读这两个键，决定是否把 `/var/jb/Library/WebKitOverride` 插进 `DYLD_FRAMEWORK_PATH`。改动对下一次 spawn 生效，正在运行的进程不受影响。
+
+## 名单里的路径是两种前缀
+
+容器里的应用，可执行文件既可以写成 `/var/containers/Bundle/Application/...`，也可以写成 `/private/var/containers/Bundle/Application/...`。`launchdhook` 用 `strcmp` 逐字节比较，不做符号链接归一化，所以名单里两种前缀都会出现。`/Applications` 下的系统应用只有一种写法。
+
+判断某个应用到底有没有命中：
+
+```bash
+sudo /var/jb/usr/libexec/sunoaki/webkit-override-status
+```
+
+输出里每个应用下列出候选路径，标记「命中」的那一行就是 `launchdhook` 实际收到的字符串。全是「未列」说明该应用没被勾选。
+
+## 卸载
+
+```bash
+ssh mobile@<设备地址> 'sudo dpkg -r net.sunoaki.webkit-override'
+```
+
+`postrm` 先比对 `basebin-config.plist.sha256`，一致就把备份逐字节写回；校验失败则退化为只删除本包写过的两个键，不碰其它键。
+
+`remove` 保留 `/var/jb/var/lib/sunoaki/webkit-override` 里的基线，方便重装续用；`--purge` 全删。
+
+```bash
+ssh mobile@<设备地址> 'sudo dpkg --purge net.sunoaki.webkit-override'
+```
+
+`--purge` 连跑两次都必须返回 0，第二次没有残留可删。
+
+## 手工回滚
+
+`dpkg` 不可用时，三步恢复：
+
+```bash
+JB=/var/jb
+sudo cp -p $JB/var/lib/sunoaki/webkit-override/basebin-config.plist.baseline \
+           $JB/basebin/config.plist
+# 服务落在 user/501 域；system 域也试一次，与包内 prerm 的写法一致
+sudo launchctl bootout system/net.sunoaki.webkit-override-sync 2>/dev/null || true
+sudo launchctl bootout user/501/net.sunoaki.webkit-override-sync 2>/dev/null || true
+sudo rm -rf $JB/Library/WebKitOverride
+```
+
+顺序不能反：先还原配置，再停守护进程，最后删目录。反过来的话守护进程会在下一次轮询里把关闭状态又写回去。停掉之后用 `launchctl print user/501/net.sunoaki.webkit-override-sync` 确认没有 `state = running`，再删目录。
+
+## 排障
+
+判据索引在 `../AGENTS.md` 的「判据索引」表里，这里只列与本包直接相关的四条。
+
+| 现象 | 先看什么 | 判据 |
+| --- | --- | --- |
+| 设置页不出现 | `dpkg -L net.sunoaki.webkit-override \| grep PreferenceLoader`；`uicache -a` | plist 在 `/var/jb/Library/PreferenceLoader/Preferences/` 下，且 `uicache` 返回 0 |
+| 开关打开、应用仍走 16.1 | `webkit-override-status` 的候选路径 | 有一条标「命中」；全「未列」说明没勾上 |
+| 守护进程没起来 | `launchctl print user/501/net.sunoaki.webkit-override-sync` | `state = running` 且有 `pid`。服务落在 `user/501` 域，`system` 域会提示切换到 `user/foreground` |
+| 安装报 `launchctl: not found` | 维护脚本第一行的 `export PATH` | 必须含 `/var/jb/usr/bin` |
+
+`webkit-override-status` 只读，不写任何文件，可以反复跑。
+
+## JIT 与 WebAssembly
+
+两者都随「启用 18.3 WebKit」一起开关，没有独立开关。真正让它们能用的是 `BrowserEngineCore.framework` 里的三个 `be_memory_inline_jit_*` 空实现：18.3 的 JSC 看见这些符号就判定进程有内联 JIT 能力，`useFastJITPermissions` 为 1，改走 comm page 的每线程 rwx 切换，跳过 `initializeSeparatedWXHeaps`。
+
+在设备上核对这三项：
+
+```bash
+# 1. 覆盖目录里有没有 shim
+ls -l /var/jb/Library/WebKitOverride/BrowserEngineCore.framework/BrowserEngineCore
+# 2. helper 里符号能不能解析
+sudo /var/jb/usr/bin/lldb -b -o "process attach --pid <WebContent pid>" \
+  -o "image lookup -n be_memory_inline_jit_restrict_with_witness_supported" \
+  -o detach -o quit
+# 3. JIT 池在不在（保护位 7/7、512 MB 的那块）
+```
+
+2026-12-06 在一台 iPad14,4 上的实测读数：`WebContent` 加载的 `JavaScriptCore` 与 `WebCore` 都来自 procursus 的覆盖目录，两个 shim 符号都解析到 `BrowserEngineCore`，进程里存在一块 `0x984a10000` 起、536870912 字节、`7/7` 的区域。`csops(CS_OPS_STATUS)` 返回 `0x36003001`，含 `CS_DEBUGGED`，不含 `CS_KILL`。
+
+对照：同一个覆盖目录里的 `JavaScriptCore.framework/Helpers/jsc` 直接跑，去掉 `JavaScriptCoreUseJIT` 之后跑 2000 万次整数累加会被 `Killed: 9`，崩溃报告的 `termination.namespace` 是 `PAC_EXCEPTION`、`code: 1`，栈顶是 `JSC::VM::computeCanUseJIT()` ← `JSC::initialize()`。这条读数说明一件事：**JIT 权限只在加载了 shim 的进程里成立**，裸进程没有 shim 就走不了这条路。所以不要把「命令行跑 jsc 崩溃」当成覆盖层失效。
+
+### 一个会让 JIT 与 WASM 全部消失的残留变量
+
+launchd 的域环境里若残留 `JavaScriptCoreUseJIT=0`，所有经 launchd 拉起的进程都会继承它，`WebAssembly` 直接不存在、JSC 退回解释器。判定与清除：
+
+```bash
+sudo launchctl print user/501 | sed -n '/environment = {/,/}/p'
+sudo launchctl unsetenv JavaScriptCoreUseJIT
+sudo launchctl print system | sed -n '/environment = {/,/}/p'
+```
+
+用同一个 `jsc` 对照即可确认这个变量的作用：带它时 2000 万次循环约 249 ms 且 `WebAssembly` 未定义，去掉后同样工作量被 `Killed: 9`。这个变量不写在任何 plist 里，只能来自一次 `launchctl setenv`，重启会清除。
+
+## 已知问题
+
+**Chrome 在混代状态下崩溃。** 18.3 框架在 Chrome 的 UI 进程里与 16.1 宿主并存时，`/System` 与覆盖目录各有一份 `WebKit.framework` 和 `WebCore.framework`。2026-12-06 20:04 的读数就是这种形态：Chrome 的 `image list` 里 `[20] /System/Library/Frameworks/WebKit.framework/WebKit` 与 `[891] .../procursus/Library/Frameworks/WebKit.framework/WebKit` 同时存在。同一时刻它的 WebContent helper 全部来自覆盖目录，所以「helper 用上了 18.3」与「UI 进程混代」是两件事，不要用前者证明后者不成立。
+
+**Safari 共享按钮失效。** 分享面板走的那条路径在 18.3 下抛 `doesNotRecognizeSelector`。这是混代的另一种表现：选择器在 16.1 的宿主里有、在 18.3 里没有。取证方法见 `webkit-override-agent.md` 的「共享按钮失效怎么取证」。
+
+**`uiopen` 的 Chrome URL scheme 不导航。** 用 `uiopen "googlechrome://open?url=..."` 拉起 Chrome 时进程会起来，但页面不请求目标地址。2026-12-06 在覆盖开启与关闭两种状态下都复现，所以这是 scheme 处理的问题，与覆盖层无关。验证 Chrome 的页面渲染只能由人在地址栏输入。
+
+## 相关文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与脱敏检查 |
+| `packaging/test-override-deb.sh` | 隔离根里的入口 × action 回归，六个案例 |
+| `packaging/override/payload/usr/libexec/sunoaki/override_merge.py` | 规则唯一实现：默认值、生效名单、写 `basebin`、写 Polyfills 键 |
+| `packaging/override/payload/usr/libexec/sunoaki/app_scanner.py` | 应用扫描，运行中进程与静态枚举两路 |
+| `packaging/shim/` | `BrowserEngineCore` 空实现，源码与设备侧构建脚本 |
+| `pages/` | WebKit 版本区间探测站 |

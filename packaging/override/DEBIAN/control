@@ -1,0 +1,22 @@
+Package: net.sunoaki.webkit-override
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Depends: firmware (>= 16.0), net.sunoaki.custom-webkit | com.82flex.custom-webkit, preferenceloader
+Section: Tweaks
+Priority: optional
+Maintainer: sunoaki <noreply@sunoaki.net>
+Installed-Size: 260
+Description: 18.3 WebKit override with per-app selection
+ Loads a WebKit 18.3 framework tree in place of the system
+ 16.1 one for the UI processes you select, and enables JIT and
+ WebAssembly in the WebContent process at the same time.
+ .
+ The override directory holds a small BrowserEngineCore shim that
+ provides the be_memory_inline_jit_* symbols. Those symbols make
+ JavaScriptCore use the comm page per-thread rwx switch instead of
+ the separated W^X heaps that the kernel refuses to make executable
+ on this device.
+ .
+ A PreferenceLoader page lets you turn the override on and off,
+ choose which applications use it, and control whether Polyfills
+ takes over http/https URL scheme handling.

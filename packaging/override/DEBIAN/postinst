@@ -1,0 +1,158 @@
+#!/var/jb/usr/bin/sh
+# 安装后脚本。幂等：重复执行不改变已经存在的用户状态。
+set -e
+
+# dpkg 给的 PATH 不含越狱根，launchctl、uicache、killall 都在 /var/jb/usr/bin。
+export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+
+JB=/var/jb
+STATE=$JB/var/lib/sunoaki/webkit-override
+OVERRIDE=$JB/Library/WebKitOverride
+CONFIG=$JB/basebin/config.plist
+PY=$JB/usr/bin/python3
+HELPERS=$JB/usr/libexec/sunoaki
+PREFDIR=$JB/var/mobile/Library/Preferences
+MAIN_PREFS=$PREFDIR/net.sunoaki.webkit-override.plist
+SETTINGS=$JB/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist
+LABEL=net.sunoaki.webkit-override-sync
+JSC=$JB/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore
+JSC_EXPECTED=b5263ee19ac9f800c7506d52167af203a509c70546ea91922dcc3f8a5ca25255
+
+say() { printf '%s\n' "$*"; }
+warn() { printf '警告：%s\n' "$*" >&2; }
+own_root() { chown root:wheel "$@" 2>/dev/null || chown root:root "$@" 2>/dev/null || true; }
+
+say "[1/8] 目录与权限"
+mkdir -p "$STATE" "$JB/var/log" "$PREFDIR" "$JB/Library/PreferenceLoader/Preferences"
+chown -R root:wheel "$OVERRIDE" 2>/dev/null || chown -R root:root "$OVERRIDE" 2>/dev/null || true
+chmod 755 "$OVERRIDE" 2>/dev/null || true
+own_root "$STATE"
+chmod 755 "$STATE"
+own_root "$HELPERS"/* 2>/dev/null || true
+chmod 755 "$HELPERS"/* 2>/dev/null || true
+chmod 644 "$SETTINGS" 2>/dev/null || true
+own_root "$SETTINGS" 2>/dev/null || true
+
+say "[2/8] 备份 basebin 配置与 UIKit 键"
+# postrm 运行时本包的文件已被 dpkg 删除，还原用的规则模块必须事先复制到
+# 基线目录（remove 保留、purge 在还原之后才删）。
+cp -f "$HELPERS/override_merge.py" "$STATE/override_merge.py" 2>/dev/null || true
+if [ ! -f "$STATE/basebin-config.plist.baseline" ]; then
+  if [ -f "$CONFIG" ]; then
+    cp -p "$CONFIG" "$STATE/basebin-config.plist.baseline"
+    sha256sum "$STATE/basebin-config.plist.baseline" | awk '{print $1}' > "$STATE/basebin-config.plist.sha256"
+    say "已备份 $CONFIG，sha256 $(cat "$STATE/basebin-config.plist.sha256")"
+  else
+    warn "$CONFIG 不存在，卸载时只删除本包写过的两个键"
+  fi
+fi
+if [ ! -f "$STATE/uikit-polyfills-baseline.json" ]; then
+  "$PY" - "$STATE/uikit-polyfills-baseline.json" <<'PYEOF'
+import json, os, plistlib, sys
+path = "/var/mobile/Library/Preferences/com.apple.UIKit.plist"
+key = "PolyfillsHeaderInjectionEnabled"
+if os.path.exists(path):
+    with open(path, "rb") as handle:
+        data = plistlib.load(handle)
+else:
+    data = {}
+record = {"path": path, "key": key, "existed": key in data, "value": data.get(key)}
+with open(sys.argv[1], "w") as handle:
+    json.dump(record, handle)
+    handle.write("\n")
+PYEOF
+  say "已记录 UIKit 键的安装前状态"
+fi
+
+say "[2b/8] 建 usr/lib 符号链接"
+mkdir -p "$OVERRIDE/usr/lib"
+for name in libANGLE-shared.dylib libwebrtc.dylib; do
+  target=$JB/usr/lib/$name
+  link=$OVERRIDE/usr/lib/$name
+  if [ ! -e "$target" ]; then
+    warn "缺少 $target"
+    say "请先安装 18.3 WebKit framework 包（net.sunoaki.custom-webkit 或 com.82flex.custom-webkit）"
+    exit 1
+  fi
+  rm -f "$link"
+  ln -s ../../../../usr/lib/$name "$link"
+  test -e "$link" || { warn "$link 建好但解析不到目标"; exit 1; }
+done
+
+if [ -f "$STATE/uikit-polyfills-baseline.json" ] && [ ! -f "$STATE/.polyfills-default-written" ]; then
+  say "[2c/8] 写 Polyfills 默认值 false"
+  "$PY" -c "import sys; sys.path.insert(0, '$HELPERS'); import override_merge; override_merge.write_polyfills_flag(False)"
+  : > "$STATE/.polyfills-default-written"
+  killall -9 cfprefsd 2>/dev/null || true
+fi
+
+say "[3/8] 扫描应用并生成设置页"
+"$PY" "$HELPERS/webkit-override-apps"
+
+say "[4/8] 初始化偏好"
+if [ ! -f "$MAIN_PREFS" ]; then
+  "$PY" - "$MAIN_PREFS" <<'PYEOF'
+import os, plistlib, sys
+try:
+    import grp, pwd
+    uid = pwd.getpwnam("mobile").pw_uid
+    gid = grp.getgrnam("mobile").gr_gid
+except KeyError:
+    uid = os.getuid()
+    gid = os.getgid()
+data = {"enabled": True, "polyfillsSchemeHijack": False}
+with open(sys.argv[1], "wb") as handle:
+    plistlib.dump(data, handle)
+os.chmod(sys.argv[1], 0o644)
+os.chown(sys.argv[1], uid, gid)
+PYEOF
+  say "已写入默认偏好 enabled=true、polyfillsSchemeHijack=false"
+else
+  say "偏好已存在，保持用户设置"
+fi
+
+say "[5/8] 停旧 daemon"
+launchctl bootout system/$LABEL 2>/dev/null || true
+launchctl bootout user/501/$LABEL 2>/dev/null || true
+
+say "[5b/8] 应用一次名单"
+"$PY" "$HELPERS/webkit-override-sync" --apply
+
+say "[6/8] 启动 daemon"
+# KeepAlive 的服务由 launchd 按需拉起，bootstrap 返回之后还要一段时间才进入
+# running。只查一次会把正常启动判成失败，所以轮询 12 秒。
+launchctl bootstrap system "$JB/Library/LaunchDaemons/$LABEL.plist" 2>/dev/null || true
+healthy=0
+tries=0
+while [ "$tries" -lt 12 ]; do
+  for domain in system user/501 gui/501; do
+    state=$(launchctl print $domain/$LABEL 2>/dev/null) || continue
+    case $state in
+      *'state = running'*|*'state = waiting'*) healthy=1; say "daemon 在 $domain 下已就绪" ;;
+    esac
+  done
+  [ "$healthy" -eq 1 ] && break
+  tries=$((tries + 1))
+  sleep 1
+done
+# 判不到只警告：daemon 负责跟随偏好变化，装完首次应用已由 [5b/8] 完成，
+# 不能让一次状态读取失败把整个 dpkg 事务标成失败。
+if [ "$healthy" -ne 1 ]; then
+  warn "daemon 状态未读到（偏好改动将不会自动生效，可由设置页或重装触发）"
+  tail -n 20 /var/log/com.apple.xpc.launchd/launchd.log 2>/dev/null || true
+fi
+
+say "[7/8] 刷新图标缓存"
+uicache -a 2>/dev/null || warn "uicache -a 失败，设置页可能不出现"
+
+say "[8/8] 状态"
+if [ -d "$OVERRIDE" ]; then say "覆盖目录：在位"; else say "覆盖目录：缺失"; fi
+"$PY" "$HELPERS/webkit-override-status" 2>/dev/null || true
+if [ -f "$JSC" ]; then
+  actual=$(sha256sum "$JSC" | awk '{print $1}')
+  if [ "$actual" != "$JSC_EXPECTED" ]; then
+    warn "$JSC 不是出厂版（sha256 $actual）"
+    warn "JIT 与 WASM 的行为不受本包保证"
+  fi
+fi
+exit 0

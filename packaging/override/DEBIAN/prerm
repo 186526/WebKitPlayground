@@ -1,0 +1,28 @@
+#!/var/jb/usr/bin/sh
+# 卸载前脚本。只停 daemon；还原第三方文件是 postrm 的事，因为 dpkg 会在
+# prerm 之后删除本包的文件，在 prerm 里做的还原会被随后的删除撤销。
+set -e
+
+export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+
+LABEL=net.sunoaki.webkit-override-sync
+
+case "$1" in
+  remove|purge) ;;
+  *) exit 0 ;;
+esac
+
+launchctl bootout system/$LABEL 2>/dev/null || true
+launchctl bootout user/501/$LABEL 2>/dev/null || true
+
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pids=$(ps ax | grep -F webkit-override-sync | grep -v grep | awk '{print $1}')
+  if [ -z "$pids" ]; then
+    break
+  fi
+  for pid in $pids; do
+    kill -9 "$pid" 2>/dev/null || true
+  done
+  sleep 0.5
+done
+exit 0

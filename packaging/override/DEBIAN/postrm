@@ -1,0 +1,95 @@
+#!/var/jb/usr/bin/sh
+# 卸载后脚本。还原本包写过的两个第三方位置：basebin/config.plist 与
+# com.apple.UIKit 的 Polyfills 键。remove 保留基线目录，purge 全删。
+set -e
+
+export PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+
+JB=/var/jb
+STATE=$JB/var/lib/sunoaki/webkit-override
+CONFIG=$JB/basebin/config.plist
+PY=$JB/usr/bin/python3
+HELPERS=$JB/usr/libexec/sunoaki
+PREFDIR=$JB/var/mobile/Library/Preferences
+MAIN_PREFS=$PREFDIR/net.sunoaki.webkit-override.plist
+APPS_PREFS=$PREFDIR/net.sunoaki.webkit-override.apps.plist
+SETTINGS=$JB/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist
+OVERRIDE=$JB/Library/WebKitOverride
+
+case "$1" in
+  remove|purge) ;;
+  *) exit 0 ;;
+esac
+
+say() { printf '%s\n' "$*"; }
+
+restore_basebin() {
+  baseline=$STATE/basebin-config.plist.baseline
+  stamp=$STATE/basebin-config.plist.sha256
+  if [ -f "$baseline" ] && [ -f "$stamp" ]; then
+    expected=$(cat "$stamp")
+    actual=$(sha256sum "$baseline" | awk '{print $1}')
+    if [ "$expected" = "$actual" ]; then
+      cp -p "$baseline" "$CONFIG"
+      say "已从基线还原 $CONFIG"
+      return 0
+    fi
+    say "基线校验失败（期望 $expected 实得 $actual），改为只删本包写过的两个键"
+  fi
+  "$PY" - "$CONFIG" <<'PYEOF'
+import os, plistlib, sys
+path = sys.argv[1]
+if not os.path.exists(path):
+    sys.exit(0)
+with open(path, "rb") as handle:
+    data = plistlib.load(handle)
+changed = False
+for key in ("UISearchPathProcesses", "DisableJBFrameworkPath"):
+    if key in data:
+        del data[key]
+        changed = True
+if changed:
+    temp = path + ".sunoaki-tmp"
+    with open(temp, "wb") as handle:
+        plistlib.dump(data, handle, fmt=plistlib.FMT_XML)
+    os.chmod(temp, 0o644)
+    os.replace(temp, path)
+PYEOF
+}
+
+restore_basebin
+
+baseline_json=$STATE/uikit-polyfills-baseline.json
+if [ -f "$baseline_json" ] && [ -f "$STATE/override_merge.py" ]; then
+  "$PY" - "$baseline_json" "$STATE" <<'PYEOF'
+import json, sys
+sys.path.insert(0, sys.argv[2])
+import override_merge as om
+with open(sys.argv[1], "r") as handle:
+    record = json.load(handle)
+if record.get("existed"):
+    om.write_plist(record["path"], dict(om.read_plist(record["path"]), **{
+        record["key"]: record.get("value")
+    }))
+else:
+    data = om.read_plist(record["path"])
+    if record["key"] in data:
+        del data[record["key"]]
+        om.write_plist(record["path"], data)
+PYEOF
+  killall -9 cfprefsd 2>/dev/null || true
+  say "已还原 UIKit 的 Polyfills 键"
+fi
+
+rm -f "$SETTINGS" 2>/dev/null || true
+
+if [ "$1" = "purge" ]; then
+  rm -rf "$STATE"
+  rm -f "$MAIN_PREFS" "$APPS_PREFS"
+  say "已清除基线目录与偏好"
+else
+  say "已保留基线目录 $STATE，重装可续用"
+fi
+
+rm -rf "$OVERRIDE"
+exit 0
