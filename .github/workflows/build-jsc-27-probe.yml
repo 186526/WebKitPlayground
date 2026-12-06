@@ -1,0 +1,354 @@
+name: Probe JavaScriptCore 626
+
+# The smallest build that answers one question: does the WebKit 626.1.6 tree
+# still produce a loadable arm64e JavaScriptCore.framework at a 16.1 deployment
+# target when compiled with an iOS 27.x SDK? Safari 27.3's own sources do not
+# exist in the WebKit repository (MAJOR_VERSION = 626 only ever reached 626.1.1,
+# 626.1.4 and 626.1.6 on main), so 2c78fb2b073 is the closest reproducible
+# commit for that generation. Only the JavaScriptCore scheme is built: it has no
+# BrowserEngineKit or ExtensionKit targets, so this probe exercises the compiler
+# and SDK side of a 27.x port without the two hard blockers of a full build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      webkit_sha:
+        description: 'WebKit commit to build'
+        required: false
+        default: '2c78fb2b073dfc40602c0080f4707063b543b8d0'
+
+env:
+  # workflow_dispatch always supplies the input, but a scheduled or API-triggered
+  # run would not; the fallback keeps the probe pinned without an interface change.
+  WK_SHA: ${{ inputs.webkit_sha || '2c78fb2b073dfc40602c0080f4707063b543b8d0' }}
+  WK_BUILD_DEPLOYMENT_TARGET: '16.1'
+  WK_BUILD_ARCH: arm64e
+  # WebKitLibraries/SDKs in the 626 tree holds iphoneos26.0-additions.sdk and
+  # iphoneos27.0-additions.sdk only. There is no iphoneos16.0 additions tree, so
+  # the deployment target cannot be used to derive the path that is passed below.
+  WK_ADDITIONS_SDK_TREE: iphoneos27.0-additions.sdk
+
+jobs:
+  probe:
+    name: Build JavaScriptCore at 626.1.6
+    runs-on: xcode-27
+    # The 180 minutes is a probe budget, not a build estimate: a full WebKit job
+    # takes about 5.7 hours on this hardware, and one scheme is expected to land
+    # well under 3. Exceeding it means the probe is not the cheap experiment it
+    # exists to be, and the log tail is the more useful outcome.
+    #
+    # xcode-27 is the GA GitHub-hosted label (actions/runner-images issue 15397).
+    timeout-minutes: 180
+    steps:
+      - name: Select Xcode 27.2
+        run: |
+          set -euo pipefail
+          # The image keeps the newest Xcode beside the default one. /Applications/Xcode.app
+          # is 27.1; the iOS 27.x SDK this probe wants is in Xcode_27.2.app (build 27B52,
+          # the highest iphoneos SDK on the image is iphoneos27.2).
+          #
+          # Pinning the app bundle rather than trusting the default matters because the
+          # additions tree is chosen from the SDK the compiler reports. Configurations/
+          # WebKitProjectPaths.xcconfig:100 derives
+          # WebKitLibraries/SDKs/$(PLATFORM_NAME)$(SDK_VERSION:base).0-additions.sdk, and the
+          # 626 tree carries only the 26.0 and 27.0 additions trees. Both 27.1 and 27.2 strip
+          # to "27" through the :base modifier, so the derived path happens to resolve either
+          # way; the build step pins it explicitly regardless so that a future image shipping
+          # a different 27.x patch release cannot silently change which additions tree is used.
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+          # Informational, not a gate: if the 27.2 SDK's lowest supported deployment target is
+          # above 16.1, xcodebuild clamps minos upward and the artifact check at the end fails
+          # with "minos is newer than 16.1". This line is what makes that failure readable.
+          sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
+          plutil -extract SupportedTargets.iphoneos.MinimumDeploymentTarget raw -o - \
+            "${sdk_path}/SDKSettings.plist" 2>/dev/null \
+            || echo 'MinimumDeploymentTarget not reported by this SDK'
+
+      - name: Fetch WebKit source at the probe commit
+        run: |
+          set -euo pipefail
+          # git clone --branch takes a branch or tag name, never a commit, and the 626
+          # generation carries no tags at all (git ls-remote --tags has no WebKit-7626* or
+          # WebKit-7627* refs), so a shallow fetch by object id is the only way to get this
+          # tree without a full clone. Measured against 2c78fb2b073: about 105 seconds.
+          git init WebKit
+          cd WebKit
+          git remote add origin https://github.com/WebKit/WebKit.git
+          git fetch --depth 1 origin "$WK_SHA"
+          git checkout FETCH_HEAD
+
+          # HEAD has to be the requested commit, so the probe measures the tree the input
+          # names and nothing else. ^{commit} resolves a shortened input sha to its full
+          # object id before the comparison.
+          head_sha="$(git rev-parse HEAD)"
+          wanted_sha="$(git rev-parse --verify "${WK_SHA}^{commit}")"
+          printf 'requested=%s\nhead=%s\nwanted=%s\n' "$WK_SHA" "$head_sha" "$wanted_sha"
+          if [ "$head_sha" != "$wanted_sha" ]; then
+            echo "::error::checked out ${head_sha}, which is not the requested commit ${wanted_sha}"
+            exit 1
+          fi
+          git log -1 --format='%H %ad %s'
+
+          # 626 / 1 / 6 is the generation this probe is about; a different value means the
+          # commit moved or the input was changed, and the result would not answer the question.
+          grep -E '^(MAJOR|MINOR|TINY)_VERSION' Configurations/Version.xcconfig
+          versions="$(grep -E '^(MAJOR|MINOR|TINY)_VERSION' Configurations/Version.xcconfig | grep -oE '[0-9]+' | tr '\n' '.' | sed 's/\.$//')"
+          if [ "$versions" != "626.1.6" ]; then
+            echo "::error::Configurations/Version.xcconfig reports ${versions}, not 626.1.6"
+            exit 1
+          fi
+
+          # The pinned additions tree is the one this commit ships: 33 files holding
+          # SDKSettings.plist, SymlinkedHeaders{,-output}.xcfilelist and
+          # System/Library/PrivateFrameworks/*.tbd. It has no usr/local/include, and the build
+          # does not read headers out of it; only the path is passed through
+          # WK_VERSIONED_SDK_ADDITIONS_PATH. This check confirms the tree is present, not its
+          # contents.
+          additions="WebKitLibraries/SDKs/${WK_ADDITIONS_SDK_TREE}"
+          if [ ! -f "$additions/SDKSettings.plist" ] \
+            || [ ! -d "$additions/System/Library/PrivateFrameworks" ]; then
+            echo "::error::${additions} is not the expected additions tree (SDKSettings.plist and System/Library/PrivateFrameworks are required)"
+            ls -1 WebKitLibraries/SDKs || true
+            exit 1
+          fi
+
+      - name: Record which source paths this SDK selects
+        run: |
+          set -euo pipefail
+          cd WebKit
+          # Two decisions are made from the SDK version, and both change what this probe
+          # measures. Printing the inputs next to the SDK version makes the log answer them
+          # without re-deriving the [sdk=iphone*...] conditions by hand.
+          #
+          # Source/JavaScriptCore/Configurations/JavaScriptCore.xcconfig:34 sets
+          # WK_HAS_VALID_JSC_PRIVATE_MODULE = YES; :39-47 blank it for 26.2 and 26.3 only, and
+          # :69 turns JSC_SUPPORTS_SWIFT from it. :77-79 exclude JavaScriptCore.swift when it
+          # is blank. 27.x is not in that list, so the Swift file (JavaScriptCore.swift, a
+          # member of the target's Sources phase) is compiled and the target links Swift.
+          echo "=== Source/JavaScriptCore/Configurations/JavaScriptCore.xcconfig: Swift switches"
+          grep -n 'WK_HAS_VALID_JSC_PRIVATE_MODULE\|JSC_SUPPORTS_SWIFT\|EXCLUDED_SOURCE_FILE_NAMES\|SWIFT_OBJC_INTEROP_MODE' \
+            Source/JavaScriptCore/Configurations/JavaScriptCore.xcconfig
+          echo "=== SDK the [sdk=iphone*] conditions match against"
+          xcrun --sdk iphoneos --show-sdk-version
+          echo "=== JavaScriptCore.swift in the Sources phase"
+          grep -n 'JavaScriptCore.swift in Sources' Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj | head -3 || true
+
+      - name: Install ccache
+        run: |
+          set -euo pipefail
+          command -v ccache || brew install ccache
+          ccache --version | head -1 || echo '::warning::Could not report the ccache version.'
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          # base_dir strips the per-run checkout prefix from hashed file paths, so entries
+          # stay usable across runs even though the workspace path carries the repository name.
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_NOHASHDIR=true" >> "$GITHUB_ENV"
+          echo "CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros" >> "$GITHUB_ENV"
+          # One JavaScriptCore generation is far smaller than a full WebKit build, which needs
+          # 10G in build-webkit.yml. This job never restores a cache, so 5G only bounds what a
+          # single run writes to the runner's disk.
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
+
+          # A native ccache binary reads neither CCACHE_NOHASHDIR nor CCACHE_SLOPPINESS.
+          ccache --set-config=hash_dir=false
+          ccache --set-config=compiler_check=content
+          ccache --set-config=sloppiness=include_file_mtime,include_file_ctime,time_macros
+          ccache --set-config=max_size=5G
+          ccache --set-config=base_dir="$GITHUB_WORKSPACE"
+          ccache --set-config=compression=true
+          ccache --set-config=compression_level=6
+          ccache -p | grep -E 'cache_dir|base_dir|hash_dir|compiler_check|sloppiness|max_size|compression' \
+            || echo '::warning::Could not report the ccache configuration.'
+
+      - name: Build JavaScriptCore
+        run: |
+          set -euo pipefail
+          cd WebKit
+          # Tools/Scripts/build-webkit:184 parses only=s into $xcodeScheme, :261 merges
+          # XcodeOptions() into @options, and :400-401 hands $xcodeScheme to buildXcodeScheme.
+          # So --only=JavaScriptCore selects the JavaScriptCore scheme and nothing else; the
+          # shared scheme builds JavaScriptCore.framework, whose Configurations/Base.xcconfig:105
+          # lists iphoneos in SUPPORTED_PLATFORMS.
+          #
+          # That scheme is project-level, and the invocation still resolves it: webkitdirs.pm:1487-1488
+          # appends -workspace $configuredXcodeWorkspace unless --no-use-workspace is given,
+          # :1447 defaults that workspace to <source>/WebKit.xcworkspace, and :2508-2515
+          # buildXcodeScheme adds only -scheme on top. No -project invocation is needed.
+          #
+          # WK_VERSIONED_SDK_ADDITIONS_PATH is passed explicitly instead of letting
+          # WebKitProjectPaths.xcconfig:100 derive it: the derived name tracks the SDK version,
+          # while the tree this commit ships is a fixed 27.0 additions tree. Pinning the value
+          # keeps the probe independent of which 27.x SDK an image ships.
+          #
+          # The -D flags of the full build are dropped on purpose. Source/JavaScriptCore has no
+          # BrowserEngineKit or ExtensionKit configuration and no USE(BROWSERENGINEKIT) site, so
+          # there is nothing for them to switch off here; the remaining load commands are
+          # verified at the end.
+          #
+          # The Swift source is not excluded. JavaScriptCore.swift compiles at SDK 27.x (see the
+          # previous step's xcconfig dump), and whether that step succeeds is half the answer
+          # this probe exists to produce. Excluding it would hide the result.
+          log="$GITHUB_WORKSPACE/jsc-build.log"
+
+          status=0
+          Tools/Scripts/build-webkit --ios-device --release --use-ccache \
+            --only=JavaScriptCore \
+            WK_USE_CCACHE=YES \
+            ARCHS="$WK_BUILD_ARCH" \
+            IPHONEOS_DEPLOYMENT_TARGET="$WK_BUILD_DEPLOYMENT_TARGET" \
+            WK_VERSIONED_SDK_ADDITIONS_PATH="$GITHUB_WORKSPACE/WebKit/WebKitLibraries/SDKs/$WK_ADDITIONS_SDK_TREE" \
+            ONLY_ACTIVE_ARCH=NO \
+            GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+            OTHER_CFLAGS='$(inherited) -Wno-error' \
+            OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error' \
+            COMPRESS_PNG_FILES=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            WK_ROOTLESS_FRAMEWORKS=YES > "$log" 2>&1 || status=$?
+          echo "build-webkit --only=JavaScriptCore exited with status ${status}"
+          ccache -s || true
+
+          # Which branch the Swift step took, stated in the log rather than inferred later.
+          if grep -q 'SwiftCompile\|Compiling JavaScriptCore.swift' "$log"; then
+            echo "=== Swift step ran"
+            grep -n 'SwiftCompile\|Compiling JavaScriptCore.swift' "$log" | head -10 || true
+          else
+            echo "=== no Swift step in the build log"
+          fi
+
+          if [ "$status" -ne 0 ]; then
+            echo "build-webkit --only=JavaScriptCore failed with status ${status}"
+            # A Swift diagnostic is the finding the probe is looking for, so it is printed on
+            # its own rather than buried in the tail.
+            first_error_line="$(awk '/[Ee][Rr][Rr][Oo][Rr]:/ {print NR; exit}' "$log")"
+            if [ -n "${first_error_line:-}" ]; then
+              echo "=== first error: line ${first_error_line} and the 20 lines after it"
+              sed -n "$((first_error_line > 20 ? first_error_line - 5 : 1)),$((first_error_line + 20))p" \
+                "$log"
+              echo "=== first 20 error: lines"
+              awk '/[Ee][Rr][Rr][Oo][Rr]:/ {printf "%d:%s\n", NR, $0; if (++n == 20) exit}' "$log"
+            fi
+            echo "=== last 80 lines of jsc-build.log"
+            tail -80 "$log"
+            exit "$status"
+          fi
+          echo "the build succeeded"
+
+      - name: Verify the built JavaScriptCore
+        if: success()
+        run: |
+          set -euo pipefail
+          # These assertions duplicate what scripts/check-ios-deployment-gates.sh checks, and
+          # that duplication is deliberate. The script's --build-dir mode requires
+          # WebKit.framework/WebKit and WebCore.framework/WebCore (CHECKED_BINARIES in the
+          # script) and fails as "MISSING" when they are absent; a JavaScriptCore-only build
+          # directory never has them. Its gates that do apply here (iOS platform, minos at most
+          # 16.1, requested architecture, no BrowserEngineKit) are reimplemented below with the
+          # same semantics, including the same dot-separated minos comparison. The script itself
+          # is not changed, so the full build keeps using it.
+          binary="$GITHUB_WORKSPACE/WebKit/WebKitBuild/Release-iphoneos/JavaScriptCore.framework/JavaScriptCore"
+          if [ ! -f "$binary" ]; then
+            echo "::error::no JavaScriptCore binary at ${binary}"
+            find "$GITHUB_WORKSPACE/WebKit/WebKitBuild/Release-iphoneos" -maxdepth 3 -name 'JavaScriptCore*' 2>/dev/null | head -20 || true
+            exit 1
+          fi
+
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+
+          echo "=== lipo -info"
+          lipo_info="$(lipo -info "$binary" 2>&1 || true)"
+          printf '%s\n' "$lipo_info"
+          echo "=== file"
+          file_out="$(file "$binary")"
+          printf '%s\n' "$file_out"
+
+          # One arm64e slice: the JavaScriptCore scheme in this tree builds
+          # JAVASCRIPTCORE_CONTENTS_DIR = JavaScriptCore.framework on iphone*, and ARCHS is
+          # pinned to arm64e above, so a missing arm64e slice means the setting did not reach
+          # the target. `file` names CPU subtypes too, which covers a lipo that reports only
+          # the architecture count on a thin image.
+          # case rather than grep -q: under pipefail a grep that exits at the first match can
+          # SIGPIPE the writer, and the resulting 141 would read as "slice missing".
+          case "$lipo_info" in *arm64e*) arm64e_found=1 ;; *) arm64e_found=0 ;; esac
+          case "$file_out" in *arm64e*) arm64e_found=1 ;; esac
+          if [ "$arm64e_found" -ne 1 ]; then
+            fail "the image carries no arm64e slice"
+          fi
+
+          echo "=== vtool -show-build"
+          vtool_out="$(xcrun vtool -show-build "$binary" 2>&1)" || fail "vtool could not read ${binary}"
+          printf '%s\n' "$vtool_out"
+
+          case "$vtool_out" in
+            *'platform IOS'*) : ;;
+            *) fail "LC_BUILD_VERSION does not name platform IOS" ;;
+          esac
+          case "$vtool_out" in
+            *sdk*) : ;;
+            *) fail "LC_BUILD_VERSION carries no sdk field" ;;
+          esac
+          minos="$(printf '%s\n' "$vtool_out" | awk '$1=="minos"{print $2; exit}')"
+          [ -n "$minos" ] || fail "LC_BUILD_VERSION carries no minos field"
+          echo "minos=${minos}"
+          # dot-separated numeric compare; exit 0 means $1 > $2
+          if awk -v a="$minos" -v b="$WK_BUILD_DEPLOYMENT_TARGET" 'BEGIN {
+                na = split(a, av, "."); nb = split(b, bv, ".")
+                n = (na > nb) ? na : nb
+                for (i = 1; i <= n; i++) {
+                  x = (i <= na) ? av[i] + 0 : 0
+                  y = (i <= nb) ? bv[i] + 0 : 0
+                  if (x > y) exit 0
+                  if (x < y) exit 1
+                }
+                exit 1
+              }'; then
+            fail "minos ${minos} is newer than ${WK_BUILD_DEPLOYMENT_TARGET}, so dyld on the device would refuse this image"
+          fi
+
+          echo "=== otool -L"
+          links="$(otool -L "$binary")" || fail "otool could not read ${binary}"
+          printf '%s\n' "$links"
+
+          # BrowserEngineKit and ExtensionKit do not exist on iOS 16.1 and a strong load of
+          # either is a load-time failure. Source/JavaScriptCore/Configurations has no
+          # reference to either, so a hit here means the build picked one up indirectly.
+          case "$links" in
+            *BrowserEngineKit*) fail "JavaScriptCore links BrowserEngineKit, a framework iOS 16.1 does not have" ;;
+          esac
+          case "$links" in
+            *ExtensionKit*) fail "JavaScriptCore links ExtensionKit, a framework iOS 16.1 does not have" ;;
+          esac
+
+          # BrowserEngineCore is different: Base.xcconfig:161 sets
+          # JSC_SEC_LD_FLAGS[sdk=iphoneos*] = -weak_framework BrowserEngineCore and :167 folds
+          # it into OTHER_LDFLAGS_JAVASCRIPTCORE_DEPS, so the entry is expected. Weak is the
+          # whole point: dyld resolves it to NULL on 16.1 and the image still loads. A strong
+          # load would be the regression, so the check keys on the marker in the line rather
+          # than on the name.
+          bec_line="$(printf '%s\n' "$links" | grep 'BrowserEngineCore' || true)"
+          if [ -z "$bec_line" ]; then
+            echo "no BrowserEngineCore entry (the weak link was dropped at link time)"
+          else
+            printf 'BrowserEngineCore entry: %s\n' "$bec_line"
+            case "$bec_line" in
+              *weak*) : ;;
+              *) fail "BrowserEngineCore is linked strongly; it must be a weak load on a 16.1 target" ;;
+            esac
+          fi
+
+          echo "All JavaScriptCore gates passed."
+
+      - name: Upload the build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jsc-build-log
+          path: ${{ github.workspace }}/jsc-build.log
+          if-no-files-found: warn
+          retention-days: 7
