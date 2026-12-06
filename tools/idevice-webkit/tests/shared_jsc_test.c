@@ -88,13 +88,17 @@ static usize put_uleb(usize at, u64 value) {
   return written;
 }
 
+static void put_header_at(usize at, u32 commandCount, u32 commandBytes) {
+  put32(at, 0xfeedfacfu);
+  put32(at + 4, 0x0100000cu);
+  put32(at + 8, 0);
+  put32(at + 12, 6);
+  put32(at + 16, commandCount);
+  put32(at + 20, commandBytes);
+}
+
 static void put_header(u32 commandCount, u32 commandBytes) {
-  put32(0, 0xfeedfacfu);
-  put32(4, 0x0100000cu);
-  put32(8, 0);
-  put32(12, 6);
-  put32(16, commandCount);
-  put32(20, commandBytes);
+  put_header_at(0, commandCount, commandBytes);
 }
 
 /* A two-name trie: one root with two children, each a name edge to a leaf
@@ -263,6 +267,83 @@ static void case_nonzero_slot_skips(void) {
   check(result.status == shared_jsc_skipped_no_image, "lazy host is skipped");
 }
 
+/* The shape the device actually has: the dyld image list holds no
+   JavaScriptCore at all, and only the cache's own image table names it.
+
+   The cache header sits at the start of the same buffer, so the buffer is the
+   cache mapping and its slide is zero; the image is behind the table at
+   0x8000. The table entry's `loadAddress` is the image's runtime address,
+   which is what the search has to add the slide to. */
+
+#define cache_mapping_record 0x200
+#define cache_images_text 0x400
+#define cache_path_at 0x500
+#define cache_image_at 0x8000
+
+static void put_cache_header(u64 mapping_address, u64 mapping_size, u64 images_text_offset,
+                             u64 images_text_count) {
+  memcpy(image, "dyld_v1  arm64e", 15);
+  put32(16, cache_mapping_record);
+  put32(20, 1);
+  put64(cache_mapping_record, mapping_address);
+  put64(cache_mapping_record + 8, mapping_size);
+  put64(cache_mapping_record + 16, 0);
+  put32(cache_mapping_record + 24, 0);
+  put32(cache_mapping_record + 28, 0);
+  put64(136, images_text_offset);
+  put64(144, images_text_count);
+}
+
+static void put_cache_image_entry(usize record_at, u64 load_address, u32 path_offset) {
+  memset(image + record_at, 0, 16);
+  put64(record_at + 16, load_address);
+  put32(record_at + 24, 0);
+  put32(record_at + 28, path_offset);
+}
+
+/* One image that defines both exports, with a non-zero slot so nothing is
+   called. It is placed at `cache_image_at` and the table names it. */
+static void case_cache_table_image(void) {
+  memset(image, 0, sizeof(image));
+  u64 cache_base = (u64)(usize)image;
+  u64 image_address = cache_base + cache_image_at;
+  put_cache_header(cache_base, sizeof(image), cache_images_text, 1);
+  put_name(cache_path_at, "/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore");
+  put_cache_image_entry(cache_images_text, image_address, cache_path_at);
+
+  put_header_at((usize)cache_image_at, 3, 72 + 72 + 16);
+  command_cursor = (usize)cache_image_at + 0x20;
+  put_segment("__TEXT", text_address, 0);
+  put_segment("__LINKEDIT", text_address + link_delta, link_file_offset);
+  put_exports_trie((u32)(link_file_offset + trie_relative), 0x200);
+  trie_entry entries[2] = {
+      {"__ZN3WTF20initializeMainThreadEv", 0x1234},
+      {"__ZN3WTF7RunLoop4mainEv", main_offset},
+  };
+  write_trie((usize)(cache_image_at + link_delta + trie_relative), entries, 2);
+  write_run_loop_main((usize)(cache_image_at + main_offset), text_address + slot_offset);
+  u64 slotValue = 0x000000010d004180ull;
+  memcpy(image + cache_image_at + slot_offset, &slotValue, sizeof(slotValue));
+
+  table_count = 0; /* the dyld image list holds no JavaScriptCore at all */
+  shared_jsc_result result;
+  shared_jsc_initialize(&result, true);
+  check(result.status == shared_jsc_skipped_nonzero,
+        "the cache table is used when the dyld list holds no image");
+  check(result.image_index == 0, "the table entry index is reported");
+  check(result.initialize_main_thread == (void *)(usize)(image_address + 0x1234),
+        "cache table image export resolved");
+  check(result.main_run_loop_slot == (void *)(usize)(image_address + slot_offset),
+        "cache table image slot decoded");
+  check(result.slot_before == slotValue, "cache table image slot read back");
+
+  /* A header that does not open with the cache magic is not walked. */
+  image[0] = 'x';
+  shared_jsc_initialize(&result, true);
+  check(result.status == shared_jsc_skipped_no_image, "a non-cache header is not walked");
+  image[0] = (u8)'d';
+}
+
 /* An image in the cache range that defines neither export is not the
    JavaScriptCore, so nothing is resolved. */
 static void case_other_cache_image(void) {
@@ -285,6 +366,7 @@ int main(void) {
   case_ordinary_image();
   case_shared_cache_image();
   case_nonzero_slot_skips();
+  case_cache_table_image();
   case_other_cache_image();
   if (failures != 0) {
     printf("%d failure(s)\n", failures);

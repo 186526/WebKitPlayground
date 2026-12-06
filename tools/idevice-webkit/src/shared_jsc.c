@@ -25,6 +25,38 @@
 static const char initialize_main_thread_name[] = "__ZN3WTF20initializeMainThreadEv";
 static const char run_loop_main_name[] = "__ZN3WTF7RunLoop4mainEv";
 
+/* The call into the shared cache's own `initializeMainThread`.
+
+   The address comes out of the image's export trie, so it is a bare pointer; on
+   arm64e the compiler turns the call through it into `blraaz x8`, an
+   authenticate-then-branch whose authentication has nothing to authenticate
+   against. The device crashed exactly there: `esr=0x82000004` (instruction
+   abort, translation fault) with `far=0x787d0001af282a04`, which is the target
+   address with PAC's top bits mixed in, and `pc` equal to the target. A dylib
+   built with the same compiler and run on the same device answered the same
+   way: a stripped pointer called as a C function pointer died with SIGSEGV,
+   while the same pointer passed through `paciza` and `blraaz` returned.
+
+   So the two instructions are written out rather than left to the compiler.
+   `paciza` signs the address with the A key, which is the key a C function
+   pointer carries, and `blraaz` authenticates and calls through it. The
+   compiler is not given the chance to fold the pair away: on this host's clang
+   23 an `ptrauth_sign_unauthenticated` followed by a call was reduced to a
+   plain `blr` at -O2, which is the instruction that faults on the device.
+
+   `x30` and memory are clobbered: the call writes both. */
+
+static void call_exported_function(void *address) {
+#if defined(__arm64e__)
+  void *signed_address = address;
+  __asm__ volatile("paciza %0" : "+r"(signed_address));
+  __asm__ volatile("blraaz %0" : : "r"(signed_address) : "x30", "memory");
+#else
+  void (*function)(void) = (void (*)(void))address;
+  function();
+#endif
+}
+
 /* The image's own dyld entry points. They are declared here rather than
    included, because the dylib is built without the iOS SDK, and the test build
    replaces them. */
@@ -316,6 +348,199 @@ static u64 main_run_loop_slot(const void *image_header, const image_layout *layo
   return (u64)(usize)image_header + (slotAddress - layout->text_address);
 }
 
+/* The dyld shared cache header, the fields this module reads. The device
+   reading is build-state.md 「launchd 姿势下 `_dyld_image_count` 不含系统
+   JavaScriptCore」: at the range `_dyld_get_shared_cache_range` answers, the
+   first 16 bytes are `dyld_v1  arm64e`, `mappingOffset` is 0x200 with one
+   mapping, and `imagesTextOffset`/`imagesTextCount` name 2600 images.
+
+   The image table has to be read instead of the dyld image list because a
+   shared-cache image is not in that list on this device: the 699 images
+   `_dyld_image_count` answered held 677 in the cache range and none of them
+   was the system JavaScriptCore, while the crashing address sat inside its
+   __TEXT. The cache's own table still names it, with the unslid load address
+   and the path.
+
+   Every read is bounded by the header mapping, which `mappingCount`'s first
+   record describes: `address` is the unslid address of that mapping, `size`
+   its length, and `cacheBase - address` the slide. A cache that does not
+   answer those three is treated as absent rather than walked. */
+
+#define cache_magic_prefix "dyld_v1"
+#define cache_magic_length 7
+#define cache_mapping_offset_at 16
+#define cache_mapping_count_at 20
+#define cache_images_text_offset_at 136
+#define cache_images_text_count_at 144
+#define cache_mapping_record_size 32
+#define cache_image_text_record_size 32
+#define cache_header_ceiling 0x100000
+
+static const char system_jsc_path[] = "/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore";
+
+typedef struct shared_cache_layout {
+  u64 base;
+  u64 header_size;
+  u64 slide;
+  u64 images_text_offset;
+  u64 images_text_count;
+} shared_cache_layout;
+
+static bool read_shared_cache_layout(u64 cache_base, u64 cache_size,
+                                     shared_cache_layout *layout) {
+  text_set(layout, 0, sizeof(*layout));
+  if (cache_base == 0 || cache_size < 0x100) {
+    return false;
+  }
+  const u8 *header = (const u8 *)(usize)cache_base;
+  for (usize index = 0; index < cache_magic_length; index++) {
+    if (header[index] != (u8)cache_magic_prefix[index]) {
+      return false;
+    }
+  }
+  u32 mapping_offset = 0;
+  u32 mapping_count = 0;
+  for (usize index = 0; index < 4; index++) {
+    mapping_offset |= (u32)header[cache_mapping_offset_at + index] << (8 * index);
+    mapping_count |= (u32)header[cache_mapping_count_at + index] << (8 * index);
+  }
+  if (mapping_count == 0 ||
+      (u64)mapping_offset + cache_mapping_record_size > cache_header_ceiling ||
+      (u64)mapping_offset + cache_mapping_record_size > cache_size) {
+    return false;
+  }
+  u64 mapping_address = 0;
+  u64 mapping_size = 0;
+  for (usize index = 0; index < 8; index++) {
+    mapping_address |= (u64)header[mapping_offset + index] << (8 * index);
+    mapping_size |= (u64)header[mapping_offset + 8 + index] << (8 * index);
+  }
+  if (mapping_address == 0 || mapping_size < 0x100 || cache_base < mapping_address) {
+    return false;
+  }
+  if (mapping_size > cache_size) {
+    return false;
+  }
+  u64 images_text_offset = 0;
+  u64 images_text_count = 0;
+  for (usize index = 0; index < 8; index++) {
+    images_text_offset |= (u64)header[cache_images_text_offset_at + index] << (8 * index);
+    images_text_count |= (u64)header[cache_images_text_count_at + index] << (8 * index);
+  }
+  if (images_text_count == 0 || images_text_offset < cache_mapping_offset_at ||
+      images_text_offset + images_text_count * cache_image_text_record_size > mapping_size) {
+    return false;
+  }
+  layout->base = cache_base;
+  layout->header_size = mapping_size;
+  layout->slide = cache_base - mapping_address;
+  layout->images_text_offset = images_text_offset;
+  layout->images_text_count = images_text_count;
+  return true;
+}
+
+/* Whether a path read out of the cache names `wanted`, byte for byte, with
+   both strings ending at the same NUL. The bound keeps a damaged entry from
+   running past the header mapping. */
+
+static bool cache_path_matches(const u8 *path, u64 available, const char *wanted) {
+  usize index = 0;
+  for (; index < available; index++) {
+    if (path[index] != (u8)wanted[index]) {
+      return false;
+    }
+    if (path[index] == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* The runtime address the cache's image table gives `wanted`, or NULL. The
+   table's `loadAddress` is the address the cache was built for; the mapping
+   runs at `base` after dyld applied the slide, and the same slide moves every
+   image in it. */
+
+static const void *shared_cache_image(const shared_cache_layout *layout, const char *wanted,
+                                      u64 *image_index) {
+  const u8 *header = (const u8 *)(usize)layout->base;
+  for (u64 index = 0; index < layout->images_text_count; index++) {
+    const u8 *record = header + layout->images_text_offset + index * cache_image_text_record_size;
+    u64 load_address = 0;
+    u32 path_offset = 0;
+    for (usize byte = 0; byte < 8; byte++) {
+      load_address |= (u64)record[16 + byte] << (8 * byte);
+    }
+    for (usize byte = 0; byte < 4; byte++) {
+      path_offset |= (u32)record[28 + byte] << (8 * byte);
+    }
+    if (load_address == 0 || path_offset < cache_magic_length ||
+        (u64)path_offset >= layout->header_size) {
+      continue;
+    }
+    if (!cache_path_matches(header + path_offset, layout->header_size - path_offset, wanted)) {
+      continue;
+    }
+    *image_index = index;
+    return (const void *)(usize)(load_address + layout->slide);
+  }
+  return NULL;
+}
+
+/* One candidate image, resolved through its own export trie. Answers true when
+   this header is a JavaScriptCore that defines both exports, with the outcome
+   in `result`; false means the image is not the one and the search goes on.
+
+   The image's `image_index` is written by the caller: the two tables number
+   their entries differently, and a report wants to say which table answered.
+   The cache table's index is what the device reading holds: 105 for the system
+   JavaScriptCore.
+
+   The image is identified by its export trie rather than its path because the
+   trie answers a stronger question — the image really defines the function —
+   and because the cache delta form carries no path at all. */
+
+static bool initialize_one_image(const void *header, u64 cache_base, u64 cache_size,
+                                 shared_jsc_result *result) {
+  if (!image_is_mach_header(header)) {
+    return false;
+  }
+  image_layout layout;
+  read_layout(header, &layout);
+  if (!layout.has_trie) {
+    return false;
+  }
+  const u8 *trie = trie_start(header, &layout, cache_base, cache_size);
+  u64 initializeValue = 0;
+  u64 mainValue = 0;
+  if (trie == NULL ||
+      !trie_lookup(trie, layout.trie_size, initialize_main_thread_name, &initializeValue) ||
+      !trie_lookup(trie, layout.trie_size, run_loop_main_name, &mainValue)) {
+    return false;
+  }
+  result->initialize_main_thread = (void *)((const u8 *)header + initializeValue);
+  u64 slot = main_run_loop_slot(header, &layout, mainValue);
+  if (slot == 0) {
+    result->status = shared_jsc_missing_slot;
+    return true;
+  }
+  result->main_run_loop_slot = (void *)(usize)slot;
+  volatile u64 *slotPointer = (volatile u64 *)(usize)slot;
+  u64 before = *slotPointer;
+  result->slot_before = before;
+  /* `initializeMainThread` is guarded by `std::call_once` whose body asserts
+     `!s_mainRunLoop`, so a second call aborts rather than doing nothing.
+     The slot is therefore read first, through the image's own `RunLoop::main`,
+     and a non-zero value is left alone. */
+  if (before != 0) {
+    result->status = shared_jsc_skipped_nonzero;
+    return true;
+  }
+  call_exported_function(result->initialize_main_thread);
+  result->status = shared_jsc_performed;
+  return true;
+}
+
 void shared_jsc_initialize(shared_jsc_result *result, bool system_webkit_present) {
   text_set(result, 0, sizeof(*result));
   /* One JavaScriptCore in the process: the host did not link system WebKit, so
@@ -331,6 +556,10 @@ void shared_jsc_initialize(shared_jsc_result *result, bool system_webkit_present
     result->status = shared_jsc_skipped_no_cache;
     return;
   }
+  /* The dyld image list first: on a host where dyld does list the cache image,
+     its header is the one the rest of that host's code sees. The list does not
+     hold it on the device this module was measured on, which is why the cache's
+     own table follows. */
   u32 count = _dyld_image_count();
   for (u32 index = 0; index < count; index++) {
     const void *header = _dyld_get_image_header(index);
@@ -338,46 +567,19 @@ void shared_jsc_initialize(shared_jsc_result *result, bool system_webkit_present
     if (header == NULL || address < cacheBase || address >= cacheBase + cacheSize) {
       continue;
     }
-    /* The image is the shared cache's JavaScriptCore when its own export trie
-       names both WTF exports. Paths are not used for this: the shared-cache
-       image is not a file of its own, and the question the trie answers is
-       stronger than a name — the image really defines the function. */
-    image_layout layout;
-    read_layout(header, &layout);
-    if (!layout.has_trie) {
-      continue;
-    }
-    const u8 *trie = trie_start(header, &layout, cacheBase, cacheSize);
-    u64 initializeValue = 0;
-    u64 mainValue = 0;
-    if (trie == NULL || !trie_lookup(trie, layout.trie_size, initialize_main_thread_name,
-                                     &initializeValue) ||
-        !trie_lookup(trie, layout.trie_size, run_loop_main_name, &mainValue)) {
-      continue;
-    }
-    result->image_index = index;
-    result->initialize_main_thread = (void *)((const u8 *)header + initializeValue);
-    u64 slot = main_run_loop_slot(header, &layout, mainValue);
-    if (slot == 0) {
-      result->status = shared_jsc_missing_slot;
+    if (initialize_one_image(header, cacheBase, cacheSize, result)) {
+      result->image_index = index;
       return;
     }
-    result->main_run_loop_slot = (void *)(usize)slot;
-    volatile u64 *slotPointer = (volatile u64 *)(usize)slot;
-    u64 before = *slotPointer;
-    result->slot_before = before;
-    /* `initializeMainThread` is guarded by `std::call_once` whose body asserts
-       `!s_mainRunLoop`, so a second call aborts rather than doing nothing.
-       The slot is therefore read first, through the image's own `RunLoop::main`,
-       and a non-zero value is left alone. */
-    if (before != 0) {
-      result->status = shared_jsc_skipped_nonzero;
+  }
+  shared_cache_layout cache;
+  if (read_shared_cache_layout(cacheBase, (u64)cacheSize, &cache)) {
+    u64 index = 0;
+    const void *header = shared_cache_image(&cache, system_jsc_path, &index);
+    if (header != NULL && initialize_one_image(header, cacheBase, cacheSize, result)) {
+      result->image_index = (u32)index;
       return;
     }
-    void (*initialize)(void) = (void (*)(void))result->initialize_main_thread;
-    initialize();
-    result->status = shared_jsc_performed;
-    return;
   }
   result->status = shared_jsc_skipped_no_image;
 }
