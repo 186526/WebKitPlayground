@@ -1,10 +1,12 @@
-/* 自检 pages/detectors.js 里八项「先判容器、再判能力」的宿主探针：
-   scrollTimeline、trustedTypes、urlPattern、navigationApi、webTransport、
-   weakRef、bigintSqrt、atomPause。
+/* 自检 pages/detectors.js 里一批「容器不存在也应当记 false」的探针：
+   scrollTimeline、trustedTypes、urlPattern、navigationApi、webTransport 五项，
+   以及 intlSupportedValuesOf、structuredClone、weakRef、bigintSqrt、atomPause。
    按 index.html 的 Methodology 第 3 条，容器对象本身不存在是实测结果，记 false 而不是 null；
-   前五项曾用 guarded 的 sentinel 分支记录 null，导致 matcher.js 跳过它们。
-   同样的缺陷出现在 intlSupportedValuesOf、structuredClone、weakRef、bigintSqrt、atomPause 上：
-   它们的 sentinel 直接判被测能力本身，能力缺失时记 null。这里一并覆盖这些项的三条路径。
+   这些项曾用 guarded 的 sentinel 分支记录 null，导致 matcher.js 跳过它们，
+   或者在 sentinel 里直接判被测能力本身，能力缺失时也记 null。这里覆盖它们的三条路径。
+   还有 19 项曾用 hasGlobal 探 globalThis 再判能力，在没有 globalThis 的宿主里一律记 null；
+   最后一组用例删掉 globalThis 并移除这 19 项能力，断言它们全部为 false。
+   只依赖 node 内置模块，运行方式：node scripts/test-detectors-platform.mjs
    只依赖 node 内置模块，运行方式：node scripts/test-detectors-platform.mjs
 
    detectors.js 是给 <script src> 用的普通脚本，没有 export。
@@ -28,9 +30,11 @@ const probes = [
   ["webTransport", "WebTransport", function WebTransport() {}]
 ];
 
-function runSetup(globals) {
+function runSetup(globals, prelude) {
   const context = createContext(globals || {});
-  runInContext(`${source}\nglobalThis.__setup = setup;`, context);
+  if (prelude) runInContext(prelude, context);
+  // 用裸赋值而不是 globalThis.__setup：下面的用例会删掉 globalThis 本身。
+  runInContext(`${source}\n__setup = setup;`, context);
   return context.__setup();
 }
 
@@ -99,6 +103,37 @@ check("bigintSqrt (能力齐全)", withProbeCapabilities.bigintSqrt, true);
 check("atomPause (能力齐全)", withProbeCapabilities.atomPause, true);
 
 check("setup() 自身的 key 数量", Object.keys(absent).length, 64);
+
+// 这 19 项按 typeof 判能力，sentinel 也按 typeof 判容器；没有 globalThis 时仍要给出 false。
+// 逐项移除被测能力，避免依赖 node 与目标引擎的版本差异。
+const typeofProbes = [
+  ["weakRef", "delete this.WeakRef"],
+  ["findLast", "delete this.Array.prototype.findLast"],
+  ["at", "delete this.Array.prototype.at"],
+  ["objectHasOwn", "delete this.Object.hasOwn"],
+  ["objectGroupBy", "delete this.Object.groupBy"],
+  ["fromAsync", "delete this.Array.fromAsync"],
+  ["toWellFormed", "delete this.String.prototype.toWellFormed"],
+  ["setUnion", "delete this.Set.prototype.union"],
+  ["arrayBufferTransfer", "delete this.ArrayBuffer.prototype.transfer; delete this.ArrayBuffer.prototype.transferToFixedLength"],
+  ["withResolvers", "delete this.Promise.withResolvers"],
+  ["promiseTry", "delete this.Promise.try"],
+  ["regExpEscape", "delete this.RegExp.escape"],
+  ["uint8arrayBase64", "delete this.Uint8Array.fromBase64"],
+  ["atomPause", "delete this.Atomics.pause"],
+  ["jsonRaw", "delete this.JSON.isRawJSON"],
+  ["mapGetOrInsert", "delete this.Map.prototype.getOrInsert"],
+  ["mathSumPrecise", "delete this.Math.sumPrecise"],
+  ["bigintSqrt", "delete this.BigInt.sqrt"],
+  // Symbol.dispose 是只读不可删的属性，整个 Symbol 换成一个没有 dispose 的对象。
+  ["symbolDispose", "this.Symbol = { dispose: undefined }"]
+];
+const withoutGlobalThis = runSetup(
+  {},
+  `${typeofProbes.map(([, strip]) => `${strip};`).join("\n")}\ndelete this.globalThis;`
+);
+for (const [probe] of typeofProbes) check(`${probe} (没有 globalThis)`, withoutGlobalThis[probe], false);
+check("setup() 自身的 key 数量（没有 globalThis）", Object.keys(withoutGlobalThis).length, 64);
 
 if (failures.length) {
   console.error(`\n${failures.length} 项失败：`);
