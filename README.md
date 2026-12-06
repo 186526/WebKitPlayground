@@ -181,9 +181,13 @@ iOS versions from 9 to 27.3, and 63 runtime probes across JS, WebAssembly and
 DOM APIs. Feature data comes from `@mdn/browser-compat-data`:
 
 ```bash
-bash packaging/publish-pages.sh            # dry run: prints the orphan commit sha
-bash packaging/publish-pages.sh --push     # force-pushes that commit to gh-pages
+bash packaging/publish-pages.sh                        # dry run: prints the orphan commit sha
+PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push   # force-pushes that commit to gh-pages
 ```
+
+The publish script takes the remote name from `PAGES_REMOTE` (default `origin`). This
+repository's `origin` is an HTTPS URL without workflow scope, so pushing there fails;
+publish through the `sshpush` SSH remote as shown above.
 
 Every probe reports three states: `true`, `false`, or `null`. `null` means the probe
 itself could not run in this environment — it needs `document`, or an engine

@@ -2,7 +2,12 @@
 # 把 pages/ 发布成一个孤儿提交，供 gh-pages 分支使用。
 #
 #   bash packaging/publish-pages.sh            # 只打印 sha，不推
-#   bash packaging/publish-pages.sh --push     # 推到 origin 的 gh-pages
+#   bash packaging/publish-pages.sh --push     # 推到 $PAGES_REMOTE 的 gh-pages
+#
+# 远端名由 PAGES_REMOTE 环境变量指定，默认 origin。本仓库的 origin 是 HTTPS 地址，
+# 缺 workflow scope 推不动；发布必须走 SSH 远端 sshpush：
+#
+#   PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push
 #
 # 默认 dry-run：只在本地的对象库里造出提交，工作区与当前分支都不动。
 # 站点目录没有 .nojekyll 也没关系：文件名不带下划线。
@@ -12,6 +17,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 PAGES=$REPO/pages
 BRANCH=gh-pages
+REMOTE=${PAGES_REMOTE:-origin}
 
 [ -d "$PAGES" ] || { echo "缺目录：$PAGES" >&2; exit 1; }
 [ -f "$PAGES/index.html" ] || { echo "缺文件：$PAGES/index.html" >&2; exit 1; }
@@ -50,8 +56,9 @@ echo "文件   $(git ls-tree -r --name-only "$tree" | tr '\n' ' ')"
 if [ "$push" -eq 0 ]; then
   echo ""
   echo "dry-run：没有推送。要发布请跑 bash packaging/publish-pages.sh --push"
+  echo "远端    $REMOTE（可用 PAGES_REMOTE 覆盖）"
   exit 0
 fi
 
-git push --force origin "$commit:refs/heads/$BRANCH"
-echo "已推送 $commit 到 origin/$BRANCH"
+git push --force "$REMOTE" "$commit:refs/heads/$BRANCH"
+echo "已推送 $commit 到 $REMOTE/$BRANCH"
