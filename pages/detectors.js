@@ -121,13 +121,18 @@ function setup() {
   guarded("regExpEscape", function () { return hasGlobal("RegExp"); }, function () { return typeof RegExp.escape === "function"; });
   guarded("uint8arrayBase64", function () { return hasGlobal("Uint8Array"); }, function () { return typeof Uint8Array.fromBase64 === "function"; });
   guardedFeature("wasmGc", function () { return typeof WebAssembly === "object"; }, function () {
-    // struct 类型 (0x5F) 出现在 type 段
-    var bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,95,0,0]);
+    // type 段（id 1）声明 3 字节：类型计数 1、0x5F 表示 struct、0 个字段。
+    // 认不出 struct 的引擎在解析 type 段时报错，模块构造失败。
+    var bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,3,1,95,0]);
     new WebAssembly.Module(bytes);
     return true;
   });
   guardedFeature("wasmTailCalls", function () { return typeof WebAssembly === "object"; }, function () {
-    var bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,10,7,1,5,0,18,64,0,11]);
+    // 一个 ()->i32 函数，函数体是 return_call 0x12 后跟目标函数索引 0（自身）。
+    // 索引必须是合法的函数号；0x40 会被当成索引 64 而越界，所以不能写成 64。
+    // 类型段声明 0 个参数，所以函数体不需要压栈；若改为声明参数，函数体必须先用 local.get 0
+    // 把参数压栈，否则 return_call 报 not enough arguments on the stack。
+    var bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,10,6,1,4,0,18,0,11]);
     new WebAssembly.Module(bytes);
     return true;
   });
@@ -151,16 +156,21 @@ function setup() {
   guarded("iteratorConcat", function () { return true; }, function () { return typeof Iterator === "function" && typeof Iterator.concat === "function"; });
   guarded("webTransport", function () { return hasGlobal("WebTransport"); }, function () { return typeof WebTransport === "function"; });
   guardedFeature("wasmJspi", function () { return typeof WebAssembly === "object"; }, function () {
-    var bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,10,7,1,5,0,26,64,0,11]);
-    new WebAssembly.Module(bytes);
-    return true;
+    // JSPI 不靠模块字节判定：27.x 里这个能力表现为 API 表面，
+    // WebAssembly.promising、WebAssembly.Suspending、WebAssembly.SuspendError 三者同时存在。
+    if (typeof WebAssembly.promising !== "function") return false;
+    if (typeof WebAssembly.Suspending !== "function") return false;
+    return typeof WebAssembly.SuspendError === "function";
   });
   guarded("bigintSqrt", function () { return hasGlobal("BigInt"); }, function () { return typeof BigInt.sqrt === "function"; });
   guarded("disposableStack", function () { return true; }, function () { return typeof DisposableStack === "function"; });
   guarded("symbolDispose", function () { return hasGlobal("Symbol"); }, function () { return typeof Symbol.dispose === "symbol"; });
   guarded("temporal", function () { return true; }, function () { return typeof Temporal === "object"; });
   guardedFeature("wasmMemory64", function () { return typeof WebAssembly === "object"; }, function () {
-    // memory 段 flags = 0x04 表示 64 位索引
+    // memory 段（id 5）声明 3 字节：一条内存、limits flags 0x04 表示 64 位索引、初始页数 0。
+    // 0x04 只在 memory64 提案里定义；不认这个 flag 的引擎按「非法 limits flags」拒绝解析。
+    // 置信度低于上面三项：本环境没有能运行且不支持 memory64 的引擎做反证，
+    // 这条「拒绝 0x04」的依据是 620.2.4 的 WasmSectionParser.cpp 只接受 0x00/0x01/0x03。
     var bytes = new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,4,0]);
     new WebAssembly.Module(bytes);
     return true;
