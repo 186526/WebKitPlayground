@@ -196,9 +196,11 @@ reading is skipped on both sides of the comparison, never folded to `false`.
 
 An object the engine simply does not have is a reading, and reports `false`: on
 engines that predate `Iterator`, `Temporal` or `Float16Array`, the probe sees the
-container is absent and records `false`, which is the genuine capability gap. A
-handful of older probes still report `null` when their container global is missing;
-the header of `pages/detectors.js` names them.
+container is absent and records `false`, which is the genuine capability gap. Only
+`intlSupportedValuesOf` and `durationFormat` record `null` when an engine global is
+absent: both go through `guarded`, which records `null` when `Intl` does not exist.
+The WASM probes and `cssPositionTry` still record `null` when `WebAssembly` or the
+DOM is unavailable, for the reasons in the first paragraph.
 
 `pages/catalog.json` carries the reference table: `probes` describes the 63 probes,
 `safari` and `safariIos` each hold 51 rows with `version`, `webkit`, `releaseDate`,
