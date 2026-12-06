@@ -1,0 +1,56 @@
+/* 自检 pages/detectors.js 里五项「先判容器、再判能力」的宿主探针：
+   scrollTimeline、trustedTypes、urlPattern、navigationApi、webTransport。
+   按 index.html 的 Methodology 第 3 条，容器对象本身不存在是实测结果，记 false 而不是 null；
+   这五项曾用 guarded 的 sentinel 分支记录 null，导致 matcher.js 跳过它们。
+   只依赖 node 内置模块，运行方式：node scripts/test-detectors-platform.mjs
+
+   detectors.js 是给 <script src> 用的普通脚本，没有 export。
+   这里读源码后包进 vm 上下文取出 setup，避免改动被测文件。 */
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createContext, runInContext } from "node:vm";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const detectorsPath = join(here, "..", "pages", "detectors.js");
+const source = readFileSync(detectorsPath, "utf8");
+
+// 探针名与它判定的全局名不同，所以逐个写明。
+const probes = [
+  ["scrollTimeline", "ScrollTimeline", function ScrollTimeline() {}],
+  ["trustedTypes", "trustedTypes", {}],
+  ["urlPattern", "URLPattern", function URLPattern() {}],
+  ["navigationApi", "Navigation", function Navigation() {}],
+  ["webTransport", "WebTransport", function WebTransport() {}]
+];
+
+function runSetup(globals) {
+  const context = createContext(globals || {});
+  runInContext(`${source}\nglobalThis.__setup = setup;`, context);
+  return context.__setup();
+}
+
+const failures = [];
+function check(label, actual, expected) {
+  const pass = actual === expected;
+  if (!pass) failures.push(`${label}: expected ${expected}, got ${actual}`);
+  console.log(`${pass ? "ok  " : "FAIL"}  ${label} -> ${actual}`);
+}
+
+const absent = runSetup();
+for (const [probe] of probes) check(`${probe} (容器不存在)`, absent[probe], false);
+
+const withContainers = {};
+for (const [, globalName, container] of probes) withContainers[globalName] = container;
+const present = runSetup(withContainers);
+for (const [probe] of probes) check(`${probe} (容器存在)`, present[probe], true);
+
+check("setup() 自身的 key 数量", Object.keys(absent).length, 64);
+
+if (failures.length) {
+  console.error(`\n${failures.length} 项失败：`);
+  for (const failure of failures) console.error(`  ${failure}`);
+  process.exit(1);
+}
+console.log("\n全部通过");
