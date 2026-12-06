@@ -128,8 +128,10 @@ function setup() {
     return true;
   });
   guardedFeature("wasmTailCalls", function () { return typeof WebAssembly === "object"; }, function () {
-    // 一个 (i32)->i32 函数，函数体是 return_call 0x12 后跟目标函数索引 0（自身）。
+    // 一个 ()->i32 函数，函数体是 return_call 0x12 后跟目标函数索引 0（自身）。
     // 索引必须是合法的函数号；0x40 会被当成索引 64 而越界，所以不能写成 64。
+    // 类型段声明 0 个参数，所以函数体不需要压栈；若改为声明参数，函数体必须先用 local.get 0
+    // 把参数压栈，否则 return_call 报 not enough arguments on the stack。
     var bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,10,6,1,4,0,18,0,11]);
     new WebAssembly.Module(bytes);
     return true;
