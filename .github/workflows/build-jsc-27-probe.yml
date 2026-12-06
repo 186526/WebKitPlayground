@@ -80,14 +80,14 @@ jobs:
           git fetch --depth 1 origin "$WK_SHA"
           git checkout FETCH_HEAD
 
-          # FETCH_HEAD is what the server resolved the requested object id to; comparing HEAD
-          # against it keeps a shortened input sha working while still proving the checkout
-          # matches the request.
+          # HEAD has to be the requested commit, so the probe measures the tree the input
+          # names and nothing else. ^{commit} resolves a shortened input sha to its full
+          # object id before the comparison.
           head_sha="$(git rev-parse HEAD)"
-          fetched_sha="$(git rev-parse FETCH_HEAD)"
-          printf 'requested=%s\nhead=%s\nfetched=%s\n' "$WK_SHA" "$head_sha" "$fetched_sha"
-          if [ "$head_sha" != "$fetched_sha" ]; then
-            echo "::error::checked out ${head_sha} but the fetch resolved to ${fetched_sha}"
+          wanted_sha="$(git rev-parse --verify "${WK_SHA}^{commit}")"
+          printf 'requested=%s\nhead=%s\nwanted=%s\n' "$WK_SHA" "$head_sha" "$wanted_sha"
+          if [ "$head_sha" != "$wanted_sha" ]; then
+            echo "::error::checked out ${head_sha}, which is not the requested commit ${wanted_sha}"
             exit 1
           fi
           git log -1 --format='%H %ad %s'
@@ -101,9 +101,16 @@ jobs:
             exit 1
           fi
 
+          # The pinned additions tree is the one this commit ships: 33 files holding
+          # SDKSettings.plist, SymlinkedHeaders{,-output}.xcfilelist and
+          # System/Library/PrivateFrameworks/*.tbd. It has no usr/local/include, and the build
+          # does not read headers out of it; only the path is passed through
+          # WK_VERSIONED_SDK_ADDITIONS_PATH. This check confirms the tree is present, not its
+          # contents.
           additions="WebKitLibraries/SDKs/${WK_ADDITIONS_SDK_TREE}"
-          if [ ! -d "$additions/usr/local/include" ]; then
-            echo "::error::${additions} is missing or has no usr/local/include, so the additions SDK cannot be consumed"
+          if [ ! -f "$additions/SDKSettings.plist" ] \
+            || [ ! -d "$additions/System/Library/PrivateFrameworks" ]; then
+            echo "::error::${additions} is not the expected additions tree (SDKSettings.plist and System/Library/PrivateFrameworks are required)"
             ls -1 WebKitLibraries/SDKs || true
             exit 1
           fi
@@ -127,7 +134,7 @@ jobs:
           echo "=== SDK the [sdk=iphone*] conditions match against"
           xcrun --sdk iphoneos --show-sdk-version
           echo "=== JavaScriptCore.swift in the Sources phase"
-          grep -n 'JavaScriptCore.swift in Sources' Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj | head -3
+          grep -n 'JavaScriptCore.swift in Sources' Source/JavaScriptCore/JavaScriptCore.xcodeproj/project.pbxproj | head -3 || true
 
       - name: Install ccache
         run: |
@@ -161,11 +168,16 @@ jobs:
         run: |
           set -euo pipefail
           cd WebKit
-          # Tools/Scripts/build-webkit:184 parses only=s into $xcodeScheme and :400 passes it
-          # to xcodebuild -scheme (Tools/Scripts/webkitdirs.pm:1461 buildXcodeScheme), so
-          # --only=JavaScriptCore builds Source/JavaScriptCore/JavaScriptCore.xcodeproj alone.
-          # That project's shared scheme builds JavaScriptCore.framework, and its
-          # Configurations/Base.xcconfig:105 lists iphoneos in SUPPORTED_PLATFORMS.
+          # Tools/Scripts/build-webkit:184 parses only=s into $xcodeScheme, :261 merges
+          # XcodeOptions() into @options, and :400-401 hands $xcodeScheme to buildXcodeScheme.
+          # So --only=JavaScriptCore selects the JavaScriptCore scheme and nothing else; the
+          # shared scheme builds JavaScriptCore.framework, whose Configurations/Base.xcconfig:105
+          # lists iphoneos in SUPPORTED_PLATFORMS.
+          #
+          # That scheme is project-level, and the invocation still resolves it: webkitdirs.pm:1487-1488
+          # appends -workspace $configuredXcodeWorkspace unless --no-use-workspace is given,
+          # :1447 defaults that workspace to <source>/WebKit.xcworkspace, and :2508-2515
+          # buildXcodeScheme adds only -scheme on top. No -project invocation is needed.
           #
           # WK_VERSIONED_SDK_ADDITIONS_PATH is passed explicitly instead of letting
           # WebKitProjectPaths.xcconfig:100 derive it: the derived name tracks the SDK version,
@@ -180,69 +192,23 @@ jobs:
           # The Swift source is not excluded. JavaScriptCore.swift compiles at SDK 27.x (see the
           # previous step's xcconfig dump), and whether that step succeeds is half the answer
           # this probe exists to produce. Excluding it would hide the result.
-          #
-          # Both invocations pass the same settings; the only difference is how the scheme is
-          # located. build-webkit runs a bare `xcodebuild -scheme` (Tools/Scripts/webkitdirs.pm:1461
-          # buildXcodeScheme) with no -workspace or -project, so it resolves the scheme from the
-          # working directory. WebKit.xcworkspace/xcshareddata/xcschemes holds only the five
-          # "Everything up to ..." schemes, while JavaScriptCore.xcscheme is a project-level shared
-          # scheme, so whether the bare form finds it depends on which directory the script leaves
-          # as its working directory. The fallback states the project path outright.
-          settings=(
-            WK_USE_CCACHE=YES
-            ARCHS="$WK_BUILD_ARCH"
-            IPHONEOS_DEPLOYMENT_TARGET="$WK_BUILD_DEPLOYMENT_TARGET"
-            WK_VERSIONED_SDK_ADDITIONS_PATH="$GITHUB_WORKSPACE/WebKit/WebKitLibraries/SDKs/$WK_ADDITIONS_SDK_TREE"
-            ONLY_ACTIVE_ARCH=NO
-            GCC_TREAT_WARNINGS_AS_ERRORS=NO
-            OTHER_CFLAGS='$(inherited) -Wno-error'
-            OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error'
-            COMPRESS_PNG_FILES=NO
-            DEBUG_INFORMATION_FORMAT=dwarf
-            WK_ROOTLESS_FRAMEWORKS=YES
-          )
           log="$GITHUB_WORKSPACE/jsc-build.log"
 
           status=0
           Tools/Scripts/build-webkit --ios-device --release --use-ccache \
-            --only=JavaScriptCore "${settings[@]}" > "$log" 2>&1 || status=$?
-          build_path="build-webkit --only=JavaScriptCore"
-          echo "${build_path} exited with status ${status}"
-
-          # Scheme resolution, not a compile failure, is the one error worth retrying with a
-          # different invocation. Anything else is the probe's actual result.
-          #
-          # xcodebuild has several wordings for a scheme it cannot find; the three matched here
-          # are the "does not contain a scheme named", "cannot find a scheme" and "is not
-          # currently configured for the build action" forms. A compile error never contains
-          # one of them, so the fallback cannot mask a real build failure.
-          scheme_error() {
-            local text="$1"
-            case "$text" in
-              *'does not contain a scheme named'*|*'cannot find a scheme'*|*'scheme named'*'not found'*)
-                return 0 ;;
-            esac
-            return 1
-          }
-          if [ "$status" -ne 0 ] && scheme_error "$(cat "$log")"; then
-            echo "build-webkit could not resolve the JavaScriptCore scheme; retrying against the project"
-            status=0
-            # build-webkit passes SYMROOT and OBJROOT (webkitdirs.pm:459) rather than a
-            # derived data path, so the fallback names the same product directory. Without
-            # that the artifact check would look in a directory this build never wrote.
-            #
-            # The destination is the iOS device one build-webkit would pass for
-            # --ios-device, so the SDK and platform selection stay the same.
-            xcodebuild -project Source/JavaScriptCore/JavaScriptCore.xcodeproj \
-              -scheme JavaScriptCore -configuration Release \
-              -destination 'generic/platform=iOS' \
-              -UseSanitizedBuildSystemEnvironment=YES -ShowBuildOperationDuration=YES \
-              SYMROOT="$GITHUB_WORKSPACE/WebKit/WebKitBuild" \
-              OBJROOT="$GITHUB_WORKSPACE/WebKit/WebKitBuild" \
-              "${settings[@]}" > "$log" 2>&1 || status=$?
-            build_path="xcodebuild -project Source/JavaScriptCore/JavaScriptCore.xcodeproj"
-            echo "${build_path} exited with status ${status}"
-          fi
+            --only=JavaScriptCore \
+            WK_USE_CCACHE=YES \
+            ARCHS="$WK_BUILD_ARCH" \
+            IPHONEOS_DEPLOYMENT_TARGET="$WK_BUILD_DEPLOYMENT_TARGET" \
+            WK_VERSIONED_SDK_ADDITIONS_PATH="$GITHUB_WORKSPACE/WebKit/WebKitLibraries/SDKs/$WK_ADDITIONS_SDK_TREE" \
+            ONLY_ACTIVE_ARCH=NO \
+            GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+            OTHER_CFLAGS='$(inherited) -Wno-error' \
+            OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error' \
+            COMPRESS_PNG_FILES=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            WK_ROOTLESS_FRAMEWORKS=YES > "$log" 2>&1 || status=$?
+          echo "build-webkit --only=JavaScriptCore exited with status ${status}"
           ccache -s || true
 
           # Which branch the Swift step took, stated in the log rather than inferred later.
@@ -254,22 +220,22 @@ jobs:
           fi
 
           if [ "$status" -ne 0 ]; then
-            echo "the build failed via: ${build_path}"
+            echo "build-webkit --only=JavaScriptCore failed with status ${status}"
             # A Swift diagnostic is the finding the probe is looking for, so it is printed on
             # its own rather than buried in the tail.
-            first_swift_error="$(grep -n -i 'error:' "$log" | head -1 | cut -d: -f1 || true)"
-            if [ -n "$first_swift_error" ]; then
-              echo "=== first error: line ${first_swift_error} and the 20 lines after it"
-              sed -n "$((first_swift_error > 20 ? first_swift_error - 5 : 1)),$((first_swift_error + 20))p" \
+            first_error_line="$(awk '/[Ee][Rr][Rr][Oo][Rr]:/ {print NR; exit}' "$log")"
+            if [ -n "${first_error_line:-}" ]; then
+              echo "=== first error: line ${first_error_line} and the 20 lines after it"
+              sed -n "$((first_error_line > 20 ? first_error_line - 5 : 1)),$((first_error_line + 20))p" \
                 "$log"
-              echo "=== all error: lines"
-              grep -n -i 'error:' "$log" | head -20
+              echo "=== first 20 error: lines"
+              awk '/[Ee][Rr][Rr][Oo][Rr]:/ {printf "%d:%s\n", NR, $0; if (++n == 20) exit}' "$log"
             fi
             echo "=== last 80 lines of jsc-build.log"
             tail -80 "$log"
             exit "$status"
           fi
-          echo "the build succeeded via: ${build_path}"
+          echo "the build succeeded"
 
       - name: Verify the built JavaScriptCore
         if: success()
