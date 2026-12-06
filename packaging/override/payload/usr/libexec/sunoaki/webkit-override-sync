@@ -34,7 +34,7 @@ def apply_once():
     changed = om.apply_basebin(enabled, paths)
     if changed:
         if enabled and paths:
-            log("写入名单 %d 条路径" % len(paths))
+            log("写入 UI 名单 %d 条路径、helper 名单 %d 条路径" % (len(paths), len(om.helper_paths())))
         else:
             log("覆盖关闭或名单为空，已写 DisableJBFrameworkPath=true")
     if om.write_polyfills_flag(polyfills):
@@ -56,8 +56,9 @@ def same_mapping(left, right):
     if set(left) != set(right):
         return False
     for bundle_id in left:
-        if left[bundle_id].get("paths") != right[bundle_id].get("paths"):
-            return False
+        for field in ("paths", "displayName", "isBrowser"):
+            if left[bundle_id].get(field) != right[bundle_id].get(field):
+                return False
     return True
 
 

@@ -43,6 +43,21 @@ cp -f "$source_path" "$SHIM_DEST"
 chmod 755 "$SHIM_DEST"
 say "shim ok: $actual"
 
+say "== 1b. 装入偏好 bundle =="
+PREFS_SRC=$HERE/override/prefs
+for name in WebKitOverridePrefs Info.plist expected-sha256; do
+  [ -f "$PREFS_SRC/$name" ] || die "缺少 $PREFS_SRC/$name"
+done
+BUNDLE_DEST=$PAYLOAD/Library/PreferenceBundles/WebKitOverridePrefs.bundle
+mkdir -p "$BUNDLE_DEST"
+cp -f "$PREFS_SRC/WebKitOverridePrefs" "$BUNDLE_DEST/WebKitOverridePrefs"
+cp -f "$PREFS_SRC/Info.plist" "$BUNDLE_DEST/Info.plist"
+chmod 644 "$BUNDLE_DEST/WebKitOverridePrefs" "$BUNDLE_DEST/Info.plist"
+bundle_expect=$(head -n 1 "$PREFS_SRC/expected-sha256" | awk '{print $1}')
+bundle_actual=$(sha256sum "$BUNDLE_DEST/WebKitOverridePrefs" | cut -d' ' -f1)
+[ "$bundle_actual" = "$bundle_expect" ] || die "偏好 bundle 的 sha256 是 $bundle_actual，期望 $bundle_expect"
+say "偏好 bundle ok: $bundle_actual"
+
 say "== 2. 校验符号链接 =="
 for name in WebKit WebCore JavaScriptCore WebGPU WebKitLegacy; do
   link=$PAYLOAD/Library/WebKitOverride/$name.framework
@@ -68,10 +83,13 @@ for name in effective_applications default_for write_polyfills_flag; do
   [ "$count" = "1" ] || die "$merge 里 def $name 出现 $count 次"
 done
 
-say "== 5. 读回设置页并断言 =="
-python3 - "$PAYLOAD/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist" <<'PY'
-import os, plistlib, sys
-path = sys.argv[1]
+say "== 5. 读回设置页与偏好 bundle 并断言 =="
+python3 - "$PAYLOAD/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist" \
+         "$PAYLOAD/Library/PreferenceBundles/WebKitOverridePrefs.bundle" \
+         "$HERE/override/prefs/expected-sha256" \
+         "$PAYLOAD" <<'PY'
+import hashlib, os, plistlib, struct, sys
+path, bundle_dir, expect_path, payload = sys.argv[1:5]
 with open(path, "rb") as handle:
     data = plistlib.load(handle)
 
@@ -79,21 +97,92 @@ def check(condition, message):
     if not condition:
         raise SystemExit("设置页断言失败：%s" % message)
 
-check(set(data) == {"entry", "title", "items"}, "顶层键为 %s" % sorted(data))
-check(data["entry"].get("cell") == "PSLinkCell", "entry.cell 不是 PSLinkCell")
-check("bundle" not in data["entry"], "entry 含 bundle")
-check("detail" not in data["entry"], "entry 含 detail")
+check(set(data) == {"entry"}, "顶层键为 %s" % sorted(data))
+entry = data["entry"]
+check(entry.get("cell") == "PSLinkCell", "entry.cell 不是 PSLinkCell")
+check(entry.get("bundle") == "WebKitOverridePrefs", "entry.bundle 不是 WebKitOverridePrefs")
+check(entry.get("detail") == "WKORootListController", "entry.detail 不是 WKORootListController")
 base = os.path.basename(path)[:-len(".plist")]
-check(data["title"] and data["title"] != base, "title 为空或等于文件基名")
-switches = [i for i in data["items"] if i.get("cell") == "PSSwitchCell"]
-check(len(switches) == 2, "标量开关数为 %d" % len(switches))
-check({s["key"] for s in switches} == {"enabled", "polyfillsSchemeHijack"}, "开关键不符")
-check(not any(i.get("cell") == "PSChildPaneSpecifier" for i in data["items"]), "含 PSChildPaneSpecifier")
-for spec in switches:
-    for field in ("defaults", "key", "label"):
-        check(isinstance(spec.get(field), str) and spec[field], "开关缺 %s" % field)
-check(not any(name.endswith(".png") for name in os.listdir(os.path.dirname(path))), "目录里有 png")
-print("设置页八条断言通过")
+check(isinstance(entry.get("label"), str) and entry["label"] and entry["label"] != base,
+      "entry.label 为空或等于文件基名")
+check("items" not in data and "title" not in data, "顶层含 items 或 title")
+
+info_path = os.path.join(bundle_dir, "Info.plist")
+binary_path = os.path.join(bundle_dir, "WebKitOverridePrefs")
+check(os.path.isfile(info_path) and not os.path.islink(info_path), "bundle 缺 Info.plist")
+check(os.path.isfile(binary_path) and not os.path.islink(binary_path), "bundle 缺 WebKitOverridePrefs")
+with open(info_path, "rb") as handle:
+    info = plistlib.load(handle)
+check(isinstance(info.get("NSPrincipalClass"), str) and info["NSPrincipalClass"], "NSPrincipalClass 为空")
+check(info.get("CFBundleExecutable") == "WebKitOverridePrefs", "CFBundleExecutable 不符")
+check(info.get("CFBundlePackageType") == "BNDL", "CFBundlePackageType 不符")
+
+with open(expect_path, "r") as handle:
+    expect = handle.readline().split()[0]
+with open(binary_path, "rb") as handle:
+    blob = handle.read()
+actual = hashlib.sha256(blob).hexdigest()
+check(actual == expect, "bundle 二进制 sha256 是 %s，期望 %s" % (actual, expect))
+
+MH_MAGIC_64 = 0xFEEDFACF
+MH_CIGAM_64 = 0xCFFAEDFE
+FAT_MAGIC = 0xCAFEBABE
+FAT_CIGAM = 0xBEBAFECA
+CPU_TYPE_ARM64 = 0x0100000C
+CPU_TYPE_ARM64_32 = 0x0200000C
+MH_DYLIB = 6
+MH_BUNDLE = 8
+
+
+def thin_header(chunk, where):
+    """读 thin Mach-O 头。返回 (cputype, filetype)。"""
+    head = struct.unpack("<IiiIIIII", chunk[:32])
+    magic, cputype, _cpusubtype, filetype = head[:4]
+    check(magic == MH_MAGIC_64, "%s 不是 MH_MAGIC_64（magic 0x%08x）" % (where, magic))
+    return cputype, filetype
+
+
+def check_slices(chunk, where):
+    """逐条切片校验架构与类型。
+
+    实测：设备上能在设置里加载的 bundle 全是 arm64e fat（cpusubtype 0x0 与
+    0x80000002 两条切片），且都带 LC_CODE_SIGNATURE；主 agent 的实验产物
+    wkoexp.bundle 是 arm64 thin、filetype 8（MH_BUNDLE）。所以判据只取
+    「arm64 家族 + filetype 6 或 8」，不写死架构、不限制签名。
+
+    这里只做形态检查，不证明产物能被 Preferences 的 dlopen 接受。那件事只能
+    在设备上打开设置页验证。
+    """
+    magic = struct.unpack(">I", chunk[:4])[0]
+    if magic not in (FAT_MAGIC, FAT_CIGAM):
+        verify_one(chunk, where)
+        return
+    # 大端是 FAT_MAGIC（0xCAFEBABE），小端是 FAT_CIGAM（0xBEBAFECA）。切片数与
+    # 切片表必须跟着同一个端序读，否则小端包会被读成天文数字并抛 struct.error。
+    order = ">" if magic == FAT_MAGIC else "<"
+    count = struct.unpack(order + "I", chunk[4:8])[0]
+    check(count >= 1, "%s 的 fat 头里没有切片" % where)
+    offset = 8
+    for index in range(count):
+        _cputype, _cpusub, start, size, _align = struct.unpack(order + "iiIII",
+                                                               chunk[offset:offset + 20])
+        verify_one(chunk[start:start + size], "%s 第 %d 条切片" % (where, index + 1))
+        offset += 20
+
+
+def verify_one(chunk, where):
+    cputype, filetype = thin_header(chunk, where)
+    check(cputype in (CPU_TYPE_ARM64, CPU_TYPE_ARM64_32),
+          "%s 的 cputype 是 0x%08x" % (where, cputype))
+    check(filetype in (MH_DYLIB, MH_BUNDLE), "%s 的 filetype 是 %d" % (where, filetype))
+
+
+check_slices(blob, "WebKitOverridePrefs")
+
+for root, _dirs, names in os.walk(payload):
+    for name in names:
+        check(not name.endswith(".png"), "载荷里有 png：%s" % os.path.join(root, name))
+print("设置页与偏好 bundle 八条断言通过")
 PY
 
 say "== 6. 校验 daemon plist =="
@@ -126,6 +215,7 @@ chmod 644 "$STAGE/DEBIAN/control"
 find "$STAGE/var/jb" -type f -exec chmod 644 {} +
 find "$STAGE/var/jb" -type f \( -name 'webkit-override-*' -o -name '*.py' \) -exec chmod 755 {} +
 find "$STAGE/var/jb" -type f -perm -u+x -exec chmod 755 {} +
+chmod 644 "$STAGE/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs"
 dpkg-deb --build --root-owner-group -Zgzip "$STAGE" "$DEB" >/dev/null
 say "$(basename "$DEB") $(stat -c %s "$DEB") 字节"
 
@@ -135,6 +225,8 @@ actual_list=$(mktemp)
 trap 'rm -f "$expected" "$actual_list"' EXIT
 cat > "$expected" <<'LIST'
 ./var/jb/Library/LaunchDaemons/net.sunoaki.webkit-override-sync.plist
+./var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/Info.plist
+./var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs
 ./var/jb/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist
 ./var/jb/Library/WebKitOverride/BrowserEngineCore.framework/BrowserEngineCore
 ./var/jb/Library/WebKitOverride/JavaScriptCore.framework
@@ -172,6 +264,12 @@ for path in ./var/jb/usr/libexec/sunoaki/webkit-override-sync \
     *) die "$path 权限是 $mode，必须是 -rwxr-xr-x" ;;
   esac
 done
+bundle_bin=./var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs
+mode=$(dpkg-deb -c "$DEB" | awk -v p="$bundle_bin" '$6 == p {print $1}')
+case $mode in
+  -rw-r--r--) ;;
+  *) die "$bundle_bin 权限是 $mode，必须是 -rw-r--r--" ;;
+esac
 say "包的权限位符合 launchd 与入口脚本要求"
 
 say "== 9. 校验 Depends 字面量 =="

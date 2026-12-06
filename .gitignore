@@ -214,3 +214,10 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/macos,python
+
+# 偏好 bundle 由 packaging/build-override-deb.sh 从 packaging/override/prefs/
+# 复制进载荷，仓库里只保留 prefs/ 下那一份源码与产物。
+packaging/override/payload/Library/PreferenceBundles/
+
+# 缺陷复现用的临时目录与 CI 日志下载，不纳入版本控制。
+.tmp/

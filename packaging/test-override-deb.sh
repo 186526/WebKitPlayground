@@ -265,6 +265,191 @@ print("yes" if wanted in (data.get("UISearchPathProcesses") or []) else "no")
 PY
 }
 
+# WebKitHelperProcesses 的条目数。systemhook 只给这份名单里的 helper 注入搜索
+# 路径，关闭时写空数组，所以 4 与 0 是两个可以照直核对的读数。
+helper_count() {
+  "$ROOT/var/jb/usr/bin/python3" - "$ROOT" <<'PY'
+import os, plistlib, sys
+path = os.path.join(sys.argv[1], "var/jb/basebin/config.plist")
+with open(path, "rb") as handle:
+    data = plistlib.load(handle)
+print(len(data.get("WebKitHelperProcesses") or []))
+PY
+}
+
+# plist_value 只读顶层键，入口 plist 的 bundle 在 entry 字典里，单独取一次。
+entry_bundle() {
+  "$ROOT/var/jb/usr/bin/python3" - "$ROOT/var/jb/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as handle:
+    data = plistlib.load(handle)
+print((data.get("entry") or {}).get("bundle", "(缺键)"))
+PY
+}
+
+# 未写 apps 域时应生效数与收录数相等。规则模块里的路径常量写死 /var/jb，导入后
+# 逐项改到测试根，否则读到的是宿主真实目录。不改常量就只能读宿主的 apps.json。
+counts_equal() {
+  "$ROOT/var/jb/usr/bin/python3" - "$ROOT" <<'PY'
+import sys
+root = sys.argv[1]
+sys.path.insert(0, root + "/var/jb/usr/libexec/sunoaki")
+import override_merge as om
+for name, rel in (
+    ("APPS_JSON", "/var/jb/var/lib/sunoaki/webkit-override/apps.json"),
+    ("APPS_PREFS", "/var/jb/var/mobile/Library/Preferences/net.sunoaki.webkit-override.apps.plist"),
+    ("MAIN_PREFS", "/var/jb/var/mobile/Library/Preferences/net.sunoaki.webkit-override.plist"),
+    ("BASEBIN_CONFIG", "/var/jb/basebin/config.plist"),
+    ("OVERRIDE_DIR", "/var/jb/Library/WebKitOverride"),
+):
+    setattr(om, name, root + rel)
+enabled, total, _disabled = om.describe_counts(om.load_apps(), om.read_plist(om.APPS_PREFS))
+print("yes" if enabled == total else "no:%d/%d" % (enabled, total))
+PY
+}
+
+# ---- 案例 0：appex 归属自己，不与宿主混配 ----
+# 直接调用 app_scanner 的真实函数（不用 deb 里的副本，因为 payload 里的
+# scanner 才是本轮验证对象）。
+echo "== 案例 0：扫描器把 appex 归到自己 =="
+APPEX_CASE=$SIM_ROOT/appex-case
+rm -rf "$APPEX_CASE"
+WECHAT=$APPEX_CASE/Cont/App/UUID-1/WeChat.app
+WECHAT_EXT=$WECHAT/PlugIns/WeChatNotificationServiceExtension.appex
+mkdir -p "$WECHAT_EXT"
+cat > "$WECHAT/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.tencent.xin</string>
+	<key>CFBundleExecutable</key>
+	<string>WeChat</string>
+	<key>CFBundleDisplayName</key>
+	<string>WeChat</string>
+</dict>
+</plist>
+PLIST
+cat > "$WECHAT_EXT/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.tencent.xin.wxext</string>
+	<key>CFBundleExecutable</key>
+	<string>WeChatNotificationServiceExtension</string>
+	<key>CFBundleDisplayName</key>
+	<string>WeChatNotificationServiceExtension</string>
+</dict>
+</plist>
+PLIST
+: > "$WECHAT/WeChat"
+: > "$WECHAT_EXT/WeChatNotificationServiceExtension"
+
+appex_scan_ok() {
+  python3 - "$HERE/override/payload/usr/libexec/sunoaki" "$APPEX_CASE" <<'PY'
+import os
+import sys
+
+scanner_dir, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scanner_dir)
+import app_scanner
+
+failures = []
+
+
+def expect(condition, message):
+    if not condition:
+        failures.append(message)
+
+
+wechat = os.path.join(root, "Cont/App/UUID-1/WeChat.app")
+appex = os.path.join(wechat, "PlugIns/WeChatNotificationServiceExtension.appex")
+wechat_exe = os.path.join(wechat, "WeChat")
+appex_exe = os.path.join(appex, "WeChatNotificationServiceExtension")
+
+expect(
+    app_scanner.bundle_of_executable(wechat_exe) == wechat,
+    "bundle_of_executable 没返回宿主包：%r" % app_scanner.bundle_of_executable(wechat_exe),
+)
+expect(
+    app_scanner.bundle_of_executable(appex_exe) == appex,
+    "bundle_of_executable 没返回 appex：%r" % app_scanner.bundle_of_executable(appex_exe),
+)
+
+# 运行中进程那条路径：bundle_of_executable → read_info → add_app。
+running = {}
+for executable in (wechat_exe, appex_exe):
+    bundle = app_scanner.bundle_of_executable(executable)
+    info = app_scanner.read_info(bundle)
+    expect(info is not None, "read_info(%s) 失败" % bundle)
+    if info is not None:
+        app_scanner.add_app(running, info, executable, "running")
+
+host = running.get("com.tencent.xin")
+extension = running.get("com.tencent.xin.wxext")
+expect(host is not None, "运行中扫描缺 com.tencent.xin")
+expect(extension is not None, "运行中扫描缺 com.tencent.xin.wxext")
+if host is not None:
+    expect(host["paths"] == [wechat_exe], "宿主 paths 不纯：%r" % host["paths"])
+    expect(
+        not any(".appex/" in path for path in host["paths"]),
+        "宿主 paths 混入 appex：%r" % host["paths"],
+    )
+
+# 静态扫描：容器根 depth 2 与 depth 1 都要看到 appex。
+static_apps = {}
+app_scanner.scan_root(static_apps, os.path.join(root, "Cont/App"), 2)
+static_host = static_apps.get("com.tencent.xin")
+static_ext = static_apps.get("com.tencent.xin.wxext")
+expect(static_host is not None, "静态 depth 2 缺 com.tencent.xin")
+expect(static_ext is not None, "静态 depth 2 缺 com.tencent.xin.wxext")
+if static_host is not None:
+    expect(
+        static_host["paths"] == [wechat_exe],
+        "静态宿主 paths 不纯：%r" % static_host["paths"],
+    )
+if static_ext is not None:
+    expect(
+        static_ext["paths"] == [appex_exe],
+        "静态 appex paths 不纯：%r" % static_ext["paths"],
+    )
+
+if extension is not None:
+    expect(extension["paths"] == [appex_exe], "appex paths 不纯：%r" % extension["paths"])
+
+bundle_root = os.path.join(root, "Cont/App/UUID-1")
+depth_one = app_scanner.collect_bundles(bundle_root, 1)
+expect(wechat in depth_one, "depth 1 漏掉宿主包：%r" % depth_one)
+expect(appex in depth_one, "depth 1 漏掉 appex：%r" % depth_one)
+
+# 任何条目的每条路径都必须指向该条目自己的包。
+for source_name, apps in (("running", running), ("static", static_apps)):
+    for bundle_id, entry in apps.items():
+        for path in entry["paths"]:
+            owner = app_scanner.bundle_of_executable(path)
+            owner_info = app_scanner.read_info(owner) if owner else None
+            expect(
+                owner_info is not None and owner_info["bundle_id"] == bundle_id,
+                "%s 的 %s 路径 %s 归属 %r" % (
+                    source_name,
+                    bundle_id,
+                    path,
+                    owner_info["bundle_id"] if owner_info else None,
+                ),
+            )
+
+if failures:
+    for message in failures:
+        sys.stdout.write("  断言失败：%s\n" % message)
+    raise SystemExit(1)
+print("ok")
+PY
+}
+check "appex 与宿主各自成对" appex_scan_ok
+
 echo "== 案例 1：全新安装 =="
 stage plain
 cp "$ROOT/var/jb/basebin/config.plist" "$SIM_ROOT/original-config.plist"
@@ -280,10 +465,14 @@ check "默认偏好 enabled=true" test "$(plist_value var/jb/var/mobile/Library/
 check "默认偏好 polyfillsSchemeHijack=false" test "$(plist_value var/jb/var/mobile/Library/Preferences/net.sunoaki.webkit-override.plist polyfillsSchemeHijack)" = "False"
 check "DisableJBFrameworkPath 写成 false" test "$(plist_value var/jb/basebin/config.plist DisableJBFrameworkPath)" = "False"
 check "Safari 进了名单" test "$(list_has /Applications/Safari.app/MobileSafari)" = "yes"
+check "helper 名单写满四条" test "$(helper_count)" = "4"
 check "没有物化逐应用偏好" absent "$ROOT/var/jb/var/mobile/Library/Preferences/net.sunoaki.webkit-override.apps.plist"
-check "设置页含 Safari 开关" grep -q 'com.apple.mobilesafari' "$ROOT/var/jb/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist"
+check "入口 plist 指向偏好 bundle" test "$(entry_bundle)" = "WebKitOverridePrefs"
 check "daemon plist 已装" present "$ROOT/var/jb/Library/LaunchDaemons/net.sunoaki.webkit-override-sync.plist"
 check "launchctl bootstrap 被调用" grep -q 'bootstrap system' "$ROOT/var/jb/var/log/stub-launchctl.log"
+check "偏好 bundle 的 Info.plist 在位" present "$ROOT/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/Info.plist"
+check "偏好 bundle 的二进制在位" present "$ROOT/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs"
+check "未写 apps 域时生效数与收录数相等" test "$(counts_equal)" = "yes"
 
 echo "== 案例 2：同版本重装 =="
 check "dpkg -i 重装返回 0" dpkg_call current -i "$DEB"
@@ -306,10 +495,24 @@ check "升级返回 0" dpkg_call current -i "$DEB"
 check "升级后仍保持 enabled=false" test "$(plist_value var/jb/var/mobile/Library/Preferences/net.sunoaki.webkit-override.plist enabled)" = "False"
 check "升级后 DisableJBFrameworkPath=true" test "$(plist_value var/jb/basebin/config.plist DisableJBFrameworkPath)" = "True"
 
+echo "== 案例 3b：显式关闭的应用不进名单 =="
+"$ROOT/var/jb/usr/bin/python3" - "$ROOT" <<'PY'
+import plistlib, sys
+path = sys.argv[1] + "/var/jb/var/mobile/Library/Preferences/net.sunoaki.webkit-override.apps.plist"
+with open(path, "wb") as handle:
+    plistlib.dump({"com.apple.mobilesafari": False}, handle)
+PY
+snapshot
+check "重装返回 0" dpkg_call current -i "$DEB"
+check "Safari 不在名单里" test "$(list_has /Applications/Safari.app/MobileSafari)" = "no"
+check "名单空了所以 DisableJBFrameworkPath=true" test "$(plist_value var/jb/basebin/config.plist DisableJBFrameworkPath)" = "True"
+check "helper 名单同时清空" test "$(helper_count)" = "0"
+
 echo "== 案例 4：卸载 =="
 check "dpkg -r 返回 0" dpkg_call current -r "$PKG"
 check "状态是 config-files" dpkg_status "Status: deinstall ok config-files"
 check "覆盖目录被删除" absent "$ROOT/var/jb/Library/WebKitOverride"
+check "偏好 bundle 目录被删除" absent "$ROOT/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle"
 check "basebin 配置逐字节还原" \
   test "$(sha256sum "$ROOT/var/jb/basebin/config.plist" | cut -d' ' -f1)" = "$original_sha"
 check "基线目录保留" present "$ROOT/var/jb/var/lib/sunoaki/webkit-override/basebin-config.plist.baseline"
@@ -322,6 +525,7 @@ check "第二次 --purge 返回 0" dpkg_call current --purge "$PKG"
 check "状态是 not-installed" not_installed
 check "基线目录被删除" absent "$ROOT/var/jb/var/lib/sunoaki/webkit-override"
 check "设置页被删除" absent "$ROOT/var/jb/Library/PreferenceLoader/Preferences/net.sunoaki.webkit-override.plist"
+check "偏好 bundle 目录被删除" absent "$ROOT/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle"
 check "主域偏好被删除" absent "$ROOT/var/jb/var/mobile/Library/Preferences/net.sunoaki.webkit-override.plist"
 check "basebin 配置仍是原始 sha256" \
   test "$(sha256sum "$ROOT/var/jb/basebin/config.plist" | cut -d' ' -f1)" = "$original_sha"

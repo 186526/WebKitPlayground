@@ -39,8 +39,31 @@ NOTIFICATION = "net.sunoaki.webkit-override/preferencesChanged"
 TITLE = "WebKit 覆盖"
 
 SEARCH_KEY = "UISearchPathProcesses"
+HELPER_KEY = "WebKitHelperProcesses"
 DISABLE_KEY = "DisableJBFrameworkPath"
 POLYFILLS_KEY = "PolyfillsHeaderInjectionEnabled"
+
+# systemhook 只给这份名单里的 helper 进程注入框架搜索路径。名单是四个 XPC
+# 服务可执行文件的真身路径，与 UI 名单各自独立：UI 进程不在 UISearchPathProcesses
+# 里时，它的 helper 也不在这里，两端就都跑系统自带的 WebKit。
+HELPER_NAMES = ("GPU", "Networking", "WebContent", "WebContent.CaptivePortal")
+HELPER_TAIL = (
+    "/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.%s.xpc/com.apple.WebKit.%s"
+)
+
+
+def helper_paths():
+    """四个 helper 可执行文件的真身路径。
+
+    /var/jb 是符号链接，realpath 把路径展开成 preboot 下 procursus 目录里的
+    实际位置。launchd 可能以 /System/Library、cryptex 或这个目录为根启动同一个
+    helper，systemhook 比较的是从 /WebKit.framework 起的尾部，所以任一种根都
+    能匹配。
+    """
+    return [
+        os.path.realpath(JB_ROOT + HELPER_TAIL % (name, name))
+        for name in HELPER_NAMES
+    ]
 
 BROWSER_BUNDLES = (
     "com.apple.mobilesafari",
@@ -73,16 +96,13 @@ BROWSER_NAME_HINTS = (
 
 
 def default_for(bundle_id, name):
-    """用户从没碰过这个应用的开关时，默认勾选与否。"""
-    if bundle_id in BROWSER_BUNDLES:
-        return True
-    lowered = (name or "").lower()
-    if "webkit" in lowered:
-        return False
-    for hint in BROWSER_NAME_HINTS:
-        if hint in lowered:
-            return True
-    return False
+    """缺键等于跟随默认，默认全开；只有显式 false 才关闭。
+
+    apps.json 收录应用包与包内 PlugIns 下的扩展，每个条目是「自己的 bundle
+    id 配上自己的可执行路径」，扩展不会借宿主的 id 进名单。默认值对两者一视
+    同仁，全局 hook 由 basebin 的 DisableJBFrameworkPath 控制。
+    """
+    return True
 
 
 def effective_applications(apps, overrides):
@@ -101,8 +121,26 @@ def effective_applications(apps, overrides):
 
 def sort_key(bundle_id, info):
     """浏览器排最前，其余按显示名。"""
-    is_browser = default_for(bundle_id, info.get("name", ""))
-    return (0 if is_browser else 1, (info.get("name") or bundle_id).lower(), bundle_id)
+    is_browser = info.get("isBrowser")
+    if is_browser is None:
+        label = (info.get("displayName") or info.get("name") or "").lower()
+        is_browser = bundle_id in BROWSER_BUNDLES or any(
+            hint in label for hint in BROWSER_NAME_HINTS
+        )
+    label = info.get("displayName") or info.get("name") or bundle_id
+    return (0 if is_browser else 1, label.lower(), bundle_id)
+
+
+def describe_counts(apps, overrides):
+    """返回 (生效数, 收录数, 显式关闭数)。"""
+    effective = effective_applications(apps, overrides)
+    enabled_count = sum(1 for value in effective.values() if value)
+    disabled_count = sum(
+        1
+        for bundle_id in apps
+        if bundle_id in overrides and not overrides[bundle_id]
+    )
+    return enabled_count, len(apps), disabled_count
 
 
 def plist_format(path):
@@ -227,22 +265,30 @@ def selected_paths(apps, effective):
 
 
 def apply_basebin(enabled, paths):
-    """把 enabled 与名单写到 basebin/config.plist 的两个键。
+    """把 enabled、UI 名单与 helper 名单写到 basebin/config.plist 的三个键。
 
-    名单为空按关闭处理。其余键原样保留。内容相同就不写，避免无谓地扰动
+    名单为空按关闭处理。关闭时 helper 名单也写空，于是每个进程都留在系统
+    自带的 WebKit 上。其余键原样保留。内容相同就不写，避免无谓地扰动
     launchdhook 的 mtime 缓存。
     """
     if not enabled or not paths:
         want_disable = True
         want_paths = []
+        want_helpers = []
     else:
         want_disable = False
         want_paths = list(paths)
+        want_helpers = helper_paths()
     data = read_plist(BASEBIN_CONFIG)
-    if data.get(DISABLE_KEY) is want_disable and list(data.get(SEARCH_KEY) or []) == want_paths:
+    if (
+        data.get(DISABLE_KEY) is want_disable
+        and list(data.get(SEARCH_KEY) or []) == want_paths
+        and list(data.get(HELPER_KEY) or []) == want_helpers
+    ):
         return False
     data[DISABLE_KEY] = want_disable
     data[SEARCH_KEY] = want_paths
+    data[HELPER_KEY] = want_helpers
     write_plist(BASEBIN_CONFIG, data)
     return True
 
@@ -269,94 +315,26 @@ def kill_cfprefsd():
     return True
 
 
-def describe_status():
-    parts = []
-    parts.append("覆盖目录在位" if os.path.isdir(OVERRIDE_DIR) else "覆盖目录缺失")
-    prefs = read_plist(MAIN_PREFS)
-    if prefs.get("enabled", True):
-        parts.append("已启用")
-    else:
-        parts.append("已关闭")
-    data = read_plist(BASEBIN_CONFIG)
-    paths = data.get(SEARCH_KEY) or []
-    parts.append("名单 %d 条路径" % len(paths))
-    apps = load_apps()
-    parts.append("已收录 %d 个应用" % len(apps))
-    return " · ".join(parts)
+def render_root_plist():
+    """固定入口 plist：整页交给偏好 bundle 渲染。
 
-
-def render_settings(apps, effective, status_text):
-    """生成单文件平铺设置页。
-
-    顶层 entry 只有 cell 与 label：带 bundle 会去 PreferenceBundles 找编译
-    产物，带 detail 会要求一个真实存在的控制器类，两者都会让详情页变成空页。
+    entry.bundle 一旦设置，Settings 就去找 PreferenceBundles 下同名的
+    编译产物并用它的控制器渲染整页，本文件的 items 不再被读取。
     """
-    post = NOTIFICATION
-    items = [
-        {"cell": "PSGroupCell"},
-        {
-            "cell": "PSSwitchCell",
-            "label": "启用 18.3 WebKit",
-            "defaults": MAIN_DOMAIN,
-            "key": "enabled",
-            "default": True,
-            "PostNotification": post,
-        },
-        {
-            "cell": "PSGroupCell",
-            "footerText": "关闭后所有应用回到系统 16.1。修改后需重新打开应用。",
-        },
-        {"cell": "PSGroupCell", "label": "网页请求"},
-        {
-            "cell": "PSSwitchCell",
-            "label": "Polyfills 接管网页请求",
-            "defaults": MAIN_DOMAIN,
-            "key": "polyfillsSchemeHijack",
-            "default": False,
-            "PostNotification": post,
-        },
-        {
-            "cell": "PSGroupCell",
-            "footerText": (
-                "开启后 Polyfills 接管 http/https。18.3 下会让 Safari 崩溃，"
-                "只在需要它补齐 JS API 时开启。"
-            ),
-        },
-        {
-            "cell": "PSGroupCell",
-            "label": "应用",
-            "footerText": (
-                "只勾选确实要用 18.3 的应用。浏览器必须勾选："
-                "界面走 16.1、渲染进程走 18.3 会跨代 IPC 崩溃。"
-            ),
-        },
-    ]
-    for bundle_id in sorted(apps, key=lambda key: sort_key(key, apps[key])):
-        info = apps[bundle_id]
-        items.append(
-            {
-                "cell": "PSSwitchCell",
-                "label": info.get("name") or bundle_id,
-                "defaults": APPS_DOMAIN,
-                "key": bundle_id,
-                "default": bool(effective.get(bundle_id, False)),
-                "PostNotification": post,
-            }
-        )
-    items.append({"cell": "PSGroupCell", "label": "状态", "footerText": status_text})
     return {
-        "entry": {"cell": "PSLinkCell", "label": TITLE},
-        "title": TITLE,
-        "items": items,
+        "entry": {
+            "cell": "PSLinkCell",
+            "bundle": "WebKitOverridePrefs",
+            "detail": "WKORootListController",
+            "label": TITLE,
+            "isController": True,
+        }
     }
 
 
 def refresh_settings_page():
-    """把当前状态渲染进设置页 plist。内容相同就不写。"""
-    apps = load_apps()
-    overrides = read_plist(APPS_PREFS)
-    effective = effective_applications(apps, overrides)
-    wanted = render_settings(apps, effective, describe_status())
+    """写入口 plist。内容相同就不写。"""
+    wanted = render_root_plist()
     current = read_plist(SETTINGS_PLIST)
     if current == wanted:
         return False

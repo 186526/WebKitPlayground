@@ -70,10 +70,19 @@ def pid_path(pid):
     return buffer.value.decode("utf-8", "replace")
 
 
+BUNDLE_SUFFIXES = (".app", ".appex")
+
+
 def bundle_of_executable(path):
+    """返回可执行文件所属的最内层包。
+
+    `X.app/PlugIns/Y.appex/Y` 返回 `Y.appex`，普通应用返回 `X.app`。取最内层
+    是必须的：只有扩展自己的 Info.plist 带它的 bundle id，落到宿主的 `.app`
+    上会把扩展的可执行路径和宿主的 bundle id 配成一条记录。
+    """
     parts = path.split("/")
     for index in range(len(parts) - 1, 0, -1):
-        if parts[index].endswith(".app"):
+        if parts[index].endswith(BUNDLE_SUFFIXES):
             return "/".join(parts[: index + 1])
     return None
 
@@ -92,8 +101,17 @@ def read_info(bundle_path):
     if not isinstance(executable, str) or not executable:
         log("跳过 %s：没有 CFBundleExecutable" % bundle_path)
         return None
-    name = info.get("CFBundleDisplayName") or info.get("CFBundleName") or bundle_id
-    return {"bundle_id": bundle_id, "name": name, "executable": executable}
+    display_name = info.get("CFBundleDisplayName") or info.get("CFBundleName") or bundle_id
+    is_browser = bundle_id in om.BROWSER_BUNDLES or any(
+        hint in display_name.lower() for hint in om.BROWSER_NAME_HINTS
+    )
+    return {
+        "bundle_id": bundle_id,
+        "name": display_name,
+        "executable": executable,
+        "displayName": display_name,
+        "isBrowser": is_browser,
+    }
 
 
 def path_variants(executable_path):
@@ -105,12 +123,15 @@ def path_variants(executable_path):
     return variants
 
 
-def add_app(apps, bundle_id, name, executable_path, source):
+def add_app(apps, info, executable_path, source):
+    bundle_id = info["bundle_id"]
     entry = apps.get(bundle_id)
     wanted = path_variants(executable_path)
     if entry is None:
         apps[bundle_id] = {
-            "name": name,
+            "name": info["displayName"],
+            "displayName": info["displayName"],
+            "isBrowser": info["isBrowser"],
             "path": executable_path,
             "paths": wanted,
             "source": source,
@@ -118,12 +139,17 @@ def add_app(apps, bundle_id, name, executable_path, source):
         return
     if source == "running" and entry.get("source") != "running":
         entry["source"] = source
-        entry["name"] = name
+        entry["name"] = info["displayName"]
+        entry["displayName"] = info["displayName"]
+        entry["isBrowser"] = info["isBrowser"]
         entry["path"] = executable_path
         entry["paths"] = wanted
         return
     if entry.get("source") == "running" and source != "running":
         return
+    entry["name"] = info["displayName"]
+    entry["displayName"] = info["displayName"]
+    entry["isBrowser"] = info["isBrowser"]
     for variant in wanted:
         if variant not in entry["paths"]:
             entry["paths"].append(variant)
@@ -144,36 +170,66 @@ def scan_running(apps):
         info = read_info(bundle)
         if info is None:
             continue
-        add_app(apps, info["bundle_id"], info["name"], path, "running")
+        add_app(apps, info, path, "running")
         found += 1
     log("运行中的进程命中 %d 个应用路径" % found)
 
 
-def collect_bundles(root, depth):
-    bundles = []
-    if not os.path.isdir(root):
-        return bundles
+def extensions_of(bundle_path):
+    """列出包内 PlugIns 下的 .appex，按路径排序。"""
+    plugin_dir = os.path.join(bundle_path, "PlugIns")
+    if not os.path.isdir(plugin_dir):
+        return []
     try:
-        first_level = sorted(os.listdir(root))
+        entries = sorted(os.listdir(plugin_dir))
+    except OSError as error:
+        log("无法读取 %s：%s" % (plugin_dir, error))
+        return []
+    return [
+        os.path.join(plugin_dir, entry)
+        for entry in entries
+        if entry.endswith(".appex")
+    ]
+
+
+def bundles_in(directory):
+    """directory 下一层的每个 .app 及它 PlugIns 里的 .appex。"""
+    try:
+        entries = sorted(os.listdir(directory))
+    except OSError as error:
+        log("无法读取 %s：%s" % (directory, error))
+        return []
+    found = []
+    for entry in entries:
+        if not entry.endswith(".app"):
+            continue
+        bundle = os.path.join(directory, entry)
+        found.append(bundle)
+        found.extend(extensions_of(bundle))
+    return found
+
+
+def collect_bundles(root, depth):
+    """depth 1 扫 root 下一层；depth 2 再进一层的容器目录。
+
+    两层都收录应用包内 PlugIns/*.appex，和运行中进程那边的识别口径保持
+    一致：扩展的可执行路径永远与扩展自己的 bundle id 成对出现。
+    """
+    if not os.path.isdir(root):
+        return []
+    if depth == 1:
+        return bundles_in(root)
+    bundles = []
+    try:
+        containers = sorted(os.listdir(root))
     except OSError as error:
         log("无法读取 %s：%s" % (root, error))
         return bundles
-    if depth == 1:
-        for entry in first_level:
-            if entry.endswith(".app"):
-                bundles.append(os.path.join(root, entry))
-        return bundles
-    for entry in first_level:
+    for entry in containers:
         container = os.path.join(root, entry)
         if not os.path.isdir(container):
             continue
-        try:
-            inner = sorted(os.listdir(container))
-        except OSError:
-            continue
-        for item in inner:
-            if item.endswith(".app"):
-                bundles.append(os.path.join(container, item))
+        bundles.extend(bundles_in(container))
     return bundles
 
 
@@ -185,8 +241,7 @@ def scan_root(apps, root, depth):
             continue
         add_app(
             apps,
-            info["bundle_id"],
-            info["name"],
+            info,
             logical_path(bundle) + "/" + info["executable"],
             "scan",
         )

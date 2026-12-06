@@ -167,34 +167,45 @@ Uninstalling restores that plist byte for byte from a baseline taken at install 
 - User-facing guide: [`docs/webkit-override.md`](docs/webkit-override.md)
 - Command-by-command runbook with pass/fail criteria: [`docs/webkit-override-agent.md`](docs/webkit-override-agent.md)
 
-Known issues with the override active: Chrome crashes, and Safari's share sheet
-stops working. Both are documented in the guides above.
+Known issue with the override active: Safari's share sheet stops working. Chrome
+and WeChat load the 18.3 tree in both their UI process and their WebContent
+helpers, and both stay up; a Chrome UI process measured on 2026-12-07 held two
+framework generations at once and had been running for 58 minutes. The share
+sheet failure is documented in the guide above.
 
 ## Version range probe site
 
-`pages/` holds a static site that maps a real `AppleWebKit/xxx` version to the
-iOS/iPadOS release range it shipped in, plus which of twelve JS and WASM features
-have source-level implementations in that range. The twelve probes form nine
-distinct feature vectors across the 64 tags. The site also lists the macOS
-releases that shipped each Safari version:
+`pages/` holds a static site that fingerprints a running engine and maps the
+result to a Safari / iOS / iPadOS range. The site ships 51 Safari versions and 51
+iOS versions from 9 to 27.3, and 63 runtime probes across JS, WebAssembly and
+DOM APIs. Feature data comes from `@mdn/browser-compat-data`:
 
 ```bash
-python3 pages/build-versions.py --repo /path/to/webkit > pages/versions.json
 bash packaging/publish-pages.sh            # dry run: prints the orphan commit sha
 bash packaging/publish-pages.sh --push     # force-pushes that commit to gh-pages
 ```
 
-`--repo` is required and has no default. The twelve probes read `Source/JavaScriptCore`
-files from each of the 64 `releases/Apple/*-iOS-*` tags. A source-level
-implementation does not mean the feature is enabled at runtime, and
-`AppleWebKit/605.1.15` is a frozen UA string that cannot be used to tell versions apart.
+Every probe reports three states: `true`, `false`, or `null` for "the object this
+probe needs does not exist in this engine, so no reading is possible". A `null`
+reading is skipped on both sides of the comparison, never folded to `false`. This
+matters on engines that predate `Iterator`, `Temporal` or `Float16Array`: a `false`
+there would look like a genuine capability gap.
+
+`pages/catalog.json` carries the reference table: `probes` describes the 63 probes,
+`safari` and `safariIos` each hold 51 rows with `version`, `webkit`, `releaseDate`,
+`status` and a `features` map. Adjacent versions with identical feature vectors are
+compressed into one segment before matching, which is why an exact hit usually
+names a range rather than a single version.
+
+The probe set was checked against a real device: an iPad Pro on iPadOS 16.1 ran the
+63 probes inside `JavaScriptCore` directly, and the 35 probes that do not need DOM
+APIs matched the iOS 16.0 through 16.3 rows with zero differences. iOS 15.6 differs
+by one probe (`toSorted`), iOS 16.4 by four.
 
 The macOS column comes from `pages/macos-availability.json`, which is transcribed
 by hand from the Safari release notes on `developer.apple.com` and quoted verbatim.
-`--macos` points at a different file when needed. One Safari version ships on up to
-three macOS majors at once (Safari 16.1 covers Big Sur, Monterey and Ventura), so
-the column lists platforms instead of a range. Safari 15.1 and 15.3 have no entry in
-Apple's release-note index, so those rows carry no macOS mapping rather than a guess.
+One Safari version ships on up to three macOS majors at once (Safari 16.1 covers Big
+Sur, Monterey and Ventura), so the column lists platforms instead of a range.
 
 ## Troubleshooting
 

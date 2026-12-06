@@ -1,6 +1,6 @@
 # 18.3 WebKit 覆盖层
 
-这个包把 iOS 18.3 的 `WebKit.framework`、`WebCore.framework`、`JavaScriptCore.framework` 等五套框架放到 `/var/jb/Library/WebKitOverride`，再借助 `launchdhook` 的 `UISearchPathProcesses` 名单，让指定的应用在启动时优先加载 18.3 的框架。界面的其余部分仍是系统的 16.1。
+这个包把 iOS 18.3 的 `WebKit.framework`、`WebCore.framework`、`JavaScriptCore.framework` 等五套框架放到 `/var/jb/Library/WebKitOverride`，再借助 `launchdhook` 的 `UISearchPathProcesses` 名单，让应用在启动时优先加载 18.3 的框架。默认全部应用启用，只有被显式停用的应用才回退到系统 16.1。界面的其余部分仍是系统的 16.1。
 
 包装后被 `dpkg` 管理，可在设置里按应用开关，卸载会把第三方文件逐字节还原。
 
@@ -22,9 +22,11 @@ ssh mobile@<设备地址> 'sudo dpkg -i /tmp/net.sunoaki.webkit-override_1.0.0_i
 
 | 开关 | 作用 | 默认 |
 | --- | --- | --- |
-| 启用 18.3 WebKit | 总开关。关闭后写入 `DisableJBFrameworkPath=true` 并清空名单，所有应用回到 16.1 | 开 |
-| Polyfills 接管网页请求 | 让 Polyfills 接管 `http`/`https`。18.3 下会让 Safari 崩溃 | 关 |
-| 每个应用一行 | 该应用是否加载 18.3 框架 | 浏览器开，其它关 |
+| 启用 18.3 WebKit | 总开关。停用后写入 `DisableJBFrameworkPath=true` 并清空名单，所有应用回到 16.1 | 启用 |
+| Polyfills 接管网页请求 | 让 Polyfills 接管 `http`/`https`。18.3 下会让 Safari 崩溃 | 停用 |
+| 每个应用一行 | 启用或停用该应用加载 18.3 框架 | 全部启用 |
+
+默认全部应用启用，只有被显式停用的应用才回退到系统 16.1。`UISearchPathProcesses` 为空等于关闭：`apply_basebin` 写入 `DisableJBFrameworkPath=true`，所有应用一律回到 16.1。
 
 改完开关需要重新打开对应应用。已经运行的应用不会中途换框架。
 
@@ -37,9 +39,14 @@ ssh mobile@<设备地址> 'sudo dpkg -i /tmp/net.sunoaki.webkit-override_1.0.0_i
 | 键 | 关闭时 | 开启时 |
 | --- | --- | --- |
 | `DisableJBFrameworkPath` | `true` | `false` |
-| `UISearchPathProcesses` | 空数组 | 勾选应用的绝对路径 |
+| `UISearchPathProcesses` | 空数组 | 默认全量名单，约 400 条绝对路径 |
+| `WebKitHelperProcesses` | 空数组 | 四个 WebKit helper 的真身路径 |
 
-`launchdhook` 在每个进程 spawn 时读这两个键，决定是否把 `/var/jb/Library/WebKitOverride` 插进 `DYLD_FRAMEWORK_PATH`。改动对下一次 spawn 生效，正在运行的进程不受影响。
+`WebKitHelperProcesses` 与 `UISearchPathProcesses` 各自独立：`systemhook` 只给这份名单里的 helper 注入框架搜索路径。UI 进程不在 UI 名单里时，它的 helper 也不在 helper 名单里，两端都跑系统自带的 WebKit，跨代 IPC 不会发生。写这份名单的是 `override_merge.apply_basebin()`，条目用 `realpath` 展开成 preboot 下 procursus 目录里的实际路径；`systemhook` 比较的是从 `/WebKit.framework/XPCServices/` 起的尾部，所以 launchd 从 `/System/Library`、cryptex 副本或 procursus 目录解析同一个 helper 都能命中。
+
+名单现在是「默认全量」：`default_for()` 恒为真，`apps` 偏好域只存被显式停用的 bundle id，缺键即跟随默认（启用），所以 `UISearchPathProcesses` 收录全部约 209 个应用、每个应用带 `/var` 与 `/private/var` 两种前缀，合计约 400 条。`launchdhook` 在每个进程 spawn 时读这两个键，决定是否把 `/var/jb/Library/WebKitOverride` 插进 `DYLD_FRAMEWORK_PATH`。改动对下一次 spawn 生效，正在运行的进程不受影响。
+
+名单为空等于全部回到系统 16.1：此时 `webkit-override-status` 的运行状态显示「已停用（全部回到系统 16.1）」，而不是「正常生效」。
 
 ## 名单里的路径是两种前缀
 
@@ -51,7 +58,7 @@ ssh mobile@<设备地址> 'sudo dpkg -i /tmp/net.sunoaki.webkit-override_1.0.0_i
 sudo /var/jb/usr/libexec/sunoaki/webkit-override-status
 ```
 
-输出里每个应用下列出候选路径，标记「命中」的那一行就是 `launchdhook` 实际收到的字符串。全是「未列」说明该应用没被勾选。
+输出里每个应用下列出候选路径，标记「命中」的那一行就是 `launchdhook` 实际收到的字符串。全是「未列」说明该应用被停用了。
 
 ## 卸载
 
@@ -132,11 +139,15 @@ sudo launchctl print system | sed -n '/environment = {/,/}/p'
 
 ## 已知问题
 
-**Chrome 在混代状态下崩溃。** 18.3 框架在 Chrome 的 UI 进程里与 16.1 宿主并存时，`/System` 与覆盖目录各有一份 `WebKit.framework` 和 `WebCore.framework`。2026-12-06 20:04 的读数就是这种形态：Chrome 的 `image list` 里 `[20] /System/Library/Frameworks/WebKit.framework/WebKit` 与 `[891] .../procursus/Library/Frameworks/WebKit.framework/WebKit` 同时存在。同一时刻它的 WebContent helper 全部来自覆盖目录，所以「helper 用上了 18.3」与「UI 进程混代」是两件事，不要用前者证明后者不成立。
+**Chrome 的 UI 进程混代，但不再崩溃。** 18.3 框架在 Chrome 的 UI 进程里与 16.1 宿主并存：`/System` 与覆盖目录各有一份 `WebKit.framework`、`WebCore.framework`、`JavaScriptCore.framework`。2026-12-07 00:59 的读数就是这种形态，`image list` 里 `[20] /System/Library/Frameworks/WebKit.framework/WebKit` 与 `[891] .../procursus/Library/Frameworks/WebKit.framework/WebKit` 同时存在，同一进程已经连续运行 58 分钟。同一时刻它的 WebContent helper 全部来自覆盖目录，所以「helper 用上了 18.3」与「UI 进程混代」是两件事，不要用前者证明后者不成立。混代本身不是崩溃的充分条件。
 
-**Safari 共享按钮失效。** 分享面板走的那条路径在 18.3 下抛 `doesNotRecognizeSelector`。这是混代的另一种表现：选择器在 16.1 的宿主里有、在 18.3 里没有。取证方法见 `webkit-override-agent.md` 的「共享按钮失效怎么取证」。
+**Safari 共享按钮失效与混代同源。** 分享面板运行在 Safari 的 UI 进程里，不在 helper 里。该进程在覆盖生效时同时注册两代实现：2026-12-06 实测，一个 dlopen 了两代框架的进程里 dyld 报出 346 个类重复注册，按框架分布是 `WebKitLegacy` 216 个、`WebCore` 89 个、`libwebrtc` 31 个、`JavaScriptCore` 10 个，原话是 `One of the two will be used. Which one is undefined.`。
 
-**`uiopen` 的 Chrome URL scheme 不导航。** 用 `uiopen "googlechrome://open?url=..."` 拉起 Chrome 时进程会起来，但页面不请求目标地址。2026-12-06 在覆盖开启与关闭两种状态下都复现，所以这是 scheme 处理的问题，与覆盖层无关。验证 Chrome 的页面渲染只能由人在地址栏输入。
+分享路径本身没有 ABI 差异：16.1 与 18.3 的 `WKShareSheet` 各 8 个与 9 个方法，`presentWithParameters:inRect:completionHandler:` 的类型编码逐字符相同，18.3 多出的 `presentWithParameters:resultListener:` 在 16.1 路径上用不到。Safari 的分享入口是 `_SFActivityViewController`，真实签名是四参数的 `initWithActivityItems:applicationActivities:sharingURL:sourceURL:`，两参数版本不存在。因此结论是类注册冲突导致的绑定不确定，不是协议不兼容。
+
+判据：在目标进程里 `grep -c "implemented in both"` 应为 0，非 0 即混代。
+
+**命令行导航要用对 scheme。** `uiopen "googlechrome://open?url=..."` 只拉起 Chrome 而不导航，那不是 Chrome 的 scheme 格式；正确写法是 `googlechrome://<host>:<port>/<path>`（去掉 `http://`）。Safari 用 `com-apple-mobilesafari-tab:http://<host>:<port>/<path>`（保留 `http://`）。两条 2026-12-06 21:01 实测都能触发真实导航。
 
 ## 相关文件
 

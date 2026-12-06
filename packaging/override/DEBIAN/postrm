@@ -34,7 +34,7 @@ restore_basebin() {
       say "已从基线还原 $CONFIG"
       return 0
     fi
-    say "基线校验失败（期望 $expected 实得 $actual），改为只删本包写过的两个键"
+    say "基线校验失败（期望 $expected 实得 $actual），改为只删本包写过的三个键"
   fi
   "$PY" - "$CONFIG" <<'PYEOF'
 import os, plistlib, sys
@@ -44,7 +44,7 @@ if not os.path.exists(path):
 with open(path, "rb") as handle:
     data = plistlib.load(handle)
 changed = False
-for key in ("UISearchPathProcesses", "DisableJBFrameworkPath"):
+for key in ("UISearchPathProcesses", "WebKitHelperProcesses", "DisableJBFrameworkPath"):
     if key in data:
         del data[key]
         changed = True

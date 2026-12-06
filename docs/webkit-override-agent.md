@@ -19,7 +19,7 @@ bash packaging/build-override-deb.sh
 
 **判据**：退出码 0，末行打印 `包：.../artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb`。
 
-**失败处置**：脚本十步都带断言，失败时会打印是哪一步。第 1 步失败说明 `packaging/shim/BrowserEngineCore` 与 `artifacts/jsc-jit-fix/bec/BrowserEngineCore` 不一致，不要改期望值，先查哪边被改动过。第 8 步失败说明包内路径集合与预期列表不符，读脚本里那 13 条预期并逐项对照 `dpkg-deb -c` 的输出。
+**失败处置**：脚本十步都带断言，失败时会打印是哪一步。第 1 步失败说明 `packaging/shim/BrowserEngineCore` 与 `artifacts/jsc-jit-fix/bec/BrowserEngineCore` 不一致，不要改期望值，先查哪边被改动过。第 8 步失败说明包内路径集合与预期列表不符，读脚本里的预期列表并逐项对照 `dpkg-deb -c` 的输出；这份列表当前是 15 条（旧版为 13 条，新增了 `WebKitOverridePrefs.bundle` 与其 `Info.plist` 两项）。
 
 ## 二、隔离根回归
 
@@ -29,14 +29,14 @@ bash packaging/test-override-deb.sh
 
 脚本会 `exec unshare -r -m` 把自己放进用户命名空间，把案例根 bind mount 到 `/mnt` 与 `/var`，每次 `dpkg` 调用都用 `--root=/mnt --force-script-chrootless`。
 
-**判据**：退出码 0，末行 `失败 0 项`，`pass` 计数 38。
+**判据**：退出码 0，末行 `失败 0 项`，断言总数以脚本输出为准。断言数随脚本改动变化，当前与旧版（38 项）不同，直接读输出里的 `pass` 行数。
 
 ```bash
 bash packaging/test-override-deb.sh 2>&1 | tail -1     # 必须是 失败 0 项
 echo "退出码 $?"                                        # 必须是 0
 ```
 
-**失败处置**：`pipefail` 下 `cmd | grep -q` 会让左侧收到 SIGPIPE 返回 141，检查项会误报。脚本里的状态检查已经改成命令替换，新增检查时照 `dpkg_status` 的写法。只有 38 项全通过才算回归通过；数 `pass` 行数会把中途截断误判成通过。
+**失败处置**：`pipefail` 下 `cmd | grep -q` 会让左侧收到 SIGPIPE 返回 141，检查项会误报。脚本里的状态检查已经改成命令替换，新增检查时照 `dpkg_status` 的写法。只有全部检查项通过才算回归通过；数 `pass` 行数会把中途截断误判成通过。
 
 ## 三、装到设备
 
@@ -79,9 +79,9 @@ done
 ssh mobile@<设备地址> 'echo "$IPAD_SUDO_PASSWORD" | sudo -S -p "" /var/jb/usr/libexec/sunoaki/webkit-override-status'
 ```
 
-**判据**：`总开关：开`、`DisableJBFrameworkPath：False`、`名单条目数` 大于 0、目标应用下有标「命中」的行。
+**判据**：`总开关：开`、`运行状态：正常生效`、`DisableJBFrameworkPath：False`、`名单条目数` 大于 0、目标应用下有标「命中」的行。这里列出的应用数约 209 是默认值，不是异常：默认全部应用启用，`apps.json` 里全部应用都会进名单，每个应用带两种前缀，名单条目数因此约 400。
 
-**失败处置**：`DisableJBFrameworkPath：True` 而设置页里总开关是开的，说明守护进程没读到偏好。先查 `launchctl print` 的 pid，再查偏好文件是否存在、属主是否 `mobile`。名单条目数为 0 但应用已勾选，读 `apps.json` 里该应用的 `paths` 数组，为空说明扫描没找到它。
+**失败处置**：`DisableJBFrameworkPath：True` 而设置页里总开关是开的，说明守护进程没读到偏好，或者所有应用都被显式停用导致名单为空。先查 `launchctl print` 的 pid，再查偏好文件是否存在、属主是否 `mobile`，最后看 `webkit-override-status` 的「显式关闭」数是否等于收录应用数。名单条目数为 0 但应用已启用，读 `apps.json` 里该应用的 `paths` 数组，为空说明扫描没找到它。
 
 改 `basebin/config.plist` 对下一次 spawn 生效，**不需要重启，也不需要重新越狱**。**绝不要覆盖 `/var/jb/basebin/` 下的任何二进制**：那些文件的 cdhash 在 `basebin.tc` 里，换掉内容会让每个新进程在 dyld 阶段被 `SIGKILL`，连 `sshd` 都起不来。
 
@@ -95,13 +95,16 @@ python3 -m http.server 8125 --bind 0.0.0.0 --directory /path/to/probe
 ```
 
 ```bash
-# 设备侧：Chrome 可以从命令行导航，Safari 不行
-ssh mobile@<设备地址> 'uiopen "googlechrome://open?url=http://<主机地址>:8125/p"'
+# 设备侧：两个浏览器都要用各自的 scheme，URL 格式不同
+ssh mobile@<设备地址> 'uiopen "googlechrome://<主机地址>:8125/p"'
+ssh mobile@<设备地址> 'uiopen "com-apple-mobilesafari-tab:http://<主机地址>:8125/p"'
 ```
+
+Chrome 的写法必须去掉 `http://` 前缀（官方规则是把 scheme 替换成 `googlechrome`／`googlechromes`）；`googlechrome://open?url=...` 不是它的格式，只会拉起进程不发导航。Safari 的写法必须保留完整 `http://`。
 
 **判据**：服务端日志收到四项全 `true`。16.1 上四项全 `false`，18.3 上四项全 `true`；收到四个 `true` 才算覆盖生效。
 
-**失败处置**：`uiopen --url` 一律把 URL 交给 Chrome，Safari 拿不到。验证 Safari 只能由人在地址栏手工输入。直接 `exec` 浏览器只得到没有页面的 UI 进程，helper 数为 0 不能当作覆盖失效。收到 `CriOS/137` 说明请求来自 Chrome WebView；`Version/11.1.1 Safari/605.1.15` 才是 Safari。**2026-12-06 在这台设备上 `uiopen "googlechrome://open?url=..."` 只拉起了 Chrome、没有触发导航**，覆盖开启与关闭两种状态都复现，与服务端日志为空一致。这条路径不可用时，改用下面两条不需要页面的判据。
+**失败处置**：`uiopen --url` 单独使用时 URL 交给 Chrome。收到 `CriOS/137` 说明请求来自 Chrome WebView；`Version/16.1 Safari/605.1.15` 才是 Safari。直接 `exec` 浏览器只得到没有页面的 UI 进程，helper 数为 0 不能当作覆盖失效。2026-12-06 21:01 两条命令各跑一次，Safari 与 Chrome 的页面都完成了渲染与 WASM 执行。
 
 ### 不需要页面的两条判据
 
@@ -251,6 +254,52 @@ bash packaging/publish-pages.sh --push     # 推 gh-pages
 **失败处置**：`--repo` 指向非仓库或空目录时退出码 1 并打印「找不到 `releases/Apple/*-iOS-*` tag」。`webkitVersion` 出现 `null` 说明该 tag 的 `Version.xcconfig` 换了位置：16.3 及更早在 `Source/JavaScriptCore/Configurations/`，16.4 及以后在仓库根的 `Configurations/`；两条路径都读不到时才会是 `null`。
 
 `--push` 会 `git push --force` 到 `origin` 的 `gh-pages`。没有用户明确指示不要跑这一条。
+
+## 十二、偏好 bundle 由设备编译
+
+设置面板从「daemon 生成的平铺 plist」改成了「固定入口 plist + 偏好 bundle `WebKitOverridePrefs.bundle`」。入口 plist 顶层只有 `entry` 一个键（`cell=PSLinkCell`、`bundle=WebKitOverridePrefs`、`detail=WKORootListController`、`isController=True`），四页由 bundle 里的 ObjC 控制器渲染：
+
+- L1 `WKORootListController`：运行状态、生效数量、总开关、管理应用列表入口、Polyfills 开关、诊断入口、重置设置。
+- L2-A `WKOAppListController`：搜索、显示范围（全部应用／仅停用／仅浏览器）、浏览器优先加 A–Z 分组，点行进 L3。
+- L3 `WKOAppDetailController`：单应用开关、「恢复默认」删键、包名、默认策略、名单命中、实际状态。
+- L2-B `WKODiagnosticsController`：覆盖目录、JIT 与 WASM 自动生效、收录应用数、名单路径条数、框架屏蔽、请求头注入。
+
+### 为什么主机与 CI 编不出来
+
+缺的是 iOS SDK 与 ObjC 头文件，不是链接器问题。本机 `find / -maxdepth 4 -name "iPhoneOS*.sdk"` 没有任何结果，`clang -target arm64-apple-ios16.0 -isysroot /var/jb/usr/share/SDKs/iPhoneOS.sdk` 因此找不到 `Foundation` 与 `UIKit` 的头文件。`packaging/override/prefs/` 的源码只依赖 `UIKit` 与 `Foundation`，不用 `Preferences.framework`（设备的 SDK 里也没有这个框架），所以控制器基类必须在源码里裸声明。
+
+### 唯一编译命令
+
+```bash
+clang -target arm64-apple-ios16.0 -dynamiclib \
+  -isysroot /var/jb/usr/share/SDKs/iPhoneOS.sdk \
+  -O1 -fobjc-arc \
+  -framework Foundation -framework UIKit \
+  -Wl,-undefined,dynamic_lookup \
+  -o WebKitOverridePrefs \
+  WKOPrefsModel.m WKORootListController.m WKOAppListController.m \
+  WKOAppDetailController.m WKODiagnosticsController.m
+```
+
+源码位于 `packaging/override/prefs/`，产物 `packaging/override/prefs/WebKitOverridePrefs` 提交进仓库。这个目录与 `build-on-device.sh` 是打包资产的组成部分，由同一条交付链提供：若检出里还没有这个目录，`build-override-deb.sh` 第 1b 步会以「缺少 `packaging/override/prefs/<文件>`」失败，这是打包脚本尚未落地的表现，不是设备问题。
+
+### 产物形态的实测判据
+
+设备上 8 个能在设置里加载的偏好 bundle 全部是 **arm64e**，且都是 **fat**（两条切片，`cpusubtype` 分别为 `0x0` 与 `0x80000002`），**都带 `LC_CODE_SIGNATURE`**。拿 `PolyfillsPreferences` 逐字节读过头：magic 是 `0xcafebabe`，两条切片 `cputype` 都是 `0x0100000c`。
+
+`-bundle` 也成立：主 agent 的实验产物 `wkoexp.bundle` 是 arm64 thin、`filetype = 8`（`MH_BUNDLE`），同样出现在设置里并能跳子页。所以「没有 `MH_BUNDLE` 先例」这条旧说法是错的。
+
+据此，`build-override-deb.sh` 第 5 步只断言两条实证成立的属性：`cputype` 属于 arm64 家族（`0x0100000c` 或 `0x0200000c`），`filetype` 是 6 或 8。**不检查 `LC_CODE_SIGNATURE`**：真实可加载的产物带签名，检查它会把正确产物判失败。
+
+签名与能否被 `Preferences` 的 `dlopen` 接受，只能在设备上打开设置页验证，任何主机侧断言都不能替代。
+
+### `expected-sha256` 的更新方式
+
+跑一次 `bash packaging/override/prefs/build-on-device.sh`：脚本负责 scp 源码到设备、在设备上按上面的命令编译、把产物回传、再重算 `expected-sha256`。不要手工填这个哈希。
+
+### CI 只能校验哈希
+
+`packaging/build-override-deb.sh` 第 1b 步比对 `expected-sha256`，不一致就 `die`。CI 没有 iOS SDK，编不出 bundle，只能确认提交进仓库的产物与记录的哈希一致。
 
 ## 判据速查
 

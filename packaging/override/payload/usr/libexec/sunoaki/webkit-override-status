@@ -12,6 +12,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import override_merge as om
 
 
+def running_state(data):
+    """按覆盖目录与 DisableJBFrameworkPath 判定运行状态，不看主偏好。"""
+    if not os.path.isdir(om.OVERRIDE_DIR):
+        return "目录缺失"
+    if data.get(om.DISABLE_KEY):
+        return "已停用（全部回到系统 16.1）"
+    return "正常生效"
+
+
 def main():
     data = om.read_plist(om.BASEBIN_CONFIG)
     listed = data.get(om.SEARCH_KEY) or []
@@ -20,11 +29,18 @@ def main():
     overrides = om.read_plist(om.APPS_PREFS)
     effective = om.effective_applications(apps, overrides)
     enabled = om.read_plist(om.MAIN_PREFS).get("enabled", True)
+    enabled_count, app_count, disabled_count = om.describe_counts(apps, overrides)
 
     print("总开关：%s" % ("开" if enabled else "关"))
+    print("运行状态：%s" % running_state(data))
     print("DisableJBFrameworkPath：%s" % data.get(om.DISABLE_KEY, "(缺键)"))
     print("名单条目数：%d" % len(listed))
-    print("应用数：%d，生效勾选：%d" % (len(apps), sum(1 for v in effective.values() if v)))
+    helpers = data.get(om.HELPER_KEY) or []
+    print("helper 名单条目数：%d，应为 %d" % (len(helpers), len(om.helper_paths())))
+    print(
+        "应用数：%d，生效：%d，显式关闭：%d"
+        % (app_count, enabled_count, disabled_count)
+    )
     print("")
     for bundle_id in sorted(apps, key=lambda key: om.sort_key(key, apps[key])):
         info = apps[bundle_id]

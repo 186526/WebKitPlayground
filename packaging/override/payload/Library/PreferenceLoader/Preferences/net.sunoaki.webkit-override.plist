@@ -4,81 +4,16 @@
 <dict>
 	<key>entry</key>
 	<dict>
+		<key>bundle</key>
+		<string>WebKitOverridePrefs</string>
 		<key>cell</key>
 		<string>PSLinkCell</string>
+		<key>detail</key>
+		<string>WKORootListController</string>
+		<key>isController</key>
+		<true/>
 		<key>label</key>
 		<string>WebKit 覆盖</string>
 	</dict>
-	<key>items</key>
-	<array>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>net.sunoaki.webkit-override/preferencesChanged</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>net.sunoaki.webkit-override</string>
-			<key>key</key>
-			<string>enabled</string>
-			<key>label</key>
-			<string>启用 18.3 WebKit</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>关闭后所有应用回到系统 16.1。修改后需重新打开应用。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>网页请求</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>net.sunoaki.webkit-override/preferencesChanged</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>net.sunoaki.webkit-override</string>
-			<key>key</key>
-			<string>polyfillsSchemeHijack</string>
-			<key>label</key>
-			<string>Polyfills 接管网页请求</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>开启后 Polyfills 接管 http/https。18.3 下会让 Safari 崩溃，只在需要它补齐 JS API 时开启。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>只勾选确实要用 18.3 的应用。浏览器必须勾选：界面走 16.1、渲染进程走 18.3 会跨代 IPC 崩溃。</string>
-			<key>label</key>
-			<string>应用</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>尚未扫描</string>
-			<key>label</key>
-			<string>状态</string>
-		</dict>
-	</array>
-	<key>title</key>
-	<string>WebKit 覆盖</string>
 </dict>
 </plist>
