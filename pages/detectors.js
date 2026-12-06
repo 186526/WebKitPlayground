@@ -7,7 +7,8 @@
    语义见 index.html 的 Methodology 第 3 条。
 
    仍会产生合法 null 的项里，cssPositionTry 需要 DOM 里的 CSS.supports 才能判定，
-   wasm 系列要先用 WebAssembly 构造函数建出被测模块，没有 WebAssembly 就没有可观测对象。
+   wasm 系列要先用 WebAssembly 构造函数建出被测模块，没有 WebAssembly 就没有可观测对象；
+   intlSupportedValuesOf 与 durationFormat 用 guarded，在 Intl 不存在时记 null。
 
    在浏览器页面里 document 一定存在，web 组探针全部可观测。
    在无 DOM 的裸引擎（node、devicectl 里的 JavaScriptCore）里跑时，

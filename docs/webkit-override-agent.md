@@ -235,8 +235,10 @@ unshare -r -m bash -c '
 cd WebKitPlayground
 python3 pages/build-versions.py --repo /path/to/webkit > pages/versions.json
 bash packaging/publish-pages.sh            # dry-run，只打印 sha
-bash packaging/publish-pages.sh --push     # 推 gh-pages
+PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push     # 推 gh-pages
 ```
+
+`PAGES_REMOTE` 默认是 `origin`；本仓库的 `origin` 是 HTTPS 且缺 workflow scope，推送会失败，所以这里显式指定 `sshpush`。
 
 **判据**：`versions.json` 的 `source.tags` 是 64，`versions` 里没有 `webkitVersion` 为 `null` 的条目。
 
@@ -253,7 +255,7 @@ bash packaging/publish-pages.sh --push     # 推 gh-pages
 
 **失败处置**：`--repo` 指向非仓库或空目录时退出码 1 并打印「找不到 `releases/Apple/*-iOS-*` tag」。`webkitVersion` 出现 `null` 说明该 tag 的 `Version.xcconfig` 换了位置：16.3 及更早在 `Source/JavaScriptCore/Configurations/`，16.4 及以后在仓库根的 `Configurations/`；两条路径都读不到时才会是 `null`。
 
-`--push` 会 `git push --force` 到 `origin` 的 `gh-pages`。没有用户明确指示不要跑这一条。
+`--push` 会 `git push --force` 到 `$PAGES_REMOTE`（默认 `origin`）的 `gh-pages`；本仓库的 `origin` 是 HTTPS 且缺 workflow scope，必须用 `sshpush`。没有用户明确指示不要跑这一条。
 
 ## 十二、偏好 bundle 由设备编译
 
