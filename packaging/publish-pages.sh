@@ -15,7 +15,9 @@ BRANCH=gh-pages
 
 [ -d "$PAGES" ] || { echo "缺目录：$PAGES" >&2; exit 1; }
 [ -f "$PAGES/index.html" ] || { echo "缺文件：$PAGES/index.html" >&2; exit 1; }
-[ -f "$PAGES/versions.json" ] || { echo "缺文件：$PAGES/versions.json" >&2; exit 1; }
+[ -f "$PAGES/catalog.json" ] || { echo "缺文件：$PAGES/catalog.json" >&2; exit 1; }
+[ -f "$PAGES/detectors.js" ] || { echo "缺文件：$PAGES/detectors.js" >&2; exit 1; }
+[ -f "$PAGES/matcher.js" ] || { echo "缺文件：$PAGES/matcher.js" >&2; exit 1; }
 
 push=0
 case "${1:-}" in

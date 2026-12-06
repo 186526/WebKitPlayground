@@ -250,7 +250,7 @@ ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documen
 
 **本节读数取自 05:09–05:30 的 live 文件（`170544 / 2fca4e5f…`，对应 `f36bf4f` 那版源码），05:30 已回滚，不是设备当前 live 文件的读数。** 当前的 live 文件是安装前的备份，见第 5.2 节的状态表。
 
-装好之后重启一次 Chrome（`killall -9 Chrome`，再 `uiopen "googlechrome://open?url=http://127.0.0.1/"`），因为已在运行的进程里那份 dylib 是旧的、构造函数不会再跑一遍；随后读 plist。2026-12-03 05:15 的 `com.websafe.idevice.plist` 原文（`bundleId = com.google.chrome.ios`，`timestamp = 1796246133`，`chainLoaded = 7`，`chainStopped = 0`）：
+装好之后重启一次 Chrome（`killall -9 Chrome`，再 `uiopen "googlechrome://127.0.0.1/"`），因为已在运行的进程里那份 dylib 是旧的、构造函数不会再跑一遍；随后读 plist。2026-12-03 05:15 的 `com.websafe.idevice.plist` 原文（`bundleId = com.google.chrome.ios`，`timestamp = 1796246133`，`chainLoaded = 7`，`chainStopped = 0`）：
 
 | index | path | loaded | images | uuid |
 | --- | --- | --- | --- | --- |

@@ -322,7 +322,7 @@ ls -A /var/jb/basebin/.fakelib | wc -l
 
 ## 八、未验证项
 
-1. **浏览器派生的 helper 是否走第四节那三条路径。** 那条崩溃报告的 `parentProc=zsh`，是手工 exec。要证明，需要在 Chrome 打开页面的瞬间对派生的 helper 取 `comm` 与 `image list`；本文没有做到，因为 Chrome 的导航在本轮没有产生可见的 WebContent 生命周期变化（`uiopen "googlechrome://open?url=…"` 返回 0 但页面没有加载）。这一条不影响第 3.1、3.2 的读数（helper 只加载 `/System` 是直接观测），只影响「失败点是哪三条路径」的归因。
+1. **浏览器派生的 helper 是否走第四节那三条路径。** 那条崩溃报告的 `parentProc=zsh`，是手工 exec。要证明，需要在 Chrome 打开页面的瞬间对派生的 helper 取 `comm` 与 `image list`；本文没有做到，因为当时用的 `uiopen "googlechrome://open?url=…"` 并非 Chrome 的 scheme 格式（正确写法是 `googlechrome://<host>/<path>`，去掉 `http://`），页面根本没有发起请求。这一条不影响第 3.1、3.2 的读数（helper 只加载 `/System` 是直接观测），只影响「失败点是哪三条路径」的归因。
 2. **`.fakelib` 重建后 GPU 是否只需十三条目。** 2026-11-30 的实测是八条二进制加五个 `Info.plist` 后 GPU 存活，`CHANNEL_ENTRIES` 现在是十三条。这个拆法有据：`09749a2`（11-27）的八条里已含 `libWebKitSwift.dylib`，`05e94c8`（11-30）再加五个 `Info.plist` 得到十三，即 13 = 8 + 5。没有独立验证十三条目足以让今天这个形态的 GPU 存活。
 3. **非 GPU helper 的沙盒是否同样只放行 `/System` 与 `/usr/lib`。** WebContent 与 Networking 的 profile 没有在本轮复读；`../../build-state.md` 只记了 GPU 的。
 4. **`/var/jb` 树下今天是否仍有可执行的 `.xpc` stub。** 本文没有这条读数，而且现有证据与「stub 已不在」相反：12-02 12:59 的还原只重写 `/var/jb/basebin/` 下的路径（`../../docs/ios16-basebin-persistence-20261202.md:28-39`），那五个 `.xpc` 在 `/var/jb/Library/Frameworks/` 下，两处目录树不同；§2.2 读数里 `/var/jb/.../WebKit.framework/WebKit` 今天仍被映射进 Chrome（索引 908）。3.3 节据此只保留「stub 不在」这个假设，未当结论。核实命令：`ls -l /var/jb/Library/Frameworks/WebKit.framework/XPCServices/*/*`，看五个 `.xpc` 里的可执行文件是否存在、是否可执行、签名是否还在；再对该路径跑一次 `SystemLibraryTreeState` 的键匹配。
