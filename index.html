@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebKit 版本区间探测</title>
+<style>
+  :root {
+    --bg: #fbfbfa;
+    --fg: #1c1c1a;
+    --muted: #6b6b66;
+    --line: #e2e2dd;
+    --on: #14663f;
+    --on-bg: #e6f3ec;
+    --off: #8a8a84;
+    --warn: #8a5a00;
+    --warn-bg: #fdf3dd;
+    --card: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a;
+      --fg: #ecece8;
+      --muted: #9a9a94;
+      --line: #2e2e33;
+      --on: #6fd39c;
+      --on-bg: #1d2f26;
+      --off: #77776f;
+      --warn: #e0b464;
+      --warn-bg: #2c2415;
+      --card: #1c1c21;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto;
+    padding: 2rem 1.25rem 5rem;
+    max-width: 62rem;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  }
+  h1 { font-size: 1.6rem; margin: 0 0 .4rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.1rem; margin: 2.4rem 0 .6rem; }
+  h3 { font-size: .95rem; margin: 1.6rem 0 .5rem; color: var(--muted); font-weight: 600; }
+  p { margin: .5rem 0; }
+  code { font-size: .92em; }
+  .lead { color: var(--muted); margin-bottom: 1.6rem; }
+  .note {
+    border-left: 3px solid var(--line);
+    padding: .1rem 0 .1rem .9rem;
+    color: var(--muted);
+    margin: 1.2rem 0;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: .6rem;
+    padding: 1.2rem 1.25rem 1.3rem;
+  }
+  .headline {
+    font-size: 1.35rem;
+    font-weight: 650;
+    line-height: 1.35;
+    margin: .1rem 0 .35rem;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.01em;
+  }
+  .sub { color: var(--muted); font-size: .92rem; margin: 0; }
+  .facts {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: .4rem 1rem;
+    font-size: .92rem;
+    margin: 1rem 0 0;
+  }
+  .facts dt { color: var(--muted); white-space: nowrap; }
+  .facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .flag { border-radius: .3rem; padding: .05rem .4rem; font-size: .85rem; }
+  .flag.warn { background: var(--warn-bg); color: var(--warn); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; word-break: break-all; }
+  .ok { color: var(--on); }
+  .bad { color: var(--warn); }
+  .probe-input {
+    display: flex;
+    gap: .6rem;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 1.2rem 0 .4rem;
+  }
+  input[type="text"] {
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    padding: .5rem .7rem;
+    border: 1px solid var(--line);
+    border-radius: .4rem;
+    background: transparent;
+    color: inherit;
+    min-width: 16rem;
+  }
+  input[type="text"]:focus { outline: 2px solid var(--on); outline-offset: 1px; }
+  #verdict { font-size: .95rem; color: var(--muted); min-height: 1.5rem; }
+  #verdict.hit { color: var(--on); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th, td { text-align: left; padding: .55rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); white-space: nowrap; }
+  td.ios { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.macos { font-size: .84rem; color: var(--muted); }
+  td.wk { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: .2rem; }
+  .chip {
+    font-size: .74rem;
+    font-variant-numeric: tabular-nums;
+    padding: .1rem .4rem;
+    border-radius: .3rem;
+    background: var(--line);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .chip.true { background: var(--on-bg); color: var(--on); }
+  .chip.false { background: transparent; color: var(--off); border: 1px dashed var(--line); }
+  .chip.null { background: var(--warn-bg); color: var(--warn); }
+  .marks { display: flex; gap: .18rem; }
+  .mark {
+    width: 1.05rem;
+    height: 1.05rem;
+    border-radius: .22rem;
+    font-size: .66rem;
+    line-height: 1.05rem;
+    text-align: center;
+    font-weight: 700;
+  }
+  .mark.on { background: var(--on-bg); color: var(--on); }
+  .mark.off { background: transparent; color: var(--off); border: 1px dashed var(--line); }
+  .legend { display: flex; flex-wrap: wrap; gap: .8rem; font-size: .78rem; color: var(--muted); margin-top: .5rem; }
+  .legend span { display: inline-flex; align-items: center; gap: .3rem; }
+  .diff { display: block; margin: .15rem 0; font-size: .8rem; color: var(--muted); }
+  .diff .chip { margin-left: .15rem; }
+  footer { margin-top: 3rem; font-size: .8rem; color: var(--muted); }
+  @media (max-width: 46rem) {
+    .facts { grid-template-columns: 1fr; gap: .1rem; }
+    .facts dt { margin-top: .5rem; }
+  }
+</style>
+</head>
+<body>
+<h1>WebKit 版本区间探测</h1>
+<p class="lead">页面打开后在本机运行 JS 与 WASM 能力探测，用实测结果反推真实 WebKit 版本，以及对应的 iOS / iPadOS 与 macOS 版本。</p>
+
+<section class="card" id="probe-result" aria-live="polite">
+  <p class="sub">正在探测…</p>
+</section>
+<noscript><p class="note">本页依赖 JavaScript：探测与版本反推都在浏览器内完成。</p></noscript>
+
+<h2>手动查询版本号</h2>
+<div class="probe-input">
+  <input id="probe" type="text" inputmode="numeric" autocomplete="off" placeholder="例如 620.2.4.10.7" aria-label="WebKit 版本号">
+  <span id="verdict"></span>
+</div>
+
+<p class="note">数据来自 WebKit 仓库的 <code>releases/Apple/*-iOS-*</code> tag，判据是源码里有实现，<strong>不等于运行时默认启用</strong>。逐个 tag 读文件匹配字符串。macOS 一列取自 Apple 的 Safari 发布说明原文（<code>macos-availability.json</code>），同一个 Safari 版本会横跨多个 macOS 大版本，所以并列显示而不是给区间；15.1 与 15.3 的发布说明在官方索引里没有条目，这两版没有 macOS 映射。</p>
+
+<h3>区间表</h3>
+<div id="table"></div>
+<div class="legend" id="legend"></div>
+
+<p class="note"><code>AppleWebKit/605.1.15</code> 是 iOS 上冻结的 UA 值，任何 iOS 版本都报这个数，不能用它判断真实版本。</p>
+
+<footer id="footer"></footer>
+
+<script>
+/* 每个 feature key 对应一个运行时检测函数。数据里出现这里没有的 key 时，
+   该键记为 null（未探测），不参与版本比对，也不影响其他项。 */
+const DETECTORS = {
+  toSorted: function () { return typeof Array.prototype.toSorted === "function"; },
+  fromAsync: function () { return typeof Array.fromAsync === "function"; },
+  groupBy: function () { return typeof Object.groupBy === "function"; },
+  setUnion: function () { return typeof Set.prototype.union === "function"; },
+  withResolvers: function () { return typeof Promise.withResolvers === "function"; },
+  promiseTry: function () { return typeof Promise.try === "function"; },
+  regExpEscape: function () { return typeof RegExp.escape === "function"; },
+  float16Array: function () { return typeof Float16Array === "function"; },
+  iterHelpers: function () {
+    return typeof Iterator === "function"
+      && typeof Iterator.prototype.map === "function";
+  },
+  findLast: function () { return typeof Array.prototype.findLast === "function"; },
+  objectHasOwn: function () { return typeof Object.hasOwn === "function"; },
+  structuredClone: function () { return typeof structuredClone === "function"; },
+  arrayAt: function () { return typeof Array.prototype.at === "function"; },
+  errorCause: function () {
+    try {
+      const error = new Error("probe", { cause: 1 });
+      return error.cause === 1;
+    } catch (error) {
+      return false;
+    }
+  },
+  replaceAll: function () { return typeof String.prototype.replaceAll === "function"; },
+  promiseAny: function () { return typeof Promise.any === "function"; },
+  weakRef: function () { return typeof WeakRef === "function"; },
+  /* 语法级特性：写成字符串交给 Function 编译，旧引擎解析失败时抛 SyntaxError，
+     由 try/catch 记为 false，不会因为整段脚本语法错误而中断页面。 */
+  logicalAssignment: function () {
+    return new Function("let value = 1; value &&= 2; return value === 2;")();
+  },
+  regexpMatchIndices: function () {
+    try {
+      return "hasIndices" in new RegExp("a", "d");
+    } catch (error) {
+      return false;
+    }
+  },
+  toReversed: function () { return typeof Array.prototype.toReversed === "function"; },
+  toSpliced: function () { return typeof Array.prototype.toSpliced === "function"; },
+  arrayWith: function () { return typeof Array.prototype.with === "function"; },
+  /* 16.0 引入的一整组「复制后修改」方法，取其中一项即可代表该组。 */
+  changeArrayByCopy: function () { return typeof Array.prototype.toReversed === "function"; },
+  /* 17.4 引入的 ArrayBuffer 转移方法，是 17.3 与 17.4 之间唯一的区分点。 */
+  arrayBufferTransfer: function () {
+    return typeof ArrayBuffer.prototype.transfer === "function"
+      || typeof ArrayBuffer.prototype.transferToFixedLength === "function";
+  }
+};
+
+/* (module (func (result i32) i32.const 42) (export "m" (func 0))) */
+const WASM_BYTES = new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0,
+  1, 5, 1, 96, 0, 1, 127,
+  3, 2, 1, 0,
+  7, 5, 1, 1, 109, 0, 0,
+  10, 6, 1, 4, 0, 65, 42, 11
+]);
+
+/* JIT 判据只用同一台机器上的两个量级差，不当作版本判据。
+   实测对照：iOS 16.1 上 JavaScriptCoreUseJIT=0 时，2000 万次整数累加约 249 ms；
+   JIT 生效时同工作量是个位到几十毫秒。阈值取这两个读数之间。 */
+const JIT_LOOPS = 20000000;
+const JIT_FAST_MS = 120;
+const JIT_SLOW_MS = 200;
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"]/g, function (ch) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch];
+  });
+}
+
+function versionKey(text) {
+  return String(text).split(/[.,]/).map(function (part) {
+    const value = parseInt(part, 10);
+    return Number.isFinite(value) ? value : -1;
+  });
+}
+
+function compareVersions(a, b) {
+  const left = versionKey(a), right = versionKey(b);
+  const size = Math.max(left.length, right.length);
+  for (let i = 0; i < size; i += 1) {
+    const l = left[i] === undefined ? -1 : left[i];
+    const r = right[i] === undefined ? -1 : right[i];
+    if (l !== r) return l - r;
+  }
+  return 0;
+}
+
+function collectKeys(versions) {
+  const keys = [];
+  const seen = new Set();
+  versions.forEach(function (version) {
+    Object.keys(version.features || {}).forEach(function (key) {
+      if (!seen.has(key)) { seen.add(key); keys.push(key); }
+    });
+  });
+  return keys;
+}
+
+function detect(key) {
+  if (!Object.prototype.hasOwnProperty.call(DETECTORS, key)) return null;
+  try {
+    return DETECTORS[key]() === true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function runWasm() {
+  if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function") {
+    return { ok: false, detail: "浏览器没有 WebAssembly" };
+  }
+  try {
+    const module = new WebAssembly.Module(WASM_BYTES);
+    const instance = new WebAssembly.Instance(module, {});
+    const value = instance.exports.m();
+    if (value === 42) return { ok: true, detail: "编译并执行，返回 42" };
+    return { ok: false, detail: "执行返回 " + String(value) + "，预期 42" };
+  } catch (error) {
+    return { ok: false, detail: String(error && error.message ? error.message : error) };
+  }
+}
+
+function benchOnce() {
+  let accumulator = 0;
+  const startedAt = performance.now();
+  for (let i = 0; i < JIT_LOOPS; i += 1) {
+    accumulator = (accumulator + i) % 1000003;
+  }
+  const elapsed = performance.now() - startedAt;
+  return { ms: elapsed, checksum: accumulator };
+}
+
+function compareRecord(record, probe) {
+  const probeTrueButFalse = [];
+  const probeFalseButTrue = [];
+  let compared = 0;
+  Object.keys(record.features || {}).forEach(function (key) {
+    const actual = probe[key];
+    if (actual === null || actual === undefined) return;
+    compared += 1;
+    const expected = record.features[key] === true;
+    if (actual === expected) return;
+    if (actual) probeTrueButFalse.push(key);
+    else probeFalseButTrue.push(key);
+  });
+  return {
+    compared: compared,
+    diffs: probeTrueButFalse.length + probeFalseButTrue.length,
+    probeTrueButFalse: probeTrueButFalse,
+    probeFalseButTrue: probeFalseButTrue
+  };
+}
+
+/* 完全一致的记录按 WebKit 版本聚成连续 iOS 区间，并把同一 WebKit 版本
+   在 macOS 上对应的平台名并起来。 */
+function compressExact(versions, probe) {
+  const rows = [];
+  let current = null;
+  versions.forEach(function (version) {
+    const result = compareRecord(version, probe);
+    if (result.compared > 0 && result.diffs === 0) {
+      if (current && current.webkitVersion === version.webkitVersion) {
+        current.iosEnd = version.ios;
+        current.macos = mergeMacos(current.macos, version.macos);
+      } else {
+        current = {
+          webkitVersion: version.webkitVersion,
+          safari: version.safari,
+          iosStart: version.ios,
+          iosEnd: version.ios,
+          macos: mergeMacos([], version.macos)
+        };
+        rows.push(current);
+      }
+    } else {
+      current = null;
+    }
+  });
+  return rows;
+}
+
+/* 表格里一行的 macOS 文本。同一 WebKit 版本在 macOS 上可能横跨多个大版本，
+   Apple 对旧版 macOS 单独发 Safari 更新，所以这里是并列而不是区间。 */
+function macosText(names) {
+  if (!names || !names.length) return "—";
+  return names.join(" / ");
+}
+
+function mergeMacos(into, names) {
+  const merged = into.slice();
+  (names || []).forEach(function (name) {
+    if (merged.indexOf(name) < 0) merged.push(name);
+  });
+  return merged;
+}
+
+function rankClosest(versions, probe, limit) {
+  const ranked = versions
+    .map(function (version) {
+      const result = compareRecord(version, probe);
+      return {
+        ios: version.ios,
+        safari: version.safari,
+        macos: version.macos || [],
+        webkitVersion: version.webkitVersion,
+        compared: result.compared,
+        diffs: result.diffs,
+        probeTrueButFalse: result.probeTrueButFalse,
+        probeFalseButTrue: result.probeFalseButTrue
+      };
+    })
+    .filter(function (row) { return row.compared > 0; })
+    .sort(function (a, b) {
+      if (a.diffs !== b.diffs) return a.diffs - b.diffs;
+      return b.compared - a.compared;
+    });
+  const seen = new Set();
+  const picked = [];
+  ranked.forEach(function (row) {
+    if (picked.length >= limit) return;
+    if (seen.has(row.webkitVersion)) return;
+    seen.add(row.webkitVersion);
+    picked.push(row);
+  });
+  return picked;
+}
+
+function chipList(keys, cls) {
+  return keys.map(function (key) {
+    return '<span class="chip ' + cls + '">' + escapeHtml(key) + "</span>";
+  }).join("");
+}
+
+function renderExactTable(rows) {
+  const body = rows.map(function (row) {
+    const ios = row.iosStart === row.iosEnd ? row.iosStart : row.iosStart + " – " + row.iosEnd;
+    return "<tr><td class=\"wk\">" + escapeHtml(row.webkitVersion || "—") + "</td>"
+      + "<td class=\"ios\">" + escapeHtml(ios) + "</td>"
+      + "<td class=\"macos\">" + escapeHtml(macosText(row.macos)) + "</td></tr>";
+  }).join("");
+  return '<div class="table-wrap"><table><thead><tr><th>WebKit 版本</th><th>iOS / iPadOS</th><th>macOS</th></tr></thead><tbody>'
+    + body + "</tbody></table></div>";
+}
+
+function renderClosestTable(rows) {
+  const body = rows.map(function (row) {
+    const diffs = [];
+    if (row.probeTrueButFalse.length) {
+      diffs.push('<span class="diff">实测 true、该版本 false：' + chipList(row.probeTrueButFalse, "false") + "</span>");
+    }
+    if (row.probeFalseButTrue.length) {
+      diffs.push('<span class="diff">实测 false、该版本 true：' + chipList(row.probeFalseButTrue, "true") + "</span>");
+    }
+    return "<tr><td class=\"ios\">" + escapeHtml(row.ios) + "</td>"
+      + "<td class=\"macos\">" + escapeHtml(macosText(row.macos)) + "</td>"
+      + "<td class=\"wk\">" + escapeHtml(row.webkitVersion || "—") + "</td>"
+      + "<td class=\"num\">" + row.diffs + " / " + row.compared + "</td>"
+      + "<td>" + diffs.join("") + "</td></tr>";
+  }).join("");
+  return '<div class="table-wrap"><table><thead><tr><th>iOS / iPadOS</th><th>macOS</th><th>WebKit 版本</th><th>不一致</th><th>差异项</th></tr></thead><tbody>'
+    + body + "</tbody></table></div>";
+}
+
+function renderProbeTable(keys, probe) {
+  const body = keys.map(function (key) {
+    const value = probe[key];
+    if (value === null) {
+      return "<tr><td>" + escapeHtml(key) + "</td><td class=\"num\"><span class=\"chip null\">未探测</span></td></tr>";
+    }
+    return "<tr><td>" + escapeHtml(key) + "</td><td class=\"num\">"
+      + (value ? '<span class="chip true">true</span>' : '<span class="chip false">false</span>') + "</td></tr>";
+  }).join("");
+  return '<div class="table-wrap"><table><thead><tr><th>探测项</th><th>实测</th></tr></thead><tbody>'
+    + body + "</tbody></table></div>";
+}
+
+function parseUserAgent(ua) {
+  const os = ua.match(/\bOS (\d+)[._](\d+)/);
+  const webkit = ua.match(/AppleWebKit\/([^\s;)]+)/);
+  return {
+    os: os ? { major: parseInt(os[1], 10), minor: parseInt(os[2], 10) } : null,
+    webkit: webkit ? webkit[1] : null
+  };
+}
+
+function inferredSpan(exact, closest) {
+  if (exact.length) {
+    const versions = [];
+    const macos = [];
+    exact.forEach(function (row) {
+      if (row.webkitVersion && versions.indexOf(row.webkitVersion) < 0) versions.push(row.webkitVersion);
+      versions.sort(compareVersions);
+      (row.macos || []).forEach(function (name) {
+        if (macos.indexOf(name) < 0) macos.push(name);
+      });
+    });
+    const start = exact.reduce(function (min, row) {
+      return compareVersions(row.iosStart, min) < 0 ? row.iosStart : min;
+    }, exact[0].iosStart);
+    const end = exact.reduce(function (max, row) {
+      return compareVersions(row.iosEnd, max) > 0 ? row.iosEnd : max;
+    }, exact[0].iosEnd);
+    return { webkit: versions.join(" / "), start: start, end: end, macos: macos };
+  }
+  if (closest.length) {
+    const top = closest[0];
+    return {
+      webkit: top.webkitVersion || "—",
+      start: top.ios,
+      end: top.ios,
+      macos: top.macos || []
+    };
+  }
+  return null;
+}
+
+function uaComparison(ua, span) {
+  const parsed = parseUserAgent(ua);
+  const lines = [];
+  if (parsed.webkit) {
+    lines.push("UA 上报 <code>AppleWebKit/" + escapeHtml(parsed.webkit) + "</code>");
+  }
+  if (!parsed.os || !span) return { text: lines.join("；"), flag: "" };
+  const osText = parsed.os.major + "." + parsed.os.minor;
+  lines.push("系统上报 iOS " + escapeHtml(osText));
+  const point = { major: parsed.os.major, minor: parsed.os.minor };
+  const pointKey = [point.major, point.minor];
+  const endKey = versionKey(span.end).slice(0, 2);
+  const startKey = versionKey(span.start).slice(0, 2);
+  const compare = function (a, b) {
+    for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+      const l = a[i] === undefined ? 0 : a[i];
+      const r = b[i] === undefined ? 0 : b[i];
+      if (l !== r) return l - r;
+    }
+    return 0;
+  };
+  if (compare(pointKey, endKey) > 0) {
+    return { text: lines.join("；") + "。系统版本高于能力反推的区间。", flag: "" };
+  }
+  if (compare(pointKey, startKey) < 0) {
+    return {
+      text: lines.join("；") + "。真实 WebKit 版本高于系统版本。",
+      flag: "真实 WebKit 版本高于系统版本"
+    };
+  }
+  return { text: lines.join("；") + "。与能力反推的区间一致。", flag: "" };
+}
+
+function renderProbeResult(data, keys, probe, wasm, exact, closest) {
+  const trueKeys = keys.filter(function (key) { return probe[key] === true; });
+  const falseKeys = keys.filter(function (key) { return probe[key] === false; });
+  const nullKeys = keys.filter(function (key) { return probe[key] === null; });
+  const span = inferredSpan(exact, closest);
+  const ua = uaComparison(navigator.userAgent, span);
+
+  const headline = span
+    ? "WebKit " + escapeHtml(span.webkit) + " · iOS / iPadOS "
+      + escapeHtml(span.start === span.end ? span.start : span.start + " – " + span.end)
+      + (span.macos && span.macos.length ? " · " + escapeHtml(span.macos.join(" / ")) : "")
+    : "没有可比对的探针";
+  const sub = exact.length
+    ? "比对 " + keys.length + " 项，与 " + exact.length + " 个 WebKit 版本记录完全一致。"
+    : (closest.length
+      ? "比对 " + keys.length + " 项，没有完全一致的记录，以下是最接近的 " + closest.length + " 个版本。"
+      : "versions.json 里没有可与实测结果比对的记录。");
+
+  const html = []
+    .concat([
+      '<p class="headline">' + headline + "</p>",
+      '<p class="sub">' + escapeHtml(sub) + "</p>",
+      '<dl class="facts">',
+      "<dt>JS 特性</dt><dd>" + trueKeys.length + " / " + keys.length + " 为 true"
+        + (nullKeys.length ? "，" + nullKeys.length + " 项未探测" : "") + "</dd>",
+      "<dt>WASM 执行</dt><dd class=\"" + (wasm.ok ? "ok" : "bad") + "\">" + escapeHtml(wasm.detail) + "</dd>",
+      '<dt>JIT 测量</dt><dd id="jit-value">正在测量…</dd>',
+      '<dt>User-Agent</dt><dd class="mono">' + escapeHtml(navigator.userAgent) + "</dd>",
+      "</dl>",
+      '<p class="sub" style="margin-top:.8rem">' + ua.text + "</p>"
+    ]);
+
+  if (ua.flag) {
+    html.push('<p style="margin-top:.5rem"><span class="flag warn">' + escapeHtml(ua.flag) + "</span></p>");
+  }
+
+  if (exact.length) {
+    html.push("<h3>完全一致的版本</h3>", renderExactTable(exact));
+  } else if (closest.length) {
+    html.push("<h3>最接近的版本</h3>", renderClosestTable(closest));
+  }
+
+  html.push("<h3>探测明细</h3>", renderProbeTable(keys, probe));
+  document.getElementById("probe-result").innerHTML = html.join("");
+}
+
+function renderBench(wasm) {
+  const slot = document.getElementById("jit-value");
+  if (!slot) return;
+  setTimeout(function () {
+    const first = benchOnce();
+    const second = benchOnce();
+    const best = Math.min(first.ms, second.ms);
+    let level = "介于两个量级之间，无法判定";
+    let cls = "";
+    if (best < JIT_FAST_MS) { level = "JIT 量级"; cls = "ok"; }
+    else if (best > JIT_SLOW_MS) { level = "解释器量级"; cls = "bad"; }
+    const text = JIT_LOOPS.toLocaleString("en-US") + " 次整数累加：第一轮 "
+      + first.ms.toFixed(1) + " ms，第二轮 " + second.ms.toFixed(1) + " ms，校验值 "
+      + second.checksum + " → <span class=\"" + cls + "\">" + level + "</span>";
+    const target = document.getElementById("jit-value");
+    if (target) target.innerHTML = text;
+  }, 40);
+}
+
+function renderManualTable(data) {
+  const keys = collectKeys(data.versions);
+  const groups = [];
+  let current = null;
+  data.versions.forEach(function (version) {
+    const signature = keys.map(function (key) { return version.features[key] ? 1 : 0; }).join("");
+    if (current && current.signature === signature) {
+      current.versions.push(version);
+      return;
+    }
+    current = { signature: signature, versions: [version] };
+    groups.push(current);
+  });
+
+  const rows = groups.map(function (group) {
+    const versions = group.versions;
+    const ios = versions.map(function (v) { return v.ios; }).filter(Boolean);
+    const wk = Array.from(new Set(versions.map(function (v) { return v.webkitVersion; }).filter(Boolean)));
+    wk.sort(compareVersions);
+    const macos = [];
+    versions.forEach(function (v) {
+      (v.macos || []).forEach(function (name) {
+        if (macos.indexOf(name) < 0) macos.push(name);
+      });
+    });
+    const marks = keys.map(function (key) {
+      const on = versions.some(function (v) { return v.features[key]; });
+      return '<i class="mark ' + (on ? "on" : "off") + '">' + (on ? "1" : "&middot;") + "</i>";
+    }).join("");
+    const chips = wk.map(function (v) { return '<span class="chip">' + escapeHtml(v) + "</span>"; }).join("");
+    return "<tr>"
+      + '<td class="ios">' + (ios.length ? escapeHtml(ios[0] === ios[ios.length - 1] ? ios[0] : ios[0] + " – " + ios[ios.length - 1]) : "—") + "</td>"
+      + '<td class="macos">' + escapeHtml(macosText(macos)) + "</td>"
+      + '<td class="wk"><div class="chips">' + chips + "</div></td>"
+      + '<td><div class="marks">' + marks + "</div></td>"
+      + "</tr>";
+  }).join("");
+
+  document.getElementById("table").innerHTML =
+    '<div class="table-wrap"><table><thead><tr><th>iOS / iPadOS</th><th>macOS</th><th>WebKit 版本</th><th>能力</th></tr></thead><tbody>'
+    + rows + "</tbody></table></div>";
+
+  document.getElementById("legend").innerHTML =
+    '<span><i class="mark on">1</i> 有实现</span>'
+    + '<span><i class="mark off">&middot;</i> 无实现</span>'
+    + '<span>列顺序：' + keys.map(escapeHtml).join(" / ") + "</span>";
+
+  return keys;
+}
+
+function renderVerdict(data, keys, query) {
+  const verdict = document.getElementById("verdict");
+  const value = query.trim().replace(/^AppleWebKit\//i, "");
+  if (!value) { verdict.textContent = ""; verdict.className = ""; return; }
+  const hits = data.versions.filter(function (v) { return v.webkitVersion === value; });
+  if (!hits.length) {
+    const near = data.versions.filter(function (v) {
+      return v.webkitVersion && v.webkitVersion.indexOf(value) === 0;
+    });
+    if (near.length) {
+      const ios = Array.from(new Set(near.map(function (v) { return v.ios; }))).sort(compareVersions);
+      const macos = [];
+      near.forEach(function (v) {
+        (v.macos || []).forEach(function (name) {
+          if (macos.indexOf(name) < 0) macos.push(name);
+        });
+      });
+      verdict.textContent = "前缀命中 iOS / iPadOS " + ios[0] + " – " + ios[ios.length - 1]
+        + (macos.length ? " · " + macos.join(" / ") : "");
+      verdict.className = "hit";
+      return;
+    }
+    verdict.textContent = "不在已知的 " + data.versions.length + " 个 tag 里";
+    verdict.className = "";
+    return;
+  }
+  const ios = Array.from(new Set(hits.map(function (v) { return v.ios; }))).sort(compareVersions);
+  const macos = [];
+  hits.forEach(function (v) {
+    (v.macos || []).forEach(function (name) {
+      if (macos.indexOf(name) < 0) macos.push(name);
+    });
+  });
+  const enabled = keys.filter(function (key) { return hits[0].features[key]; });
+  verdict.textContent = "Safari " + (hits[0].safari || "—")
+    + " · iOS / iPadOS " + ios[0] + " – " + ios[ios.length - 1]
+    + (macos.length ? " · " + macos.join(" / ") : "")
+    + "，有源码实现的能力 " + enabled.length + " / " + keys.length;
+  verdict.className = "hit";
+}
+
+function startProbe(data) {
+  const keys = collectKeys(data.versions);
+  const probe = {};
+  keys.forEach(function (key) { probe[key] = detect(key); });
+  const wasm = runWasm();
+  const exact = compressExact(data.versions, probe);
+  const closest = exact.length ? [] : rankClosest(data.versions, probe, 3);
+  renderProbeResult(data, keys, probe, wasm, exact, closest);
+  renderBench(wasm);
+}
+
+fetch("versions.json")
+  .then(function (response) {
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return response.json();
+  })
+  .then(function (data) {
+    const keys = renderManualTable(data);
+    document.getElementById("footer").textContent =
+      "共 " + data.versions.length + " 个 tag，生成于 " + data.generatedAt + "。";
+    const input = document.getElementById("probe");
+    input.addEventListener("input", function () { renderVerdict(data, keys, input.value); });
+    renderVerdict(data, keys, input.value);
+    startProbe(data);
+  })
+  .catch(function () {
+    document.getElementById("table").textContent = "versions.json 读取失败。";
+    document.getElementById("probe-result").innerHTML =
+      '<p class="sub">versions.json 读取失败，无法反推版本区间。</p>';
+  });
+</script>
+</body>
+</html>
