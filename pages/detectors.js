@@ -1,10 +1,15 @@
 /* 63 项运行时探针。每个函数只回答「这个能力现在能不能观测到」：
    true  = 存在且可用
    false = 对象存在但能力缺失，或语法能编译但语义不对
-   null  = 探针本身跑不起来，无法判断（不参与版本比对）
+   null  = 探针在这个环境里跑不起来，无法判断（不参与版本比对）
    scrollTimeline、trustedTypes、urlPattern、navigationApi、webTransport 五项，
    容器对象本身不存在（例如 iOS 16.1 没有全局 ScrollTimeline）是实测结果，记 false，
    语义见 index.html 的 Methodology 第 3 条。
+
+   仍会产生合法 null 的项里，cssPositionTry 需要 DOM 里的 CSS.supports 才能判定，
+   wasm 系列要先用 WebAssembly 构造函数建出被测模块，没有 WebAssembly 就没有可观测对象。
+   还有一批 guarded 探针的 sentinel 仍判容器存在性（weakRef、findLast、at、objectHasOwn 等），
+   容器全局缺失时它们也记 null，按 Methodology 第 3 条应当记 false，不在本次范围内。
 
    在浏览器页面里 document 一定存在，web 组探针全部可观测。
    在无 DOM 的裸引擎（node、devicectl 里的 JavaScriptCore）里跑时，
@@ -72,8 +77,8 @@ function setup() {
   guarded("findLast", function () { return hasGlobal("Array"); }, function () { return typeof Array.prototype.findLast === "function"; });
   guarded("at", function () { return hasGlobal("Array"); }, function () { return typeof Array.prototype.at === "function"; });
   guarded("objectHasOwn", function () { return hasGlobal("Object"); }, function () { return typeof Object.hasOwn === "function"; });
-  guarded("intlSupportedValuesOf", function () { return typeof Intl === "object" && typeof Intl.supportedValuesOf === "function"; }, function () { return true; });
-  guarded("structuredClone", function () { return hasGlobal("structuredClone"); }, function () { return typeof structuredClone === "function"; });
+  guarded("intlSupportedValuesOf", function () { return typeof Intl === "object"; }, function () { return typeof Intl.supportedValuesOf === "function"; });
+  ok("structuredClone", function () { return typeof structuredClone === "function"; });
 
   // ---- 16.4 - 17.6 ----
   ok("compressionStream", function () { return typeof CompressionStream === "function"; });

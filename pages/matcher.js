@@ -1,6 +1,6 @@
 /* 实测向量与 catalog.json 的对照算法。
-   三态语义：null 表示「引擎里连对象都不存在」，两侧任一为 null 就跳过该项，
-   既不算支持也不算不支持。
+   三态语义：null 表示「探针在这个环境里跑不起来，无法观测」，两侧任一为 null 就跳过该项，
+   既不算支持也不算不支持。引擎里根本没有某个对象本身是实测结果，记 false。
 
    对外只暴露一个入口：
      WKMatch.match(observed, rows, probes, { groups, minCompared })

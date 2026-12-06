@@ -185,11 +185,16 @@ bash packaging/publish-pages.sh            # dry run: prints the orphan commit s
 bash packaging/publish-pages.sh --push     # force-pushes that commit to gh-pages
 ```
 
-Every probe reports three states: `true`, `false`, or `null` for "the object this
-probe needs does not exist in this engine, so no reading is possible". A `null`
-reading is skipped on both sides of the comparison, never folded to `false`. This
-matters on engines that predate `Iterator`, `Temporal` or `Float16Array`: a `false`
-there would look like a genuine capability gap.
+Every probe reports three states: `true`, `false`, or `null`. `null` means the probe
+itself could not run in this environment — it needs `document`, or an engine
+constructor to build the object under test — so no reading is possible. A `null`
+reading is skipped on both sides of the comparison, never folded to `false`.
+
+An object the engine simply does not have is a reading, and reports `false`: on
+engines that predate `Iterator`, `Temporal` or `Float16Array`, the probe sees the
+container is absent and records `false`, which is the genuine capability gap. A
+handful of older probes still report `null` when their container global is missing;
+the header of `pages/detectors.js` names them.
 
 `pages/catalog.json` carries the reference table: `probes` describes the 63 probes,
 `safari` and `safariIos` each hold 51 rows with `version`, `webkit`, `releaseDate`,
