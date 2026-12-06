@@ -1,7 +1,10 @@
 /* 63 项运行时探针。每个函数只回答「这个能力现在能不能观测到」：
    true  = 存在且可用
    false = 对象存在但能力缺失，或语法能编译但语义不对
-   null  = 这个引擎里连探测的对象都不存在，无法判断（不参与版本比对）
+   null  = 探针本身跑不起来，无法判断（不参与版本比对）
+   scrollTimeline、trustedTypes、urlPattern、navigationApi、webTransport 五项，
+   容器对象本身不存在（例如 iOS 16.1 没有全局 ScrollTimeline）是实测结果，记 false，
+   语义见 index.html 的 Methodology 第 3 条。
 
    在浏览器页面里 document 一定存在，web 组探针全部可观测。
    在无 DOM 的裸引擎（node、devicectl 里的 JavaScriptCore）里跑时，
@@ -147,14 +150,14 @@ function setup() {
   guarded("cssPositionTry", function () { return typeof CSS !== "undefined" && typeof CSS.supports === "function"; }, function () {
     return CSS.supports("position-try-fallbacks", "flip-block");
   });
-  guarded("scrollTimeline", function () { return hasGlobal("ScrollTimeline"); }, function () { return typeof ScrollTimeline === "function"; });
-  guarded("trustedTypes", function () { return hasGlobal("trustedTypes"); }, function () { return typeof trustedTypes === "object"; });
-  guarded("urlPattern", function () { return hasGlobal("URLPattern"); }, function () { return typeof URLPattern === "function"; });
+  ok("scrollTimeline", function () { return typeof ScrollTimeline === "function"; });
+  ok("trustedTypes", function () { return typeof trustedTypes === "object"; });
+  ok("urlPattern", function () { return typeof URLPattern === "function"; });
   guarded("mapGetOrInsert", function () { return hasGlobal("Map"); }, function () { return typeof Map.prototype.getOrInsert === "function"; });
   guarded("mathSumPrecise", function () { return hasGlobal("Math"); }, function () { return typeof Math.sumPrecise === "function"; });
-  guarded("navigationApi", function () { return hasGlobal("Navigation"); }, function () { return typeof Navigation === "function"; });
+  ok("navigationApi", function () { return typeof Navigation === "function"; });
   guarded("iteratorConcat", function () { return true; }, function () { return typeof Iterator === "function" && typeof Iterator.concat === "function"; });
-  guarded("webTransport", function () { return hasGlobal("WebTransport"); }, function () { return typeof WebTransport === "function"; });
+  ok("webTransport", function () { return typeof WebTransport === "function"; });
   guardedFeature("wasmJspi", function () { return typeof WebAssembly === "object"; }, function () {
     // JSPI 不靠模块字节判定：27.x 里这个能力表现为 API 表面，
     // WebAssembly.promising、WebAssembly.Suspending、WebAssembly.SuspendError 三者同时存在。
