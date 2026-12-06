@@ -8,8 +8,8 @@
 
    仍会产生合法 null 的项里，cssPositionTry 需要 DOM 里的 CSS.supports 才能判定，
    wasm 系列要先用 WebAssembly 构造函数建出被测模块，没有 WebAssembly 就没有可观测对象。
-   还有一批 guarded 探针的 sentinel 仍判容器存在性（weakRef、findLast、at、objectHasOwn 等），
-   容器全局缺失时它们也记 null，按 Methodology 第 3 条应当记 false，不在本次范围内。
+   findLast、at、objectHasOwn 的 sentinel 判的是 Array 与 Object 容器是否存在，
+   这两个容器在 catalog 覆盖的最早版本（Safari 9）就存在，因此这三项不会产生 null。
 
    在浏览器页面里 document 一定存在，web 组探针全部可观测。
    在无 DOM 的裸引擎（node、devicectl 里的 JavaScriptCore）里跑时，
@@ -59,7 +59,7 @@ function setup() {
   ok("optionalChaining", function () { return new Function("var o = null; return o?.x === undefined;")(); });
   ok("resizeObserver", function () { return typeof ResizeObserver === "function"; });
   ok("bigintLiteral", function () { return new Function("return typeof 1n === 'bigint';")(); });
-  guarded("weakRef", function () { return hasGlobal("WeakRef"); }, function () { return typeof WeakRef === "function"; });
+  ok("weakRef", function () { return typeof WeakRef === "function"; });
   ok("intlSegmenter", function () { return typeof Intl === "object" && typeof Intl.Segmenter === "function"; });
   ok("promiseAny", function () { return typeof Promise.any === "function"; });
   ok("arrayFlat", function () { return typeof Array.prototype.flat === "function"; });
@@ -144,7 +144,7 @@ function setup() {
     new WebAssembly.Module(bytes);
     return true;
   });
-  guarded("atomPause", function () { return hasGlobal("Atomics"); }, function () { return typeof Atomics.pause === "function"; });
+  ok("atomPause", function () { return typeof Atomics === "object" && typeof Atomics.pause === "function"; });
   guarded("iteratorFrom", function () { return true; }, function () { return typeof Iterator === "function" && typeof Iterator.from === "function"; });
   guarded("iterHelpers", function () { return true; }, function () {
     return typeof Iterator === "function" && typeof Iterator.prototype.map === "function";
@@ -170,7 +170,7 @@ function setup() {
     if (typeof WebAssembly.Suspending !== "function") return false;
     return typeof WebAssembly.SuspendError === "function";
   });
-  guarded("bigintSqrt", function () { return hasGlobal("BigInt"); }, function () { return typeof BigInt.sqrt === "function"; });
+  ok("bigintSqrt", function () { return typeof BigInt.sqrt === "function"; });
   guarded("disposableStack", function () { return true; }, function () { return typeof DisposableStack === "function"; });
   guarded("symbolDispose", function () { return hasGlobal("Symbol"); }, function () { return typeof Symbol.dispose === "symbol"; });
   guarded("temporal", function () { return true; }, function () { return typeof Temporal === "object"; });
