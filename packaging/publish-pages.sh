@@ -55,7 +55,11 @@ echo "文件   $(git ls-tree -r --name-only "$tree" | tr '\n' ' ')"
 
 if [ "$push" -eq 0 ]; then
   echo ""
-  echo "dry-run：没有推送。要发布请跑 bash packaging/publish-pages.sh --push"
+  if [ "$REMOTE" = origin ]; then
+    echo "dry-run：没有推送。要发布请跑 bash packaging/publish-pages.sh --push"
+  else
+    echo "dry-run：没有推送。要发布请跑 PAGES_REMOTE=$REMOTE bash packaging/publish-pages.sh --push"
+  fi
   echo "远端    $REMOTE（可用 PAGES_REMOTE 覆盖）"
   exit 0
 fi
