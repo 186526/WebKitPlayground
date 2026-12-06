@@ -2048,7 +2048,7 @@ plistlib.dump({'UISearchPathProcesses': ['/Applications/MobileSafari.app/MobileS
     </array>
 ```
 
-`spawn_path_selects_named_ui()` 逐条读这个数组，与传给 `posix_spawn` 的路径做整串比较。数组不存在、不是数组、或为空时，判定与 `0002` 完全一致。helper 的判定不变，仍然按 `/WebKit.framework/XPCServices/com.apple.WebKit.` 这个路径片段匹配，所以打开某个 UI 进程不会改变 helper 拿到什么。
+`spawn_path_selects_named_ui()` 逐条读这个数组，与传给 `posix_spawn` 的路径做整串比较。数组不存在、不是数组、或为空时，判定与 `0002` 完全一致。helper 由另一个键 `WebKitHelperProcesses` 决定，两个键各自独立：某个 UI 进程不在 `UISearchPathProcesses` 里时，它的 helper 也不在 helper 名单里，两端都跑固件自带的 WebKit，跨代 IPC 不会发生。
 
 调用点是 `0002` 那一条判断的第三个条件：
 
@@ -2058,7 +2058,7 @@ if (enableSearchPath && !spawn_path_selects_webkit_helper(path) && !spawn_path_s
 }
 ```
 
-名单放在 `config.plist` 而不是编译进二进制，是为了回退不需要重新构建也不需要重新越狱：删掉那个键、重启一次用户空间即可。
+两个名单都放在 `config.plist` 而不是编译进二进制，是为了回退不需要重新构建也不需要重新越狱：删掉这两个键、重启一次用户空间即可。helper 名单的条目写成从 `/WebKit.framework` 起的固定尾部，因为同一个 helper 在这台设备上有三种根（`/System/Library`、`/private/preboot/Cryptexes/OS` 下的 cryptex 副本、`/var/jb` 指向的 procursus 目录），launchd 用哪一份取决于它拿到的框架搜索路径，尾部三者完全一致。
 
 ### 十五·四 验证
 

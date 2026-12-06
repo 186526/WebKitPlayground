@@ -102,13 +102,16 @@ REQUIRED_STRINGS = (
 # The two directories the array must name, in either order.  Pairing a name with its directory
 # is checked in logic-harness/run.py; see the module docstring for why a string dump cannot.
 EXPECTED_DIRS = (FRAMEWORK_DIR, LIBRARY_DIR)
-# The path fragment that limits the four variables to the WebKit XPC services.  Without it every
+# The path root that limits the four variables to the WebKit XPC services.  Without it every
 # spawned process gets the search paths, including a Safari or WeChat UI running the firmware's
-# own WebKit next to the overridden helpers, which is the arrangement that crashes.
-HELPER_PATH_COMPONENT = "/WebKit.framework/XPCServices/com.apple.WebKit."
-# The config.plist key that names UI processes allowed to take the same paths.  It must be in the
-# dylib: a build where the helper still matches but the escape hatch was dropped is exactly the
-# regression a string dump can catch.  The list itself lives on the device, not in the binary.
+# own WebKit next to the overridden helpers, which is the arrangement that crashes.  An entry in
+# the list names the tail from this root onwards, so the same helper matches under whichever of
+# /System/Library, /private/preboot/Cryptexes/OS or the procursus tree launchd resolved it through.
+HELPER_PATH_ROOT = "/WebKit.framework/XPCServices/"
+# The config.plist keys the selectors read.  Both must be in the dylib: a build where the helper
+# list was dropped, or where the UI escape hatch was, is exactly the regression a string dump can
+# catch.  The lists themselves live on the device, not in the binary.
+HELPER_LIST_KEY = "WebKitHelperProcesses"
 UI_LIST_KEY = "UISearchPathProcesses"
 # Directory strings a search-path value must never be.  These are the shared roots the dedicated
 # directories exist to avoid: /Library/Frameworks holds other packages' frameworks, and /usr/lib
@@ -279,7 +282,8 @@ def main(argv: list[str]) -> int:
             check(f"{arch}: keeps {wanted}", wanted in entries)
         for wanted in EXPECTED_DIRS:
             check(f"{arch}: contains the directory {wanted}", wanted in entries)
-        check(f"{arch}: contains the helper path component", HELPER_PATH_COMPONENT in entries)
+        check(f"{arch}: contains the helper path root", HELPER_PATH_ROOT in entries)
+        check(f"{arch}: contains the helper list key", HELPER_LIST_KEY in entries)
         check(f"{arch}: contains the UI list key", UI_LIST_KEY in entries)
         # The dedicated directories exist so the shared roots are never named.  Exact entries, so a
         # legitimate file path under /usr/lib is not mistaken for the directory itself.

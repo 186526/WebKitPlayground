@@ -27,6 +27,16 @@ systemhook work and is applied from the same directory when present. It adds
 `/var/jb/Library/WebKitOverride` is. That directory also carries its own
 `verify-systemhook-search-paths.py`.
 
+Two further patches limit those four variables. `0002-systemhook-limit-search-paths-to-webkit-helpers.patch`
+makes `spawn_path_selects_webkit_helper()` read the `WebKitHelperProcesses` array from
+`config.plist` and admit a spawn only when the path ends with one of its entries; an entry is
+the fixed tail from `/WebKit.framework/XPCServices/` onwards, because the same helper reaches the
+hook under `/System/Library`, the cryptex copy and the procursus tree. `0004-systemhook-allow-ui-override.patch`
+adds `spawn_path_selects_named_ui()`, which admits the exact paths in `UISearchPathProcesses`.
+The two lists are independent, so a UI process that is not named leaves its helpers on the
+firmware's WebKit and both ends of the IPC connection run the same generation. `logic-harness/run.py`
+drives both selectors and `verify-systemhook-search-paths.py` asserts both keys in the built dylib.
+
 That patch reaches two binaries, not one. `BaseBin/launchdhook/Makefile` lists
 `../systemhook/src/common/*.[cSm]` as a dependency, so `launchdhook.dylib` compiles
 the same `common.c` and gets the same four variables. `launchdhook` is the

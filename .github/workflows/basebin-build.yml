@@ -320,6 +320,18 @@ jobs:
             fi
           done
 
+          # The two config keys the selectors read.  A build that kept the
+          # comparison but dropped a key would never admit the helper or the
+          # UI it is meant to admit, and the override would reach nothing.
+          for key in WebKitHelperProcesses UISearchPathProcesses; do
+            n=$(count "$key")
+            echo "$key: $n"
+            if [ "$n" -le 0 ]; then
+              echo "systemhook.dylib does not carry $key" >&2
+              exit 1
+            fi
+          done
+
       - name: Merge a dyld the way jbctl does
         run: |
           set -euo pipefail

@@ -1,26 +1,43 @@
 diff --git a/BaseBin/systemhook/src/common/common.c b/BaseBin/systemhook/src/common/common.c
-index 488f5e3..205f493 100644
+index 488f5e3..c30c6f8 100644
 --- a/BaseBin/systemhook/src/common/common.c
 +++ b/BaseBin/systemhook/src/common/common.c
-@@ -156,6 +156,25 @@ static bool envbuf_variable_matches(const char *envp[], const char *name, const
+@@ -156,6 +156,42 @@ static bool envbuf_variable_matches(const char *envp[], const char *name, const
  	return existingValue && !strcmp(existingValue, wanted);
  }
  
 +// The WebKit XPC services - WebContent, GPU, Networking and the captive-portal variant - all live
-+// under a WebKit.framework/XPCServices directory, in both /System/Library/Frameworks and
-+// /System/Library/PrivateFrameworks. They are the processes that load WebKit, WebCore and
-+// JavaScriptCore; the UI process that asks launchd for them is compiled against the frameworks of
-+// the running iOS. Handing a UI process another generation's frameworks breaks its object
-+// lifetime assumptions, so the search paths below go to these helpers only.
-+#define JB_WEBKIT_HELPER_PATH_COMPONENT "/WebKit.framework/XPCServices/com.apple.WebKit."
++// under a WebKit.framework/XPCServices directory. They are the processes that load WebKit, WebCore
++// and JavaScriptCore; the UI process that asks launchd for them is compiled against the frameworks
++// of the running iOS. Handing a UI process another generation's frameworks breaks its object
++// lifetime assumptions, so the search paths below go to helpers whose UI process asked for them.
++//
++// The list itself comes from config.plist, key WebKitHelperProcesses, so a UI process that is not
++// in UISearchPathProcesses leaves its helpers on the firmware's WebKit: the two sides then run the
++// same generation and the IPC message names they exchange stay in agreement.
++//
++// An entry names the fixed tail of a helper executable, from /WebKit.framework onwards. The same
++// helper has reached this hook under three different roots on this install - /System/Library, the
++// cryptex copy under /private/preboot/Cryptexes/OS, and the jailbreak's own procursus tree that
++// /var/jb points at - because launchd resolves the XPC bundle through whichever framework search
++// path it was handed. The tail is identical in all three, so it is what the comparison uses. A
++// path without the component is rejected before the list is read, which keeps every other spawn
++// off the config lookup.
++#define JB_WEBKIT_HELPER_PATH_ROOT "/WebKit.framework/XPCServices/"
 +
 +static bool spawn_path_selects_webkit_helper(const char *path)
 +{
-+	size_t componentLength = sizeof(JB_WEBKIT_HELPER_PATH_COMPONENT) - 1;
-+	for (const char *cursor = path; *cursor; cursor++) {
-+		if (!strncmp(cursor, JB_WEBKIT_HELPER_PATH_COMPONENT, componentLength)) {
-+			return true;
-+		}
++	if (!strstr(path, JB_WEBKIT_HELPER_PATH_ROOT)) return false;
++
++	xpc_object_t list = jbuserconfig_get_value("WebKitHelperProcesses");
++	if (!list || xpc_get_type(list) != XPC_TYPE_ARRAY) return false;
++	size_t count = xpc_array_get_count(list);
++	size_t pathLength = strlen(path);
++	for (size_t i = 0; i < count; i++) {
++		const char *entry = xpc_array_get_string(list, i);
++		if (!entry || !*entry) continue;
++		size_t entryLength = strlen(entry);
++		if (pathLength >= entryLength && !strcmp(path + pathLength - entryLength, entry)) return true;
 +	}
 +	return false;
 +}
@@ -28,7 +45,7 @@ index 488f5e3..205f493 100644
  // The search paths this hook hands to spawned processes, and what is already in place.
  #define JB_SEARCH_PATH_COUNT 4
  
-@@ -292,6 +311,12 @@ static int spawn_exec_hook_common(bool isExec,
+@@ -292,6 +328,12 @@ static int spawn_exec_hook_common(bool isExec,
  			}
  		}
  	}

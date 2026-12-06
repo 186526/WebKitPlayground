@@ -43,11 +43,12 @@ REQUIRED = (
 LEGACY = ("DYLD_INSERT_LIBRARIES",)
 # A patched dylib carries these directories; a stale one does not.
 VALUES = (FRAMEWORK_DIR, LIBRARY_DIR)
-# The second patch limits the variables to the WebKit XPC services by matching this fragment.
-HELPER = ("/WebKit.framework/XPCServices/com.apple.WebKit.",)
-# 0004 reads this config key to allow a named UI process the same paths.  It is part of the
-# patched dylib, and the verifier asserts it, so every fixture that is meant to pass on that
-# assertion carries it.
+# 0002 limits the variables to the WebKit XPC services by matching this path root, and reads the
+# helper list out of this config key.  Both are part of the patched dylib and the verifier asserts
+# them, so every fixture that is meant to pass on those assertions carries them.
+HELPER_ROOT = ("/WebKit.framework/XPCServices/",)
+HELPER_LIST_KEY = ("WebKitHelperProcesses",)
+# 0004 reads this config key to allow a named UI process the same paths.
 UI_LIST_KEY = ("UISearchPathProcesses",)
 
 failures: list[str] = []
@@ -82,7 +83,7 @@ def main() -> int:
         # --- the patched dylib passes and carries every variable and both directories
         patched = root / "patched" / "systemhook.dylib"
         patched.parent.mkdir(parents=True)
-        patched.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY))
+        patched.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY))
         rc, out = run_verify(patched)
         check("patched dylib passes", rc == 0, out)
         check("patched dylib reports every variable", all(name in out for name in REQUIRED), out)
@@ -104,7 +105,7 @@ def main() -> int:
         # --- a patch that adds the paths but drops the insert write regresses Dopamine itself
         lost_insert = root / "lost" / "systemhook.dylib"
         lost_insert.parent.mkdir(parents=True)
-        lost_insert.write_bytes(build_macho(REQUIRED + VALUES + HELPER + UI_LIST_KEY))
+        lost_insert.write_bytes(build_macho(REQUIRED + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY))
         rc, out = run_verify(lost_insert)
         check("losing DYLD_INSERT_LIBRARIES fails", rc == 1, out)
         check("lost DYLD_INSERT_LIBRARIES is named", "FAIL: arm64e: keeps DYLD_INSERT_LIBRARIES" in out, out)
@@ -113,12 +114,26 @@ def main() -> int:
         # what crashed a 16.1 Safari UI running next to 18.3 helpers.  Such a dylib must fail.
         no_selector = root / "no-selector" / "systemhook.dylib"
         no_selector.parent.mkdir(parents=True)
-        no_selector.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + UI_LIST_KEY))
+        no_selector.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER_LIST_KEY + UI_LIST_KEY))
         rc, out = run_verify(no_selector)
-        check("a dylib without the helper selector fails", rc == 1, out)
+        check("a dylib without the helper path root fails", rc == 1, out)
         check(
-            "the missing helper selector is named",
-            "FAIL: arm64e: contains the helper path component" in out,
+            "the missing helper path root is named",
+            "FAIL: arm64e: contains the helper path root" in out,
+            out,
+        )
+
+        # --- 0002 matches a tail against the list in WebKitHelperProcesses.  A build where the
+        # comparison is compiled in but the key it reads was dropped can never admit a helper, so
+        # the override would reach no helper at all.  That must fail rather than pass.
+        no_helper_key = root / "no-helper-key" / "systemhook.dylib"
+        no_helper_key.parent.mkdir(parents=True)
+        no_helper_key.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + UI_LIST_KEY))
+        rc, out = run_verify(no_helper_key)
+        check("a dylib without the helper list key fails", rc == 1, out)
+        check(
+            "the missing helper list key is named",
+            "FAIL: arm64e: contains the helper list key" in out,
             out,
         )
 
@@ -127,7 +142,7 @@ def main() -> int:
         # process would silently fall back to the firmware WebKit.
         no_ui_key = root / "no-ui-key" / "systemhook.dylib"
         no_ui_key.parent.mkdir(parents=True)
-        no_ui_key.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER))
+        no_ui_key.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY))
         rc, out = run_verify(no_ui_key)
         check("a dylib without the UI list key fails", rc == 1, out)
         check(
@@ -141,7 +156,7 @@ def main() -> int:
         for index, missing in enumerate(REQUIRED):
             short = root / f"short-{index}" / "systemhook.dylib"
             short.parent.mkdir(parents=True)
-            short.write_bytes(build_macho(tuple(v for v in REQUIRED if v != missing) + LEGACY + VALUES + UI_LIST_KEY))
+            short.write_bytes(build_macho(tuple(v for v in REQUIRED if v != missing) + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY))
             rc, out = run_verify(short)
             check(f"a missing {missing} fails", rc == 1, out)
             check(
@@ -156,7 +171,7 @@ def main() -> int:
         shared_roots = root / "shared-roots" / "systemhook.dylib"
         shared_roots.parent.mkdir(parents=True)
         shared_roots.write_bytes(
-            build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY + ("/Library/Frameworks", "/usr/lib"))
+            build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY + ("/Library/Frameworks", "/usr/lib"))
         )
         rc, out = run_verify(shared_roots)
         check("naming a shared root fails", rc == 1, out)
@@ -170,7 +185,7 @@ def main() -> int:
         file_under_shared = root / "file-under-shared" / "systemhook.dylib"
         file_under_shared.parent.mkdir(parents=True)
         file_under_shared.write_bytes(
-            build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY + ("/usr/lib/systemhook.dylib",))
+            build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY + ("/usr/lib/systemhook.dylib",))
         )
         rc, out = run_verify(file_under_shared)
         check("a file path under /usr/lib does not trip the root check", rc == 0, out)
@@ -181,8 +196,8 @@ def main() -> int:
         universal.write_bytes(
             build_fat(
                 [
-                    build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY, "arm64e"),
-                    build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY, "arm64"),
+                    build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY, "arm64e"),
+                    build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY, "arm64"),
                 ]
             )
         )
@@ -196,7 +211,7 @@ def main() -> int:
         half.write_bytes(
             build_fat(
                 [
-                    build_macho(REQUIRED + LEGACY + VALUES + HELPER, "arm64e"),
+                    build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY, "arm64e"),
                     build_macho(LEGACY, "arm64"),
                 ]
             )
@@ -224,7 +239,7 @@ def main() -> int:
         # search-path names, so the gate cannot pass on a tar that ships the stock binary.
         patched_hook = root / "launchdhook-patched" / "launchdhook.dylib"
         patched_hook.parent.mkdir(parents=True)
-        patched_hook.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY))
+        patched_hook.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY))
         rc, out = run_verify(patched_hook, ["--kind", "launchdhook"])
         check("patched launchdhook passes", rc == 0, out)
         check(
@@ -248,7 +263,7 @@ def main() -> int:
         # spawn_hook.c:36-37 statfs()es the bare /usr/lib, so launchdhook may carry that entry.
         hook_statfs = root / "launchdhook-statfs" / "launchdhook.dylib"
         hook_statfs.parent.mkdir(parents=True)
-        hook_statfs.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY + ("/usr/lib",)))
+        hook_statfs.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY + ("/usr/lib",)))
         rc, out = run_verify(hook_statfs, ["--kind", "launchdhook"])
         check("launchdhook may carry the bare /usr/lib it statfs()es", rc == 0, out)
 
@@ -256,7 +271,7 @@ def main() -> int:
         hook_broad = root / "launchdhook-broad" / "launchdhook.dylib"
         hook_broad.parent.mkdir(parents=True)
         hook_broad.write_bytes(
-            build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY + ("/usr/lib", "/Library/Frameworks"))
+            build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY + ("/usr/lib", "/Library/Frameworks"))
         )
         rc, out = run_verify(hook_broad, ["--kind", "launchdhook"])
         check("launchdhook still may not name /Library/Frameworks", rc == 1, out)
@@ -264,7 +279,7 @@ def main() -> int:
         # --- the excuse is scoped to launchdhook: systemhook may not carry the bare root
         hook_root = root / "systemhook-root" / "systemhook.dylib"
         hook_root.parent.mkdir(parents=True)
-        hook_root.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER + UI_LIST_KEY + ("/usr/lib",)))
+        hook_root.write_bytes(build_macho(REQUIRED + LEGACY + VALUES + HELPER_ROOT + HELPER_LIST_KEY + UI_LIST_KEY + ("/usr/lib",)))
         rc, out = run_verify(hook_root)
         check("systemhook still may not carry the bare /usr/lib", rc == 1, out)
 
