@@ -1,15 +1,14 @@
 diff --git a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
 --- a/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
 +++ b/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm
-@@ -341,9 +341,11 @@ void WebProcessPool::platformInitialize(NeedsGlobalStaticInitialization needsGlob
+@@ -340,4 +340,5 @@ void WebProcessPool::platformInitialize(NeedsGlobalStaticInitialization needsGlob
+         for (const auto& pool : WebProcessPool::allProcessPools())
              logProcessPoolState(pool.get());
      });
  
 +#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
-     PAL::registerNotifyCallback("com.apple.WebKit.restrictedDomains"_s, ^{
-         RestrictedOpenerDomainsController::shared();
-     });
+@@ -347,3 +348,4 @@
 +#endif
- 
  }
  
+ void WebProcessPool::platformResolvePathsForSandboxExtensions()
