@@ -508,6 +508,23 @@ Building (1):
 
 ## Known limitations and troubleshooting
 
+- The 626 tree does not build its WebGPU target at a 16.1 deployment target. Run 47873004789 stopped
+  there with 24 errors of the form `error: '<Type>' is only available in iOS 16.4.0 or newer`:
+  `Buffer.swift` 4 (lines 28, 39, 44, 58), `CommandEncoder.swift` 18 (lines 37, 38, 47, 48, 51, 65,
+  75, 85, 95, 96, 98, 113, 121, 129, 154, 160, 291, 300), `Queue.swift` 2 (lines 31, 36). The
+  iPhoneOS 27.2 SDK marks the Metal types those classes wrap `@available(iOS 16.4, *)` — `Buffer.h:68`
+  and `Buffer.h:98` take `id<MTLBuffer>`, and `Queue.h:81`, `:114`, `:117` and `:164` do the same — and
+  Swift's C++ interop propagates that annotation onto the exported `WebGPU.Buffer`,
+  `WebGPU.CommandEncoder` and `WebGPU.Queue` classes, so no Swift code can name them at 16.1. The
+  remedy is not a source patch: pass `ENABLE_WEBGPU_SWIFT=` on the `Tools/Scripts/build-webkit`
+  command line in `.github/workflows/build-webkit.yml`, in the block that already passes
+  `IPHONEOS_DEPLOYMENT_TARGET`, `ONLY_ACTIVE_ARCH` and `GCC_TREAT_WARNINGS_AS_ERRORS`. The xcconfig
+  cannot scope it, because neither tree conditions any value on the deployment target and
+  `[sdk=iphone*]` covers every iPhone SDK. This is deferred until the IPC patch split lands. One part
+  is unverified: `Source/WebGPU/Configurations/WebGPU.xcconfig:141` drops every `.swift` file through
+  `EXCLUDED_SOURCE_FILE_NAMES_ = *.swift;`, but whether that also excludes the generated
+  `rdar150228472.swift`, which `Source/WTF/Scripts/generate-platform-args:107` writes and
+  `Source/WebGPU/WebGPU.xcodeproj/project.pbxproj:1370` and `:1439` list, has not been measured.
 - The two ASC guard patches are anchored on the 626 tree, which spells the soft-link class getters
   differently. A dispatch on the `Safari-18.3.1-iOS-18.3.2` ref stops in
   `Apply worktree patch` with `REQUIRED PATCH DOES NOT APPLY` on the first of them. Behind it,
