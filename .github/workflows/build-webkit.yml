@@ -1573,6 +1573,8 @@ jobs:
           # into a cold build. CLANG_ENABLE_COMPILE_CACHE follows the same switch and is
           # passed alongside it, matching .github/workflows/build-jsc-27-probe.yml:251-252 and
           # Tools/Scripts/build-and-analyze:191-192.
+          # ENABLE_WEBGPU_SWIFT= is passed empty so the WebGPU target excludes its Swift
+          # sources: the SDK annotates the Metal types they wrap @available(iOS 16.4, *).
           Tools/Scripts/build-webkit --ios-device --release --use-ccache \
             WK_USE_CCACHE=YES \
             ARCHS="$WK_BUILD_ARCH" \
@@ -1582,6 +1584,7 @@ jobs:
             "$WK_SDK_DIR_MACOSX_SETTING=$WK_SDK_DIR_MACOSX_RESOLVED" \
             ONLY_ACTIVE_ARCH=NO \
             GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+            ENABLE_WEBGPU_SWIFT= \
             OTHER_CFLAGS='$(inherited) -Wno-error -DUSE_BROWSERENGINEKIT=0 -DUSE_EXTENSIONKIT=0' \
             OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error -DUSE_BROWSERENGINEKIT=0 -DUSE_EXTENSIONKIT=0' \
             OTHER_TAPI_FLAGS='$(inherited) -DUSE_BROWSERENGINEKIT=0 -DUSE_EXTENSIONKIT=0' \
