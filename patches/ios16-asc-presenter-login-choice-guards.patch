@@ -1,8 +1,8 @@
 diff --git a/Source/WebKit/Platform/spi/Cocoa/AuthenticationServicesCoreSPI.h b/Source/WebKit/Platform/spi/Cocoa/AuthenticationServicesCoreSPI.h
-index 4f59da0..3731e49 100644
+index 0aa7da2..21d1ad1 100644
 --- a/Source/WebKit/Platform/spi/Cocoa/AuthenticationServicesCoreSPI.h
 +++ b/Source/WebKit/Platform/spi/Cocoa/AuthenticationServicesCoreSPI.h
-@@ -27,6 +27,8 @@
+@@ -29,6 +29,8 @@ DECLARE_SYSTEM_HEADER
  
  #if HAVE(ASC_AUTH_UI) || HAVE(UNIFIED_ASC_AUTH_UI) || HAVE(WEB_AUTHN_AS_MODERN)
  
@@ -11,11 +11,11 @@ index 4f59da0..3731e49 100644
  @interface ASCWebKitSPISupport : NSObject
  @property (class, nonatomic) BOOL shouldUseAlternateCredentialStore;
  @property (class, nonatomic, readonly) BOOL shouldUseAlternateKeychainAttribute;
-@@ -217,8 +219,11 @@ typedef NS_ENUM(NSInteger, ASPublicKeyCredentialResidentKeyPreference) {
+@@ -224,8 +226,11 @@ typedef NS_ENUM(NSInteger, ASPublicKeyCredentialResidentKeyPreference) {
  
  @interface ASCSecurityKeyPublicKeyCredentialLoginChoice : NSObject <ASCLoginChoiceProtocol>
  
-+// A 16.x class implements the identifier: form; a 18.x class implements the userHandle: form. The
++// A 16.x class implements the identifier: form; an 18.x class implements the userHandle: form. The
 +// patch that guards the presenter sends both spellings at runtime, so both have to be declared here.
  - (instancetype)initRegistrationChoiceWithOptions:(ASCPublicKeyCredentialCreationOptions *)options;
  - (instancetype)initWithName:(NSString *)name displayName:(NSString *)displayName userHandle:(NSData *)userHandle;
@@ -23,7 +23,7 @@ index 4f59da0..3731e49 100644
  - (instancetype)initAssertionPlaceholderChoice;
  
  @property (nonatomic, nullable, readonly, copy) NSString *name;
-@@ -235,6 +240,7 @@ typedef NS_ENUM(NSInteger, ASPublicKeyCredentialResidentKeyPreference) {
+@@ -242,6 +247,7 @@ typedef NS_ENUM(NSInteger, ASPublicKeyCredentialResidentKeyPreference) {
  
  - (instancetype)initRegistrationChoiceWithOptions:(ASCPublicKeyCredentialCreationOptions *)options;
  - (instancetype)initWithName:(NSString *)name displayName:(NSString *)displayName userHandle:(NSData *)userHandle;
@@ -32,7 +32,7 @@ index 4f59da0..3731e49 100644
  @property (nonatomic, readonly, copy) NSString *name;
  @property (nonatomic, readonly, copy) NSString *displayName;
 diff --git a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm
-index 2424a6b..3a6a77a 100644
+index a2bc0aa..c1e036d 100644
 --- a/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm
 +++ b/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm
 @@ -33,6 +33,7 @@
@@ -43,9 +43,9 @@ index 2424a6b..3a6a77a 100644
  
  #import "AuthenticationServicesCoreSoftLink.h"
  
-@@ -188,6 +189,26 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
+@@ -217,6 +218,26 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
          m_responseHandler(nullptr);
-     m_responseHandler = WTFMove(completionHandler);
+     m_responseHandler = WTF::move(completionHandler);
  
 +    // A 16.x AuthenticationServicesCore does not implement
 +    // -initWithName:displayName:userHandle: on either login choice class. It implements
@@ -58,59 +58,59 @@ index 2424a6b..3a6a77a 100644
 +    // already carries, and one operation UUID shared by every choice of this request.
 +    RetainPtr<NSUUID> operationUUID = adoptNS([[NSUUID alloc] init]);
 +    auto identifierForResponse = [] (const Ref<AuthenticatorAssertionResponse>& response) -> RetainPtr<id> {
-+        auto* rawId = response->rawId();
-+        if (!rawId || !rawId->byteLength())
++        auto& rawId = response->rawId();
++        if (!rawId.byteLength())
 +            return nullptr;
 +        Class identifierClass = NSClassFromString(@"WBSPublicKeyCredentialIdentifier");
 +        if (!identifierClass || ![identifierClass instancesRespondToSelector:@selector(initWithCredentialID:)])
 +            return nullptr;
-+        return adoptNS([(id)[identifierClass alloc] initWithCredentialID:toNSData(rawId->span()).get()]);
++        return adoptNS([(id)[identifierClass alloc] initWithCredentialID:toNSData(rawId.span()).get()]);
 +    };
 +
      if (source == WebAuthenticationSource::External) {
          auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
  
-@@ -200,7 +221,19 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
+@@ -229,7 +250,19 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
              if (response->userHandle())
                  userHandle = toNSData(response->userHandle()->span());
  
--            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+-            auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() userHandle:userHandle.get()]);
 +            RetainPtr<ASCSecurityKeyPublicKeyCredentialLoginChoice> loginChoice;
-+            if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
-+                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
-+            else if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:identifier:publicKeyCredentialOperationUUID:)]) {
++            if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClassSingleton() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
++                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() userHandle:userHandle.get()]);
++            else if ([getASCSecurityKeyPublicKeyCredentialLoginChoiceClassSingleton() instancesRespondToSelector:@selector(initWithName:displayName:identifier:publicKeyCredentialOperationUUID:)]) {
 +                // Without an identifier the legacy initializer cannot describe this credential. Skip
 +                // the entry rather than send a selector the class does not answer.
 +                auto identifier = identifierForResponse(response);
 +                if (!identifier)
 +                    continue;
-+                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]);
++                loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() publicKeyCredentialOperationUUID:operationUUID.get()]);
 +            } else
 +                continue;
 +
              [loginChoices addObject:loginChoice.get()];
  
-             m_credentials.add(response->name(), WTFMove(response));
-@@ -217,7 +250,17 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
+             m_credentials.add(response->name(), WTF::move(response));
+@@ -246,7 +279,17 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
              if (response->userHandle())
                  userHandle = toNSData(response->userHandle()->span());
  
--            auto loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+-            auto loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() userHandle:userHandle.get()]);
 +            RetainPtr<ASCPlatformPublicKeyCredentialLoginChoice> loginChoice;
-+            if ([getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
-+                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
-+            else if ([getASCPlatformPublicKeyCredentialLoginChoiceClass() instancesRespondToSelector:@selector(initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:)]) {
++            if ([getASCPlatformPublicKeyCredentialLoginChoiceClassSingleton() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)])
++                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() userHandle:userHandle.get()]);
++            else if ([getASCPlatformPublicKeyCredentialLoginChoiceClassSingleton() instancesRespondToSelector:@selector(initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID:)]) {
 +                auto identifier = identifierForResponse(response);
 +                if (!identifier)
 +                    continue;
-+                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:operationUUID.get()]);
++                loginChoice = adoptNS([allocASCPlatformPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() identifier:(WBSPublicKeyCredentialIdentifier *)identifier.get() relyingPartyIdentifier:nullptr publicKeyCredentialOperationUUID:operationUUID.get()]);
 +            } else
 +                continue;
 +
              [m_context addLoginChoice:loginChoice.get()];
  
-             m_credentials.add(response->name(), WTFMove(response));
-@@ -247,6 +290,10 @@ void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult
+             m_credentials.add(response->name(), WTF::move(response));
+@@ -276,6 +319,10 @@ void AuthenticatorPresenterCoordinator::dimissPresenter(WebAuthenticationResult
      if (result == WebAuthenticationResult::Succeeded && m_credentialRequestHandler) {
          // FIXME(219767): Replace the ASCAppleIDCredential with the upcoming WebAuthn credentials one.
          // This is just a place holder to tell the UI that the ceremony succeeds.

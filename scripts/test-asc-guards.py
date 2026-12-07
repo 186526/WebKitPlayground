@@ -357,21 +357,28 @@ def patched_fixture():
     for required in (
         "respondsToSelector:@selector(setClientDataJSON:)",
         "setClientDataHash:toNSData(WebCore::buildClientDataJsonHash(",
-        "instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)",
+        "instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataHash:userVerificationPreference:allowedCredentials:)",
         "clientDataHash:toNSData(WebCore::buildClientDataJsonHash(",
         "respondsToSelector:@selector(setWindowSceneIdentifier:)",
     ):
         if required not in added_text:
             raise AssertionError("patch no longer adds %r, so the guard it was meant to add is gone" % required)
 
+    # The patch targets the 626 tree, where configureAssertionOptions already branches on the
+    # clientDataJSON: selector. The patch does not add that test; it adds the clientDataHash: branch
+    # under it and turns the six-argument JSON fallback into `return nil`. Requiring the patch to add
+    # the origin: test would demand a second copy of a line 626 already carries, and a hunk that
+    # rewrote the existing branch could not apply at an offset.
+    if "instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)" in added_text:
+        raise AssertionError("patch adds a second clientDataJSON: capability test, but 626 already carries one")
+
     # Both fallbacks hash through WebCore's own helper, which leaves no local helper to keep in step.
     if "clientDataJSONHash" in added_text:
         raise AssertionError("patch adds a local clientDataJSONHash helper instead of using WebCore::buildClientDataJsonHash")
 
-    # The guard needs a variable holding either initializer's result, and a bare `RetainPtr name;`
-    # has no template argument to deduce, so it would not compile. Spell the type out.
-    if "RetainPtr<ASCPublicKeyCredentialAssertionOptions> assertionOptions;" not in added_text:
-        raise AssertionError("patch no longer declares assertionOptions with an explicit template argument")
+    # The existing `RetainPtr<ASCPublicKeyCredentialAssertionOptions> assertionOptions;` line stays in
+    # the tree untouched, so the patch only adds to the branch under it. A bare `RetainPtr name;` has
+    # no template argument to deduce and would not compile; the patch must not introduce one.
     if re.search(r"^\+.*\bRetainPtr assertionOptions;", PATCH.read_text(encoding="utf8"), re.M):
         raise AssertionError("patch declares assertionOptions without a type, which does not compile")
     return PATCHED
@@ -568,6 +575,26 @@ def main():
         0,
         "--needs-guard",
     )
+
+    # The class getter spelling differs by tree: 18.3.1 declares getXClass(), and the 626 tree declares
+    # getXClassSingleton() (Source/WTF/wtf/cocoa/SoftLinking.h). The 626-targeted patch spells the
+    # Singleton form, so the checker has to accept both; these two cases pin that both spellings count
+    # as a guard, rather than pinning whichever one the fixture happens to use.
+    for suffix, name in (("Singleton", "getXClassSingleton()"), ("", "getXClass()")):
+        for getter, selector in (
+            ("getASCSecurityKeyPublicKeyCredentialLoginChoiceClass", "security-key"),
+            ("getASCPlatformPublicKeyCredentialLoginChoiceClass", "platform"),
+        ):
+            guarded = PRESENTER_PATCHED.replace(
+                "[%s() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]" % getter,
+                "[%s%s() instancesRespondToSelector:@selector(initWithName:displayName:userHandle:)]" % (getter, suffix),
+                1,
+            )
+            case(
+                "presenter %s guard spelled %s passes" % (selector, name),
+                guarded,
+                0,
+            )
 
     # A tree that already sends the identifier: form needs no patch: the old send pattern matched any
     # initWithName: and would have demanded the patch here, hard-failing a precheck loop.
