@@ -438,7 +438,7 @@ $ git show releases/Apple/Safari-18.3.1-iOS-18.3.2:Source/WTF/wtf/cocoa/RuntimeA
 
 反向组合同样会死，且死法相同：18.3 的 UI 进程发 12 字节，16.1 的辅助进程在 `EPM16:91` 断言长度等于 8，中止。这一条对定位混合部署时的进程死亡有用，两个方向都不能靠「某一版有回退逻辑」绕过。
 
-以上四条都是 tag 原文的求值结果。本工程产物只构建 18.3 一侧（`.github/workflows/build-webkit.yml:9` 的 `webkit_ref` 默认值为 `releases/Apple/Safari-18.3.1-iOS-18.3.2`），16.1 的辅助进程是设备上的系统二进制，`patches/` 不作用于它，所以产物只改变 16.1 UI 配 18.3 helper 这一个方向。该方向在 `patches/ios16-xpc-bootstrap-compat.patch` 里删掉了这条断言，改成按数据块宽度分派：8 字节走窄支，只记一条日志、位图保持全零、返回真，调用方丢弃返回值，进程继续初始化，不再中止。断言在当前树上的实际形态见「修补补丁的现状与缺口」一节。
+以上四条都是 tag 原文的求值结果。本工程产物只构建 18.3 一侧（派发时在 `.github/workflows/build-webkit.yml:13` 的 `webkit_ref` 里写明 `releases/Apple/Safari-18.3.1-iOS-18.3.2`；这个输入没有默认值），16.1 的辅助进程是设备上的系统二进制，`patches/` 不作用于它，所以产物只改变 16.1 UI 配 18.3 helper 这一个方向。该方向在 `patches/ios16-xpc-bootstrap-compat.patch` 里删掉了这条断言，改成按数据块宽度分派：8 字节走窄支，只记一条日志、位图保持全零、返回真，调用方丢弃返回值，进程继续初始化，不再中止。断言在当前树上的实际形态见「修补补丁的现状与缺口」一节。
 
 ## 未验证项
 

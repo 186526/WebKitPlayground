@@ -266,9 +266,9 @@ lists platforms rather than a range.
 
 `webkit_ref` and `webkit_commit` are both empty by default, and exactly one of them has to be set in
 the dispatch payload. `Fetch WebKit source` refuses a payload that sets both and a payload that sets
-neither, so a run never picks a source on its own. Neither input can be emptied back to a declared
-default: GitHub Actions substitutes the declared default whenever the payload omits an input or sends
-it as an empty string, so an input left out of the payload is not an input left unset.
+neither, so a run never picks a source on its own. An input the payload omits or sends as an empty
+string arrives at its declared default, which for both identity inputs is empty, so leaving one out is
+the same as leaving it unset.
 
 ```sh
 gh workflow run build-webkit.yml --ref main \
