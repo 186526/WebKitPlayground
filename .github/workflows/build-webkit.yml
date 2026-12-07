@@ -605,6 +605,7 @@ jobs:
           ref_needs_asc_selector_guards=0
           ref_needs_presenter_login_choice_guards=0
           ref_needs_xpc_bootstrap_compat=0
+          ref_needs_extensionkit_termination_guard=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -706,6 +707,24 @@ jobs:
                 "WebKit/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm" 2>/dev/null; then
             ref_needs_xpc_bootstrap_compat=1
           fi
+          # patches/ios16-extensionkit-termination-compile-fix.patch rewrites the same three
+          # ExtensionKit guards in XPCUtilities.h, XPCUtilities.mm and AuxiliaryProcessProxyCocoa.mm.
+          # The 626 tree compiles the watchdog's ExtensionKit arm because PlatformUse.h keys
+          # USE_EXTENSIONKIT_PROCESS_TERMINATION on PLATFORM(IOS) alone (382-383), so its
+          # AuxiliaryProcessProxyCocoa.mm still opens the watchdog block with a bare
+          # `#if USE(EXTENSIONKIT_PROCESS_TERMINATION)` at :104. The 18.3.1 file has no such
+          # line: its watchdog is a single `#if USE(RUNNINGBOARD)` arm at :74-81 calling
+          # XPCConnectionTerminationWatchdog, and PlatformUse.h there also requires
+          # __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000 (423). No hunk spans both trees, so the
+          # guard line's presence is the fact that decides. Read from the file rather than from a
+          # tag so a commit sha decides the same question as a tag.
+          # The pattern stops at the macro name, so a trailing comment on that line does not hide
+          # the unguarded guard, and it cannot match `#if USE(EXTENSIONKIT) && ...` because the
+          # next character there is `)` rather than whitespace.
+          if grep -qE '^[[:space:]]*#if[[:space:]]+USE\(EXTENSIONKIT_PROCESS_TERMINATION\)' \
+              "WebKit/Source/WebKit/UIProcess/Cocoa/AuxiliaryProcessProxyCocoa.mm" 2>/dev/null; then
+            ref_needs_extensionkit_termination_guard=1
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -746,6 +765,7 @@ jobs:
           echo "unguarded ASC selector send in ${WEBKIT_REF}: ${ref_needs_asc_selector_guards}"
           echo "unguarded ASC presenter login-choice send in ${WEBKIT_REF}: ${ref_needs_presenter_login_choice_guards}"
           echo "the XPC bootstrap compat patch is required in ${WEBKIT_REF}: ${ref_needs_xpc_bootstrap_compat}"
+          echo "unguarded ExtensionKit termination watchdog in ${WEBKIT_REF}: ${ref_needs_extensionkit_termination_guard}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           # Patches that were skipped above are not part of the tree, so the include check after
           # this loop must not read them. This collects the ones that applied.
@@ -830,6 +850,22 @@ jobs:
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
                   fi
+                  ;;
+                ios16-extensionkit-termination-compile-fix.patch)
+                  # A ref whose AuxiliaryProcessProxyCocoa.mm still opens the watchdog block with
+                  # a bare `#if USE(EXTENSIONKIT_PROCESS_TERMINATION)` compiles the ExtensionKit
+                  # arm while the workflow builds with -DUSE_EXTENSIONKIT=0, and the arm calls
+                  # extensionProcess() and the five-argument ProcessAndUIAssertion::create, both
+                  # of which exist only under USE(EXTENSIONKIT). The patch exists for that shape,
+                  # so a skip there is a stale patch. The 18.3.1 blobs have no such guard line:
+                  # their watchdog is a single USE(RUNNINGBOARD) arm over
+                  # XPCConnectionTerminationWatchdog, so no hunk spans both trees and a skip on
+                  # those refs is correct.
+                  if [ "$ref_needs_extensionkit_termination_guard" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} does not take the ExtensionKit termination fix: $p"
                   ;;
                 ios16-network-session-proxy-configurations-guard.patch)
                   # A ref whose applyProxyConfigurationToSessionConfiguration still writes
