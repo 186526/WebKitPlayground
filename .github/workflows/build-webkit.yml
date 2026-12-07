@@ -574,7 +574,7 @@ jobs:
             # 16.x worktree patches only match their own tag. The ios18-public-sdk patches fix
             # missing guards that affect every tag built against the public iOS SDK, so a skip there
             # means the patch is stale and the build would fail 90 minutes later.
-            if ! git -C WebKit apply --check -v "$PWD/$p"; then
+            if ! git -C WebKit apply --check --unidiff-zero -v "$PWD/$p"; then
               case "$(basename "$p")" in
                 ios18-public-sdk-libpas-ulock-flags.patch)
                   if [ "$ref_needs_ulock_flags_api" = 1 ]; then
@@ -717,7 +717,7 @@ jobs:
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
                   else
-                    echo "${WEBKIT_REF} does not take the message number translation: $(git -C WebKit apply --check "$PWD/$p" 2>&1 | head -1)"
+                    echo "${WEBKIT_REF} does not take the message number translation: $(git -C WebKit apply --check --unidiff-zero "$PWD/$p" 2>&1 | head -1)"
                   fi
                   ;;
                 *)
@@ -731,7 +731,7 @@ jobs:
               echo "SKIP (does not apply to ${WEBKIT_REF}): $p"
               continue
             fi
-            git -C WebKit apply -v "$PWD/$p"
+            git -C WebKit apply --unidiff-zero -v "$PWD/$p"
             echo "APPLIED: $p"
             applied_patches="${applied_patches} $p"
             # git apply's exit status says the hunks landed; it does not say the files the patch
