@@ -1,10 +1,13 @@
 diff --git a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
 --- a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
 +++ b/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h
-@@ -159,6 +159,13 @@
+@@ -157,6 +157,13 @@
+     void platformDestroy();
+ 
+ #if PLATFORM(COCOA)
      void terminateXPCConnection();
  #endif
-
+ 
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +    bool launchWithRegisteredPort(ASCIILiteral);
 +    void cancelRegisteredPortListener();
@@ -12,16 +15,13 @@ diff --git a/Source/WebKit/UIProcess/Launcher/ProcessLauncher.h b/Source/WebKit/
 +    pid_t m_spawnedHelperPID { 0 };
 +#endif
 +
-     Client* m_client;
-
- #if PLATFORM(COCOA)
 diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
 --- a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
 +++ b/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm
-@@ -53,6 +53,18 @@
+@@ -53,5 +53,17 @@
  #import <wtf/text/CString.h>
  #import <wtf/text/WTFString.h>
-
+ 
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +#import <cerrno>
 +#import <dlfcn.h>
@@ -36,11 +36,10 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +
  #if PLATFORM(MAC)
  #import "CodeSigning.h"
- #endif
-@@ -235,8 +247,226 @@
- }
- #endif
-
+@@ -234,8 +246,226 @@
++}
++#endif
++
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +static constexpr Seconds registeredPortLaunchTimeout = 10_s;
 +
@@ -252,9 +251,9 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +{
 +    if (auto listener = std::exchange(m_registeredPortListener, nullptr))
 +        xpc_connection_cancel(listener.get());
-+}
-+#endif
-+
+ }
+ #endif
+ 
  void ProcessLauncher::platformDestroy()
  {
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
@@ -264,10 +263,7 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
  #if USE(EXTENSIONKIT)
      if (m_process)
          m_process->invalidate();
-@@ -305,6 +535,14 @@
-     launchWithExtensionKit(*this, m_launchOptions.processType, m_client, WTFMove(handler));
- #else
-     auto name = serviceName(m_launchOptions, m_client);
+@@ -308,4 +538,12 @@
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)
 +    // Registered-port spawn is the default; set WK_HELPER_SPAWN=launchd to use named XPC.
 +    if (auto mode = getenv("WK_HELPER_SPAWN"); !mode || strcmp(mode, "launchd")) {
@@ -279,10 +275,11 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
      m_xpcConnection = adoptOSObject(xpc_connection_create(name, nullptr));
      finishLaunchingProcess(name);
  #endif
-@@ -315,16 +553,30 @@
+ }
+@@ -315,7 +553,13 @@
      uuid_t uuid;
      uuid_generate(uuid);
-
+ 
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +    const bool isRegisteredPortLaunch = m_spawnedHelperPID;
 +    if (!isRegisteredPortLaunch)
@@ -290,30 +287,28 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +#else
      xpc_connection_set_oneshot_instance(m_xpcConnection.get(), uuid);
 +#endif
-
+ 
      // Inherit UI process localization. It can be different from child process default localization:
      // 1. When the application and system frameworks simply have different localized resources available, we should match the application.
-     // 1.1. An important case is WebKitTestRunner, where we should use English localizations for all system frameworks.
-     // 2. When AppleLanguages is passed as command line argument for UI process, or set in its preferences, we should respect it in child processes.
- #if !USE(EXTENSIONKIT)
-+#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)
+@@ -326,5 +570,11 @@
++#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +    if (!isRegisteredPortLaunch) {
-+        auto initializationMessage = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
-+        _CFBundleSetupXPCBootstrap(initializationMessage.get());
-+        xpc_connection_set_bootstrap(m_xpcConnection.get(), initializationMessage.get());
-+    }
-+#else
-     auto initializationMessage = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
++#endif
      _CFBundleSetupXPCBootstrap(initializationMessage.get());
      xpc_connection_set_bootstrap(m_xpcConnection.get(), initializationMessage.get());
- #endif
++#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
++    }
 +#endif
-
+ #endif
+ 
      // Create the listening port.
-@@ -460,6 +712,11 @@
+@@ -458,8 +708,13 @@
+         // We failed to launch. Release the send right.
+         deallocateSendRightSafely(listeningPort);
+ 
          // And the receive right.
          mach_port_mod_refs(mach_task_self(), listeningPort, MACH_PORT_RIGHT_RECEIVE, -1);
-
+ 
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +        if (processLauncher->m_spawnedHelperPID)
 +            kill(processLauncher->m_spawnedHelperPID, SIGKILL);
@@ -321,10 +316,10 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +
          if (processLauncher->m_xpcConnection)
              xpc_connection_cancel(processLauncher->m_xpcConnection.get());
-         processLauncher->m_xpcConnection = nullptr;
-@@ -498,7 +755,29 @@
+@@ -497,4 +752,13 @@
+         return;
      }
-
+ 
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +    if (isRegisteredPortLaunch) {
 +        RunLoop::main().dispatchAfter(registeredPortLaunchTimeout, [weakLauncher = ThreadSafeWeakPtr { *this }, eventHandlerBlock] {
@@ -335,7 +330,7 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +#endif
 +
      ref();
-     xpc_connection_send_message_with_reply(m_xpcConnection.get(), bootstrapMessage.get(), dispatch_get_main_queue(), ^(xpc_object_t reply) {
+@@ -502,4 +766,17 @@
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
 +        if (isRegisteredPortLaunch && isLaunching() && xpc_get_type(reply) != XPC_TYPE_ERROR) {
 +            // Bootstrap relies on the send right being available only to the spawned child.
@@ -352,8 +347,11 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
          // Errors are handled in the event handler.
          // It is possible for this block to be called after the error event handler, in which case we're no longer
          // launching and we already took care of cleaning things up.
-@@ -556,9 +835,15 @@
-
+         if (isLaunching() && xpc_get_type(reply) != XPC_TYPE_ERROR) {
+@@ -561,8 +838,14 @@
+     terminateXPCConnection();
+ }
+ 
  void ProcessLauncher::terminateXPCConnection()
  {
 +#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR) && !USE(EXTENSIONKIT)
@@ -364,7 +362,4 @@ diff --git a/Source/WebKit/UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm b/So
 +
      if (!m_xpcConnection)
          return;
-
-     xpc_connection_cancel(m_xpcConnection.get());
- #if !USE(EXTENSIONKIT)
-     terminateWithReason(m_xpcConnection.get(), WebKit::ReasonCode::Invalidation, "ProcessLauncher::platformInvalidate");
+ 
