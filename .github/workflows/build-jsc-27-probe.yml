@@ -40,6 +40,11 @@ jobs:
     # xcode-27 is the GA GitHub-hosted label (actions/runner-images issue 15397).
     timeout-minutes: 180
     steps:
+      # The macOS SDK resolution runs scripts/provide-macos-sdk-for-additions-tree.sh, so the
+      # repository has to be on the runner before that step. WebKit itself is still fetched
+      # separately below, into the WebKit subdirectory; this checkout never touches it.
+      - uses: actions/checkout@v4
+
       - name: Select Xcode 27.2
         run: |
           set -euo pipefail
@@ -168,114 +173,23 @@ jobs:
         run: |
           set -euo pipefail
           cd WebKit
-          # WebKitLibraries/SDKs/iphoneos27.0-additions.sdk/SDKSettings.plist:16-17 pins
-          # WK_SDK_DIR_macosx to
-          # $(DEVELOPER_DIR)/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.0.sdk.
-          # Xcode 27.2 ships MacOSX27.2.sdk and no 27.0 (the image's Installed SDKs table
-          # assigns macOS 27.0 to Xcode 27.0 and 27.1), so after the Select Xcode step that
-          # pin names a directory that does not exist. The 26.0 additions tree is unaffected:
-          # its plist names the unversioned MacOSX.sdk.
+          # WebKitLibraries/SDKs/iphoneos27.0-additions.sdk/SDKSettings.plist pins
+          # WK_SDK_DIR_macosx to MacOSX27.0.sdk, and Xcode 27.2 ships MacOSX27.2.sdk and no
+          # 27.0, so after the Select Xcode step that pin names a directory that does not
+          # exist. scripts/provide-macos-sdk-for-additions-tree.sh reads the setting the
+          # tree's own SymlinkedHeaders.xcfilelist consumes, picks the highest versioned
+          # MacOSX*.sdk when the pinned one is missing, verifies that the xcodebuild
+          # command-line override reaches the build, falls back to a symlink when it does
+          # not, and exports WK_SDK_DIR_MACOSX_SETTING / WK_SDK_DIR_MACOSX_RESOLVED. The
+          # reasoning behind each branch lives in that script: build-webkit.yml runs the
+          # same file, so the two workflows cannot drift apart.
           #
-          # One consumer reads the setting: the ten $(WK_SDK_DIR_macosx)/usr/include/...
-          # lines of the same tree's SymlinkedHeaders.xcfilelist, expanded by the input file
-          # list of the "Symlink public SDK headers" phase (Source/WTF/WTF.xcodeproj/
-          # project.pbxproj:4486) and consumed by
-          # Source/WTF/Scripts/symlink-public-sdk-headers-for-embedded-platforms:19 and :64.
-          # No .xcconfig turns it into an -isystem path, so it only has to name an existing
-          # macOS SDK directory.
-          #
-          # DefaultProperties is the lowest build-setting layer and the xcodebuild command
-          # line is the highest, so the value can be replaced by passing WK_SDK_DIR_macosx=
-          # through build-webkit, which routes KEY=value arguments into the xcodebuild
-          # invocation. The override is only used once -showBuildSettings reports it back;
-          # otherwise the pinned name gets a symlink to the real SDK, which needs no
-          # build-setting precedence at all. Either way the Build step passes the value below
-          # explicitly, so the resolved setting is the same one that was checked here.
-          additions="WebKitLibraries/SDKs/$WK_ADDITIONS_SDK_TREE"
-          developer_dir="$(xcode-select -p)"
-          pinned="$(plutil -extract DefaultProperties.WK_SDK_DIR_macosx raw -o - "$additions/SDKSettings.plist" \
-            | sed "s|\$(DEVELOPER_DIR)|${developer_dir}|")"
-          sdk_dir="$(dirname "$pinned")"
-          echo "DEVELOPER_DIR: ${developer_dir}"
-          echo "${additions}/SDKSettings.plist pins WK_SDK_DIR_macosx to: ${pinned}"
-
-          if [ -d "$pinned" ]; then
-            real_sdk="$pinned"
-            echo "the pinned macOS SDK exists: ${real_sdk}"
-          else
-            if [ -L "$pinned" ]; then
-              echo "::error::${pinned} is a symlink that does not resolve"
-              ls -l "$pinned"
-              exit 1
-            fi
-            # Version numbers are compared field by field in awk rather than with sort -V, which
-            # the runner's BSD sort does not portably provide.
-            candidates=()
-            for candidate in "$sdk_dir"/MacOSX*.sdk; do
-              [ -d "$candidate" ] || continue
-              version="$(basename "$candidate" .sdk)"
-              candidates+=("${version#MacOSX} $candidate")
-            done
-            if [ "${#candidates[@]}" -eq 0 ]; then
-              echo "::error::${pinned} does not exist and ${sdk_dir} holds no MacOSX*.sdk"
-              echo "contents of ${sdk_dir}:"
-              ls -1 "$sdk_dir" 2>/dev/null || echo '(the directory does not exist)'
-              exit 1
-            fi
-            real_sdk="$(printf '%s\n' "${candidates[@]}" | awk '
-              {
-                split($1, v, ".")
-                better = (best == "")
-                for (i = 1; i <= 3; i++) {
-                  if ((v[i] + 0) > (bv[i] + 0)) { better = 1; break }
-                  if ((v[i] + 0) < (bv[i] + 0)) { better = 0; break }
-                }
-                if (better) { best = $2; split($1, bv, ".") }
-              }
-              END { print best }')"
-            echo "the pinned macOS SDK does not exist; highest versioned SDK under ${sdk_dir}:"
-            printf '  candidate: %s\n' "${candidates[@]}"
-            printf '  selected: %s\n' "$real_sdk"
-          fi
-
-          # The symlink phase copies whatever the file list names and raises FileNotFoundError
-          # on a missing source, so a source that the chosen SDK lacks is reported here by name
-          # instead of as a traceback from inside the build.
-          missing=()
-          while IFS= read -r entry; do
-            [ -n "$entry" ] || continue
-            src="${entry//\$(WK_SDK_DIR_macosx)/$real_sdk}"
-            [ -e "$src" ] || missing+=("$src")
-          done < "$additions/SymlinkedHeaders.xcfilelist"
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::${real_sdk} does not hold the sources ${additions}/SymlinkedHeaders.xcfilelist lists"
-            printf '  %s\n' "${missing[@]}"
-            exit 1
-          fi
-
-          resolved=""
-          if [ "$real_sdk" != "$pinned" ]; then
-            settings="$(xcodebuild -workspace WebKit.xcworkspace -scheme JavaScriptCore \
-              -configuration Release -sdk iphoneos -showBuildSettings \
-              WK_SDK_DIR_macosx="$real_sdk" 2>&1)" || settings=""
-            resolved="$(printf '%s\n' "$settings" \
-              | sed -n 's/^ *WK_SDK_DIR_macosx = //p' | head -1)"
-            echo "WK_SDK_DIR_macosx with the command-line override, as -showBuildSettings reports it: ${resolved:-<not reported>}"
-          fi
-
-          if [ "$resolved" = "$real_sdk" ]; then
-            echo "the command-line override reaches the build; no symlink is created"
-            selected="$real_sdk"
-          elif [ "$real_sdk" = "$pinned" ]; then
-            echo "the pinned macOS SDK already exists; no override and no symlink are needed"
-            selected="$pinned"
-          else
-            sudo ln -s "$real_sdk" "$pinned"
-            echo "linked ${pinned} -> ${real_sdk}"
-            selected="$pinned"
-          fi
-          echo "WK_SDK_DIR_macosx the build receives: ${selected}"
-          echo "WK_SDK_DIR_MACOSX_RESOLVED=${selected}" >> "$GITHUB_ENV"
+          # cd WebKit and a relative path keep the printed paths identical to the ones this
+          # step printed before the logic moved out; the script echoes the additions
+          # directory exactly as it receives it.
+          ../scripts/provide-macos-sdk-for-additions-tree.sh \
+            --additions "WebKitLibraries/SDKs/$WK_ADDITIONS_SDK_TREE" \
+            --workspace WebKit.xcworkspace --scheme JavaScriptCore
 
       - name: Build JavaScriptCore
         run: |
@@ -312,11 +226,12 @@ jobs:
           # 两者同时为 YES 时直接 exit 1，WTF 的 PhaseScriptExecution 判定失败。这里显式把
           # COMPILATION_CACHE_ENABLE_CACHING 关掉，CLANG_ENABLE_COMPILE_CACHE 跟随同一开关一起关掉，
           # 与 Tools/Scripts/build-and-analyze:191-192 的写法一致，ccache 因此可以照常使用。
-          # WK_SDK_DIR_macosx names the macOS SDK the additions tree's SymlinkedHeaders.xcfilelist
-          # reads its usr/include sources from. The previous step decided between the pinned name
-          # and the real SDK path and exported the choice; passing it here makes the build use
-          # exactly the value that step verified, whatever the precedence of the plist's
-          # DefaultProperties turns out to be on this image.
+          # The step above chose the macOS SDK the additions tree's SymlinkedHeaders.xcfilelist
+          # reads its usr/include sources from and exported the setting name and value it
+          # verified; passing them here makes the build use exactly that value, whatever the
+          # precedence of the plist's DefaultProperties turns out to be on this image. The
+          # setting name is exported rather than spelled out so the probe reads the tree it
+          # ships instead of assuming the 27.0 spelling.
           log="$GITHUB_WORKSPACE/jsc-build.log"
 
           status=0
@@ -326,7 +241,7 @@ jobs:
             ARCHS="$WK_BUILD_ARCH" \
             IPHONEOS_DEPLOYMENT_TARGET="$WK_BUILD_DEPLOYMENT_TARGET" \
             WK_VERSIONED_SDK_ADDITIONS_PATH="$GITHUB_WORKSPACE/WebKit/WebKitLibraries/SDKs/$WK_ADDITIONS_SDK_TREE" \
-            WK_SDK_DIR_macosx="$WK_SDK_DIR_MACOSX_RESOLVED" \
+            "$WK_SDK_DIR_MACOSX_SETTING=$WK_SDK_DIR_MACOSX_RESOLVED" \
             ONLY_ACTIVE_ARCH=NO \
             GCC_TREAT_WARNINGS_AS_ERRORS=NO \
             OTHER_CFLAGS='$(inherited) -Wno-error' \
