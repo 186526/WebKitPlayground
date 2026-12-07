@@ -73,6 +73,22 @@ EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*] = $(EXCLUDED_SOURCE_FILE_NAMES_$(WK_EXTE
 EXCLUDED_SOURCE_FILE_NAMES_YES = *;
 """
 
+# The 626 tree's shape after patches/ios18-public-sdk-extensionkit-extension-exclusion.patch: the
+# switch has an explicit arm for each Xcode boolean, so NO resolves to the upstream pairing instead
+# of expanding an undefined key to an empty string. A NO that is judged as if it were YES would
+# report '' sources plus '' bridging header as a failure even though that is a pairing upstream ships.
+SIX_TWO_SIX = """
+SWIFT_OBJC_BRIDGING_HEADER = ;
+SWIFT_OBJC_BRIDGING_HEADER[sdk=iphone*] = $(SWIFT_OBJC_BRIDGING_HEADER_$(WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED));
+SWIFT_OBJC_BRIDGING_HEADER_ = Shared/AuxiliaryProcessExtensions/AuxiliaryProcessExtensionBridge.h;
+SWIFT_OBJC_BRIDGING_HEADER_YES = ;
+SWIFT_OBJC_BRIDGING_HEADER_NO = Shared/AuxiliaryProcessExtensions/AuxiliaryProcessExtensionBridge.h;
+EXCLUDED_SOURCE_FILE_NAMES = *;
+EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*] = $(EXCLUDED_SOURCE_FILE_NAMES_$(WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED));
+EXCLUDED_SOURCE_FILE_NAMES_YES = *;
+EXCLUDED_SOURCE_FILE_NAMES_NO = ;
+"""
+
 # Tag Safari-17.4 keys the whole file on USE_INTERNAL_SDK, so the public SDK already excludes
 # everything and the patch cannot apply there.
 SEVENTEEN_FOUR = """
@@ -151,6 +167,19 @@ def main() -> int:
     case("switching the bridging header the wrong way fails with the switch unset",
          REVERSED, "iphoneos18.5", "", 1,
          "SWIFT_OBJC_BRIDGING_HEADER must stay")
+    # NO is a legal Xcode boolean, and the 626 patch defines an arm for it. It must resolve to the
+    # upstream pairing rather than being taken down the YES branch because the string is non-empty.
+    case("NO selects the upstream pairing rather than the exclusion",
+         SIX_TWO_SIX, "iphoneos18.5", "NO", 0,
+         ("EXCLUDED_SOURCE_FILE_NAMES = ''",
+          "SWIFT_OBJC_BRIDGING_HEADER = 'Shared/AuxiliaryProcessExtensions/AuxiliaryProcessExtensionBridge.h'",
+          "OK: with WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED='NO' the file keeps the upstream values"))
+    # Neither pairing covers MAYBE, and an undefined $(..._MAYBE) key expands to an empty string, so
+    # the resolved pair reads "no sources excluded, no bridging header" — a state upstream never
+    # ships. The checker must reject the value itself rather than infer it from that pair.
+    case("a value with no arm fails instead of resolving as empty",
+         SIX_TWO_SIX, "iphoneos18.5", "MAYBE", 1,
+         "must be 'YES', 'NO' or empty, not 'MAYBE'")
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

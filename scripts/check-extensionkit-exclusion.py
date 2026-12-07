@@ -19,9 +19,9 @@ A zero-source target that still names a bridging header is a combination upstrea
 is the one that emits "SwiftGeneratePch ... Compiling bridging header" — the command that failed for
 GPUExtension in build.log:268012.
 
-The switch defaults to empty, which leaves both settings exactly as upstream has them. That default
-is what this script guards: a future ref that reshapes these keys must not silently change every
-iOS build.
+The switch takes YES to exclude, and NO or empty to leave both settings exactly as upstream has
+them. Those defaults are what this script guards: a future ref that reshapes these keys must not
+silently change every iOS build.
 
 Usage:
   scripts/check-extensionkit-exclusion.py \
@@ -49,6 +49,11 @@ BRIDGING_HEADER_VALUE = "Shared/AuxiliaryProcessExtensions/AuxiliaryProcessExten
 # The two settings the patch rewrites. Upstream pairs them in every platform and SDK state, so the
 # checker asserts both in each direction.
 PAIRED = (EXCLUSIONS, BRIDGING_HEADER)
+
+# The values the patch defines a pairing for: _YES excludes every source, _NO restates the upstream
+# pairing, and the empty value reaches SWIFT_OBJC_BRIDGING_HEADER_ / EXCLUDED_SOURCE_FILE_NAMES_,
+# which hold the same upstream pairing. Any other value expands to keys the patch never defines.
+SWITCH_VALUES = ("YES", "NO", "")
 
 
 def split_assignment(line: str) -> tuple[str, str] | None:
@@ -198,7 +203,17 @@ def main() -> int:
               f"{' and '.join(PAIRED)}, so the patch is not applied")
         return 0
 
-    if args.excluded_switch:
+    if args.excluded_switch not in SWITCH_VALUES:
+        # Neither pairing covers an arbitrary value, so say so instead of letting one of the two
+        # assertions below fail on a value the build would never pass.
+        print(
+            f"FAIL: {SWITCH} must be 'YES', 'NO' or empty, not {args.excluded_switch!r}; only those "
+            f"values name a pairing upstream ships",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.excluded_switch == "YES":
         failures: list[str] = []
         if excluded != "*":
             failures.append(f"{EXCLUSIONS} must be '*', not {excluded!r}")
@@ -235,15 +250,19 @@ def main() -> int:
     if bridging_header != BRIDGING_HEADER_VALUE:
         failures.append(
             f"{BRIDGING_HEADER} must stay {BRIDGING_HEADER_VALUE}, not {bridging_header!r}")
+    # NO and the empty value both resolve to the upstream pairing, so the message names whichever
+    # one the build actually passed.
+    state = "the switch unset" if not args.excluded_switch else \
+        f"{SWITCH}={args.excluded_switch!r}"
     if failures:
         for failure in failures:
             print(
-                f"FAIL: with {SWITCH} unset an ordinary iOS build must keep compiling these "
-                f"targets, but {failure}",
+                f"FAIL: with {state} an ordinary iOS build must keep compiling these targets, "
+                f"but {failure}",
                 file=sys.stderr,
             )
         return 1
-    print("OK: with the switch unset the file keeps the upstream values")
+    print(f"OK: with {state} the file keeps the upstream values")
     return 0
 
 
