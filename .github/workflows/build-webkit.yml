@@ -785,13 +785,15 @@ jobs:
           # gates that 18.3.1 puts on PlatformHave.h's iOS arms and the 626 tree dropped, starting
           # with HAVE_UI_USER_INTERFACE_IDIOM_VISION: 626 defines it for PLATFORM(IOS) with no
           # version condition, so a 16.1 target compiles UIUserInterfaceIdiomVision
-          # (UserInterfaceIdiom.mm:111) against an SDK whose header does not carry it. The two
-          # 18.3.1 baseline trees have no such macro at all (tag Safari-18.3.1 and sha 7ffc2cf both
-          # answer 0), so the gate is three-state: the macro must be present and its block must
-          # still lack __IPHONE_OS_VERSION on the iOS arm before the patch is required. Without that
-          # separation a ref that never had the macro would be reported as a stale patch. The grep
-          # covers only the block's condition lines: 626 has three other
-          # `PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED` sites elsewhere in the file
+          # (UserInterfaceIdiom.mm:111) against an SDK whose header does not carry it. The 18.3.1
+          # tree defines the same macro at PlatformHave.h:1561 with that condition already in
+          # place, so it needs nothing from the patch. Older refs are the reason the gate is
+          # three-state rather than two-state: a ref such as 16.x or 17.2 has no
+          # HAVE_UI_USER_INTERFACE_IDIOM_VISION block at all, and a "present and gated" test would
+          # have to report that absent shape as a stale patch. So the flag is set only when the
+          # block exists and its iOS arm still lacks __IPHONE_OS_VERSION; absent and already
+          # gated are both skips. The grep covers only the block's condition lines: 626 has three
+          # other `PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED` sites elsewhere in the file
           # (1963, 1971, 2033), so a whole-file count would answer for the wrong block.
           if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
             platform_have_vision_block="$(
