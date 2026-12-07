@@ -369,6 +369,112 @@ o.object_getClass.argtypes = [ctypes.c_void_p]
 
 必须同时枚举 `o.object_getClass(c)` 的方法列表（类方法）。漏掉类方法会得出「`traitCollectionWithTraitsFromCollections:` 在 16.1 上不存在」这种错误结论，而这正是 M54 用来替换的 API。
 
+## 两个 ASC 登录选项补丁只覆盖 626 树
+
+`patches/ios16-asc-presenter-login-choice-guards.patch` 给 `AuthenticatorPresenterCoordinator::selectAssertionResponse` 里两处登录选项初始化消息加运行时能力判断，并在 `AuthenticationServicesCoreSPI.h` 里补声明；`patches/ios16-asc-publickeycredential-selector-guards.patch` 给 `WebAuthenticatorCoordinatorProxy.mm` 里三处 `clientDataJSON` 形式的发送加同样判断，并提供 `clientDataHash` 回退。两个补丁在 626 树（`2c78fb2`）上 `git apply --check --unidiff-zero` 返回 0，在 18.3.1 树（`1b670a0`）上返回 1。
+
+### 逐 hunk 归属
+
+把每个 hunk 单独成文件后对两棵树分别执行 `git apply --check --unidiff-zero`，结果如下。「18.3.1」列写的是单独检查该 hunk 的退出码。
+
+| 补丁 | 文件 | hunk | 18.3.1 | 626 |
+| --- | --- | --- | --- | --- |
+| presenter | `AuthenticationServicesCoreSPI.h` | `@@ -29,6 +29,8 @@` | 0 | 0 |
+| presenter | `AuthenticationServicesCoreSPI.h` | `@@ -224,8 +226,11 @@` | 0 | 0 |
+| presenter | `AuthenticationServicesCoreSPI.h` | `@@ -242,6 +247,7 @@` | 0 | 0 |
+| presenter | `AuthenticatorPresenterCoordinator.mm` | `@@ -33,6 +33,7 @@` | 0 | 0 |
+| presenter | `AuthenticatorPresenterCoordinator.mm` | `@@ -220,3 +220,23 @@` | 0 | 0 |
+| presenter | `AuthenticatorPresenterCoordinator.mm` | `@@ -229,7 +250,19 @@` | 1 | 0 |
+| presenter | `AuthenticatorPresenterCoordinator.mm` | `@@ -246,7 +279,17 @@` | 1 | 0 |
+| presenter | `AuthenticatorPresenterCoordinator.mm` | `@@ -276,6 +319,10 @@` | 0 | 0 |
+| proxy | `WebAuthenticatorCoordinatorProxy.mm` | `@@ -959,6 +959,20 @@` | 0 | 0 |
+| proxy | `WebAuthenticatorCoordinatorProxy.mm` | `@@ -991,5 +1005,8 @@` | 0 | 0 |
+| proxy | `WebAuthenticatorCoordinatorProxy.mm` | `@@ -1052,8 +1069,10 @@` | 1 | 0 |
+| proxy | `WebAuthenticatorCoordinatorProxy.mm` | `@@ -1301,8 +1320,10 @@` | 1 | 0 |
+
+整份补丁在 18.3.1 上的拒绝点是 `AuthenticatorPresenterCoordinator.mm:229` 与 `WebAuthenticatorCoordinatorProxy.mm:1052`。git apply 在一个文件内遇到第一个失败 hunk 就停止，所以上表里 246 行与 1301 行两处是对它们各自单独成文件后测得的结果，同样是只匹配 626。
+
+### 四处必须改写原行的位置
+
+这四个 hunk 的 `-` 侧必须复现被改写语句的原文，而两棵树在这四个语句上写法不同。以下逐处列出两棵树的原文。
+
+`AuthenticatorPresenterCoordinator::selectAssertionResponse` 的 security key 分支，18.3.1 第 203 行与 626 第 232 行：
+
+```objc
+// 18.3.1:203
+auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name() displayName:response->displayName() userHandle:userHandle.get()]);
+// 626:232
+auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() userHandle:userHandle.get()]);
+```
+
+platform 分支同形，18.3.1 第 220 行对 626 第 249 行。差异从 `response->name()` 就开始，语句的其余部分才相同，因此不存在一段两棵树逐字节相同的「`-` 侧前缀」可供删除；而守卫必须包住这条语句本身，纯插入无法阻止它执行。
+
+`WebAuthenticatorCoordinatorProxy::configureAssertionOptions`，18.3.1 是一行直接构造，626 是三段式并在参数里多一次 `createNSString()`：
+
+```objc
+// 18.3.1:892（单行）
+auto assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString()]);
+// 626:1052-1056
+RetainPtr<ASCPublicKeyCredentialAssertionOptions> assertionOptions;
+if ([getASCPublicKeyCredentialAssertionOptionsClassSingleton() instancesRespondToSelector:@selector(initWithKind:relyingPartyIdentifier:clientDataJSON:userVerificationPreference:allowedCredentials:origin:)])
+    assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId.createNSString().get() clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get() origin:callerOrigin.toString().createNSString().get()]);
+else
+    assertionOptions = adoptNS([allocASCPublicKeyCredentialAssertionOptionsInstance() initWithKind:kind relyingPartyIdentifier:options.rpId.createNSString().get() clientDataJSON:nsClientDataJSON.get() userVerificationPreference:userVerification.get() allowedCredentials:allowedCredentials.get()]);
+```
+
+`WebAuthenticatorCoordinatorProxy::performRequestLegacy`，18.3.1 第 1120 行对 626 第 1304-1305 行：
+
+```objc
+// 18.3.1:1120
+requestContext.get().windowSceneIdentifier = m_webPageProxy.pageClient().sceneID();
+// 626:1304-1305
+if (RefPtr pageClient = webPageProxy->pageClient())
+    requestContext.get().windowSceneIdentifier = pageClient->sceneID().createNSString().get();
+```
+
+结论是这段代码无法用一份补丁覆盖两棵树：上述四处的 `-` 侧只能写成一棵树的样子，另一棵树必然拒绝。这与补丁外的任何改动无关，是补丁文本本身的性质。
+
+### 新增代码在 18.3.1 上编译不过
+
+即使接受只匹配 626 的 hunk 并把 18.3.1 的四处改写补上，补丁新增的行在 18.3.1 上也通不过编译。三处互相独立的差异：
+
+**软链 getter 的拼写。** 18.3.1 的 `Source/WTF/wtf/cocoa/SoftLinking.h:203` 只声明 `get##className##Class`，626 的同一文件第 240 行只声明 `get##className##ClassSingleton`。18.3.1 的 `Source/WebKit/` 里 `ClassSingleton()` 出现 0 次，626 出现 328 次。补丁新增行写的是 `getASCSecurityKeyPublicKeyCredentialLoginChoiceClassSingleton()` 与 `getASCPlatformPublicKeyCredentialLoginChoiceClassSingleton()`，在 18.3.1 上是不存在的标识符。
+
+**`String` 转 `NSString` 的写法。** 626 的 `Source/WTF/wtf/text/WTFString.h:268` 声明 `RetainPtr<NSString> createNSString() const`；18.3.1 没有这个方法，只有 `WTFString.h:248` 的 `operator NSString *()`。18.3.1 上存在的是 `StringView::createNSString()`（`StringView.h:119`），两棵树都有。补丁新增行写的是 `response->name().createNSString().get()`，在 18.3.1 上找不到这个成员。
+
+**`rawId()` 的返回类型。** 18.3.1 的 `Source/WebCore/Modules/webauthn/AuthenticatorResponse.h:55` 是 `WEBCORE_EXPORT ArrayBuffer* rawId() const;`，626 第 55 行是 `ArrayBuffer& rawId() const { return m_rawId; }`。补丁新增行写 `auto& rawId = response->rawId();`，在 18.3.1 上把非 const 左值引用绑定到指针类型的临时量，编译失败；`rawId.byteLength()` 与 `rawId.span()` 也无法作用于指针。
+
+两棵树都能用的写法是 `StringView(response->name()).createNSString()` 与解引用后的 `*response->rawId()`。补丁新增行目前两处都没这么写。
+
+另有一条与上述无关、但同样只能选一棵树的写法：`WTFMove(value)` 在 18.3.1 是宏（`StdLibExtras.h:899`），626 已删除该宏、只保留 `WTF::move`（`StdLibExtras.h:868`）。被守卫的语句邻近行里带着这种拼写，它们只能留作未被改写的上下文。
+
+### 本轮已经做到的部分
+
+两个补丁里原本引用了 626 独有文本、但删除内容本身两棵树一致的两处 hunk 已收窄到两棵树共有的上下文：presenter 的 `@@ -217,6 +218,26 @@` 改为 `@@ -220,3 +220,23 @@`，proxy 的 `@@ -991,7 +1005,10 @@` 改为 `@@ -991,5 +1005,8 @@`。收窄后 18.3.1 在 presenter 上前进到第 229 行、在 proxy 上前进到第 1052 行，626 的两个补丁仍返回 0。在 626 上应用收窄后的两个补丁，产出与收窄前逐字节相同（对 `AuthenticatorPresenterCoordinator.mm`、`WebAuthenticatorCoordinatorProxy.mm`、`AuthenticationServicesCoreSPI.h` 三个文件做 `diff` 均为空）。
+
+这是让两棵树各自可应用的必需要件，不是充分条件。18.3.1 上两个补丁仍然拒绝。
+
+### 18.3.1 路径上还有别的阻塞项
+
+按文件名顺序在干净的 18.3.1 副本上串行应用全部 30 个补丁，25 个应用成功。被拒绝的五个里，三个是设计上跳过的（`ios16-extensionkit-termination-compile-fix.patch` 与两个 `webkit_iOS_16.*` worktree dump），剩下两个就是本节的两个补丁。
+
+`patches/ios16-ipc-message-number-translation.patch` 在 626 上返回 0，在 18.3.1 上有 8 处拒绝：`Source/WebKit/Platform/IPC/Connection.cpp:30`、`Decoder.h:89`、`Encoder.cpp:28`、`Encoder.h:94`、`cocoa/ConnectionCocoa.mm:31`、`Shared/AuxiliaryProcess.cpp:31`、`Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm:94`、`WebKit.xcodeproj/project.pbxproj:11141`。在它修好之前，18.3.1 树到不了 `Build` 阶段。换句话说，当前唯一能构建的跨代路径是 626。
+
+### CI 对 18.3.1 的应答
+
+`.github/workflows/build-webkit.yml:736-750` 用 `scripts/check-asc-selector-guards.py --needs-guard` 决定是否需要补丁。实测两棵树的四个文件都返回 0，即 `ref_needs_asc_selector_guards=1` 与 `ref_needs_presenter_login_choice_guards=1`。`:779` 的 `git apply --check` 失败后进入 `:892` 与 `:901` 的分支，两个分支都会打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`（`:897` 分支虽有一句 skip 提示，但只在该标志为 0 时到达）。所以在 18.3.1 上跳过补丁不是 CI 接受的结果。
+
+### 拆分建议
+
+四个结构性冲突 hunk 只能按树分开。建议每个补丁拆成两份，由 workflow 的两条判据各选一份：
+
+- presenter：`patches/ios16-asc-presenter-login-choice-guards.patch`（18.3.1 写法）与 `patches/ios16-asc-presenter-login-choice-guards-626.patch`。
+- proxy：`patches/ios16-asc-publickeycredential-selector-guards.patch`（18.3.1 写法）与 `patches/ios16-asc-publickeycredential-selector-guards-626.patch`。
+
+判据用被守卫文件里 `createNSString` 的出现次数即可分开两棵树：`grep -qF 'createNSString' Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm` 在 18.3.1 上计数为 0、在 626 上为 4；对 `WebAuthenticatorCoordinatorProxy.mm` 同样是 0 对 27。18.3.1 是 `operator NSString *()` 的写法，626 是 `createNSString()`，这个差异正好落在同一条被守卫语句上，因此它既是冲突来源，也是最稳的判据。
+
+拆分需要同时改 `.github/workflows/build-webkit.yml` 的补丁循环与两处判据，该文件不在本轮改动范围。另外，两份补丁各自的 `+` 侧必须换成两棵树都能编译的拼写（`StringView(...).createNSString()`、`*response->rawId()`、`getXClass()` 对 `getXClassSingleton()` 按树选择），仅把 hunk 复制两份不会让 18.3.1 编译通过。
+
 ## 结论
 
 除 trait 一处之外，还有一处必须修：`NetworkSessionCocoa::applyProxyConfigurationToSessionConfiguration` 里的 `setProxyConfigurations:`，在 Networking XPC service 的 session 初始化路径上无条件发送，16.1 上 abort 已实机复现。
