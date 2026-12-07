@@ -571,7 +571,7 @@ ccache -s | grep -E '^  Hits:|Misses:' | head -2
 
 第一节那条 `--use-ccache` 链路在 626 树上多出一道构建期判定：只要 `WK_USE_CCACHE=YES` 与 Xcode 自带的 LLVM 编译缓存同时打开，WTF target 里排在 `Sources` 之前的这个脚本就判定失败。下面三个文件合起来固定了这条互斥，执行者是构建阶段而不是编译器。
 
-`Configurations/CommonBase.xcconfig:82-83` 给 `WK_DEFAULT_COMPILATION_CACHE_ENABLE_CACHING` 赋值 `YES`，再把它赋给 `COMPILATION_CACHE_ENABLE_CACHING`。每个 target 的 `Configurations/Base.xcconfig` 引入这个文件，WTF 的一份是 `Source/WTF/Configurations/Base.xcconfig:24`，所以两个值进入全部 target 的配置，包括不能从命令行绕开的那部分默认值。
+`Configurations/CommonBase.xcconfig:82-83` 给 `WK_DEFAULT_COMPILATION_CACHE_ENABLE_CACHING` 赋值 `YES`，再把它赋给 `COMPILATION_CACHE_ENABLE_CACHING`。626 树里 23 份 `Configurations/Base.xcconfig` 有 22 份引入这个文件，WTF 的一份是 `Source/WTF/Configurations/Base.xcconfig:24`；不引入的那份是 `PerformanceTests/MediaTime/Configurations/Base.xcconfig`，它的 target 不在本 workflow 构建的 scheme 里。所以两个值进入本 workflow 构建的全部 target 配置，包括不能从命令行绕开的那部分默认值。
 
 `Source/WTF/Scripts/check-ccache-compilation-caching.sh:25-29` 读这两个环境变量：`WK_USE_CCACHE` 与 `COMPILATION_CACHE_ENABLE_CACHING` 都是 `YES` 时，它打印 `error: LLVM compilation caching and ccache are both enabled.` 并 `exit 1`；其余情况 `touch "${SCRIPT_OUTPUT_FILE_0}"` 后正常返回。
 
