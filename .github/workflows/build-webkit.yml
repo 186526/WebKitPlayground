@@ -622,6 +622,9 @@ jobs:
           ref_needs_presenter_login_choice_guards=0
           ref_needs_xpc_bootstrap_compat=0
           ref_needs_extensionkit_termination_guard=0
+          ref_needs_platform_have_deployment_gates=0
+          ref_has_ui_user_interface_idiom_vision=0
+          ref_conditions_ios_vision=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -778,6 +781,43 @@ jobs:
               "WebKit/Source/WebKit/UIProcess/Cocoa/AuxiliaryProcessProxyCocoa.mm" 2>/dev/null; then
             ref_needs_extensionkit_termination_guard=1
           fi
+          # patches/ios16-platform-have-deployment-gates.patch re-applies the deployment-target
+          # gates that 18.3.1 puts on PlatformHave.h's iOS arms and the 626 tree dropped, starting
+          # with HAVE_UI_USER_INTERFACE_IDIOM_VISION: 626 defines it for PLATFORM(IOS) with no
+          # version condition, so a 16.1 target compiles UIUserInterfaceIdiomVision
+          # (UserInterfaceIdiom.mm:111) against an SDK whose header does not carry it. The two
+          # 18.3.1 baseline trees have no such macro at all (tag Safari-18.3.1 and sha 7ffc2cf both
+          # answer 0), so the gate is three-state: the macro must be present and its block must
+          # still lack __IPHONE_OS_VERSION on the iOS arm before the patch is required. Without that
+          # separation a ref that never had the macro would be reported as a stale patch. The grep
+          # covers only the block's condition lines: 626 has three other
+          # `PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED` sites elsewhere in the file
+          # (1963, 1971, 2033), so a whole-file count would answer for the wrong block.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            platform_have_vision_block="$(
+              awk '
+                { line[++n] = $0 }
+                END {
+                  for (i = 1; i <= n; i++)
+                    if (line[i] ~ /^[[:space:]]*#define[[:space:]]+HAVE_UI_USER_INTERFACE_IDIOM_VISION[[:space:]]+1/) { d = i; break }
+                  if (!d) exit 0
+                  j = d - 1
+                  while (j >= 1 && line[j] !~ /^[[:space:]]*#if/) j--
+                  if (j < 1) exit 0
+                  for (i = j; i < d; i++) print line[i]
+                }' "WebKit/Source/WTF/wtf/PlatformHave.h" 2>/dev/null
+            )"
+            if [ -n "$platform_have_vision_block" ]; then
+              ref_has_ui_user_interface_idiom_vision=1
+              if printf '%s\n' "$platform_have_vision_block" | grep -q 'PLATFORM(IOS) && __IPHONE_OS_VERSION'; then
+                ref_conditions_ios_vision=1
+              fi
+            fi
+          fi
+          if [ "$ref_has_ui_user_interface_idiom_vision" = 1 ] && \
+              [ "$ref_conditions_ios_vision" != 1 ]; then
+            ref_needs_platform_have_deployment_gates=1
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -819,6 +859,7 @@ jobs:
           echo "unguarded ASC presenter login-choice send in ${WEBKIT_REF}: ${ref_needs_presenter_login_choice_guards}"
           echo "the XPC bootstrap compat patch is required in ${WEBKIT_REF}: ${ref_needs_xpc_bootstrap_compat}"
           echo "unguarded ExtensionKit termination watchdog in ${WEBKIT_REF}: ${ref_needs_extensionkit_termination_guard}"
+          echo "the PlatformHave deployment-target gate patch is required in ${WEBKIT_REF}: ${ref_needs_platform_have_deployment_gates}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -937,6 +978,23 @@ jobs:
                     exit 1
                   fi
                   echo "${WEBKIT_REF} does not take the ExtensionKit termination fix: $p"
+                  ;;
+                ios16-platform-have-deployment-gates.patch)
+                  # Two skip shapes are correct and one is not. The patch rewrites the
+                  # HAVE_UI_USER_INTERFACE_IDIOM_VISION block, so it cannot apply to a ref with no
+                  # such macro: both 18.3.1 baselines are that shape. A ref that still defines the
+                  # macro but already conditions its iOS arm on __IPHONE_OS_VERSION also needs
+                  # nothing. What must not pass silently is a ref that carries the unguarded block,
+                  # which is exactly what the patch exists for: that ref's build compiles
+                  # UIUserInterfaceIdiomVision at a 16.1 deployment target and fails.
+                  if [ "$ref_has_ui_user_interface_idiom_vision" != 1 ]; then
+                    echo "${WEBKIT_REF} has no HAVE_UI_USER_INTERFACE_IDIOM_VISION block: $p"
+                  elif [ "$ref_conditions_ios_vision" = 1 ]; then
+                    echo "already conditions the iOS arm on a deployment target: $p"
+                  elif [ "$ref_needs_platform_have_deployment_gates" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
                   ;;
                 ios16-network-session-proxy-configurations-guard.patch)
                   # A ref whose applyProxyConfigurationToSessionConfiguration still writes
