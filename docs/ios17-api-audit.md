@@ -407,7 +407,7 @@ auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceIns
 auto loginChoice = adoptNS([allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance() initWithName:response->name().createNSString().get() displayName:response->displayName().createNSString().get() userHandle:userHandle.get()]);
 ```
 
-platform 分支同形，18.3.1 第 220 行对 626 第 249 行。差异从 `response->name()` 就开始，语句的其余部分才相同，因此不存在一段两棵树逐字节相同的「`-` 侧前缀」可供删除；而守卫必须包住这条语句本身，纯插入无法阻止它执行。
+platform 分支同形，18.3.1 第 220 行对 626 第 249 行。差异从 `response->name()` 就开始，语句的其余部分才相同，因此不存在一段两棵树逐字节相同的「`-` 侧前缀」可供删除。纯插入在 apply 层能被两棵树接受：在循环里 `continue;` 之后插入三行守卫，`git apply --check` 在 18.3.1 与 626 上都返回 0。但插入的守卫体只能写一棵树的拼写：`SoftLinking.h:203`（18.3.1）只声明 `get##className##Class`，`:240`（626）只声明 `get##className##ClassSingleton`；`WKASCAuthorizationPresenterDelegate.mm:78` 在这一行上正好体现差异，18.3.1 写 `getASCSecurityKeyPublicKeyCredentialLoginChoiceClass()`、626 写 `getASCSecurityKeyPublicKeyCredentialLoginChoiceClassSingleton()`。插进 18.3.1 的那种拼写在 626 上是不存在的标识符，反之亦然。`NSClassFromString` 形式的守卫也不行：`scripts/check-asc-selector-guards.py` 只认 `getXClass()...instancesRespondToSelector:` 形式，实测把这种守卫插进文件后检查器仍报「no respondsToSelector: test naming it before the send」。
 
 `WebAuthenticatorCoordinatorProxy::configureAssertionOptions`，18.3.1 是一行直接构造，626 是三段式并在参数里多一次 `createNSString()`：
 
@@ -440,11 +440,13 @@ if (RefPtr pageClient = webPageProxy->pageClient())
 
 **软链 getter 的拼写。** 18.3.1 的 `Source/WTF/wtf/cocoa/SoftLinking.h:203` 只声明 `get##className##Class`，626 的同一文件第 240 行只声明 `get##className##ClassSingleton`。18.3.1 的 `Source/WebKit/` 里 `ClassSingleton()` 出现 0 次，626 出现 328 次。补丁新增行写的是 `getASCSecurityKeyPublicKeyCredentialLoginChoiceClassSingleton()` 与 `getASCPlatformPublicKeyCredentialLoginChoiceClassSingleton()`，在 18.3.1 上是不存在的标识符。
 
-**`String` 转 `NSString` 的写法。** 626 的 `Source/WTF/wtf/text/WTFString.h:268` 声明 `RetainPtr<NSString> createNSString() const`；18.3.1 没有这个方法，只有 `WTFString.h:248` 的 `operator NSString *()`。18.3.1 上存在的是 `StringView::createNSString()`（`StringView.h:119`），两棵树都有。补丁新增行写的是 `response->name().createNSString().get()`，在 18.3.1 上找不到这个成员。
+**`String` 转 `NSString` 的写法。** 626 的 `Source/WTF/wtf/text/WTFString.h:268` 声明 `RetainPtr<NSString> createNSString() const`；18.3.1 没有这个方法，只有 `WTFString.h:248` 的 `operator NSString *()`。18.3.1 上存在的是 `StringView::createNSString()`，两棵树都有，位置是 `StringView.h:119`（18.3.1）与 `:126`（626）。补丁新增行写的是 `response->name().createNSString().get()`，在 18.3.1 上找不到这个成员。
 
 **`rawId()` 的返回类型。** 18.3.1 的 `Source/WebCore/Modules/webauthn/AuthenticatorResponse.h:55` 是 `WEBCORE_EXPORT ArrayBuffer* rawId() const;`，626 第 55 行是 `ArrayBuffer& rawId() const { return m_rawId; }`。补丁新增行写 `auto& rawId = response->rawId();`，在 18.3.1 上把非 const 左值引用绑定到指针类型的临时量，编译失败；`rawId.byteLength()` 与 `rawId.span()` 也无法作用于指针。
 
-两棵树都能用的写法是 `StringView(response->name()).createNSString()` 与解引用后的 `*response->rawId()`。补丁新增行目前两处都没这么写。
+`String` 这一侧有通用写法：`StringView(response->name()).createNSString()` 在两棵树上都能编译，`StringView(const String&)` 都在 `StringView.h:67`（18.3.1 与 626 同号）。
+
+`rawId` 这一侧没有通用写法。18.3.1 的 `response->rawId()` 返回指针，要写成 `response->rawId()->byteLength()` 与 `response->rawId()->span()`；626 返回引用，`*response->rawId()` 是对非指针取解引用，按 626 的签名做最小片段实测，`clang++ -fsyntax-only` 报 `indirection requires pointer operand ('ArrayBuffer' invalid)`。同一形态在仓库里已有现成对照：626 的 `LocalAuthenticator.mm:475` 写 `toNSData(&response->rawId())`，18.3.1 的同一调用在 `:378` 写 `toNSData(response->rawId())`。两棵树真正共用的只有 `ArrayBuffer::span()` 的返回类型 `std::span<const uint8_t>`（`ArrayBuffer.h:338` 对 `:321`）与接收它的 `WTF::toNSData`（`SpanCocoa.h:40` 对 `:43`）。
 
 另有一条与上述无关、但同样只能选一棵树的写法：`WTFMove(value)` 在 18.3.1 是宏（`StdLibExtras.h:899`），626 已删除该宏、只保留 `WTF::move`（`StdLibExtras.h:868`）。被守卫的语句邻近行里带着这种拼写，它们只能留作未被改写的上下文。
 
@@ -473,7 +475,7 @@ if (RefPtr pageClient = webPageProxy->pageClient())
 
 判据用被守卫文件里 `createNSString` 的出现次数即可分开两棵树：`grep -qF 'createNSString' Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm` 在 18.3.1 上计数为 0、在 626 上为 4；对 `WebAuthenticatorCoordinatorProxy.mm` 同样是 0 对 27。18.3.1 是 `operator NSString *()` 的写法，626 是 `createNSString()`，这个差异正好落在同一条被守卫语句上，因此它既是冲突来源，也是最稳的判据。
 
-拆分需要同时改 `.github/workflows/build-webkit.yml` 的补丁循环与两处判据，该文件不在本轮改动范围。另外，两份补丁各自的 `+` 侧必须换成两棵树都能编译的拼写（`StringView(...).createNSString()`、`*response->rawId()`、`getXClass()` 对 `getXClassSingleton()` 按树选择），仅把 hunk 复制两份不会让 18.3.1 编译通过。
+拆分需要同时改 `.github/workflows/build-webkit.yml` 的补丁循环与两处判据，该文件不在本轮改动范围。另外，两份补丁各自的 `+` 侧必须换成该树能编译的拼写（`StringView(...).createNSString()` 两树通用；rawId 侧按树选 `rawId()->span()` 与 `rawId.span()`；`getXClass()` 对 `getXClassSingleton()` 按树选择），仅把 hunk 复制两份不会让 18.3.1 编译通过。
 
 ## 结论
 
