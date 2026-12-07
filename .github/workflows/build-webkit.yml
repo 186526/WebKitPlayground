@@ -482,10 +482,12 @@ jobs:
           #     ref, so it keeps working unchanged.
           #
           # apply_patch for a 626 run is a decision for that run, not a default. With apply_patch
-          # true that run currently stops inside Apply worktree patch, because the message number
-          # translation and the two ios18-xpc patches do not apply to the 626 tree; with apply_patch
-          # false this step stops it first. Neither is a silent path, and both name the patch that
-          # has to be regenerated before that generation can be built.
+          # true that run currently stops inside Apply worktree patch, because several required
+          # patches are still anchored on the 18.3.1 text; with apply_patch false this step stops
+          # it first. Neither is a silent path: the apply loop names the patch that has to be
+          # regenerated, and this check names the requirement, so whichever runs first reports
+          # the gap rather than hiding it. Which patch the loop reaches first depends on how many
+          # of them have been retargeted, so no patch name belongs in this comment.
           #
           # The answer is exported through GITHUB_ENV rather than a step output because the Apply
           # step is skipped entirely when apply_patch is false, and a skipped step publishes no
@@ -503,10 +505,9 @@ jobs:
           # helper built from any tree at 16.1 talks to the shipped 16.1 UI process, which numbers
           # messages its own way, so a build without the translation layer leaves the page blank on
           # that topology whatever tree it came from. Whether the patch can still be applied to that
-          # tree is a separate question the apply loop answers: measured on 2c78fb2b073, it cannot,
-          # because that tree's IPC enumeration was rewritten, so a 626 run with apply_patch=true
-          # stops at "REQUIRED PATCH DOES NOT APPLY" until the patch is regenerated for that
-          # generation. The gate says what the build needs; it does not claim the patch exists yet.
+          # tree is a separate question the apply loop answers; the loop stops at the first patch
+          # that does not apply and names it. The gate says what the build needs; it does not claim
+          # every required patch has already been retargeted.
           if printf '%s' "${WEBKIT_REF}" | grep -qE '^[0-9a-f]{40}$'; then
             ref_needs_message_name_translation=1
           elif awk -F'[-.]' '
