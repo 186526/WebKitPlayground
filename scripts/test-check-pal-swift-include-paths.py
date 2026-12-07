@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Regression tests for scripts/check-pal-swift-include-paths.py.
 
-The cases pin the two real builds this check was written against:
+The cases pin the three real builds this check was written against:
 
   run 44773942038, IPHONEOS_DEPLOYMENT_TARGET=18.5, no patch
     WK_IOS_17 resolves to _IOS_SINCE_17, OTHER_SWIFT_FLAGS_IOS_SINCE_17 applies, PAL builds.
   run 44959967331, IPHONEOS_DEPLOYMENT_TARGET=16.1, no patch
     WK_IOS_17 resolves to _IOS_BEFORE_17, no OTHER_SWIFT_FLAGS_IOS_BEFORE_17 exists,
     OTHER_SWIFT_FLAGS is empty and PAL fails with "no such module 'PALSwift'".
+  the 626 tip, any deployment target, with or without the patch
+    PAL.xcconfig writes one unconditional OTHER_SWIFT_FLAGS and WebKitTargetConditionals.xcconfig
+    has no WK_IOS_17, so no deployment-target suffix is ever read and the check does not apply.
 
 Each case writes the two xcconfig files it needs, so nothing here depends on a WebKit checkout.
 
@@ -53,6 +56,24 @@ NO_SWIFT_PAL = """
 SWIFT_VERSION = 5.0;
 """
 
+# The 626 tip: one unconditional OTHER_SWIFT_FLAGS, no $(OTHER_SWIFT_FLAGS_$(WK_PLATFORM_NAME))
+# chain, and WebKitTargetConditionals.xcconfig without WK_IOS_17.
+UNCONDITIONAL_PAL = """
+SWIFT_OBJC_INTERFACE_HEADER_NAME = PALSwift-Generated.h;
+SWIFT_OBJC_INTEROP_MODE = objcxx;
+
+OTHER_SWIFT_FLAGS = $(inherited) -Xcc -std=c++2b -enable-experimental-feature SafeInteropWrappers;
+"""
+
+CONDITIONALS_626 = """
+WK_IOS_26 = _IOS_SINCE_26;
+"""
+
+# The one key patches/ios18-public-sdk-pal-swift-include-paths.patch adds.
+PATCHED_KEY = """
+OTHER_SWIFT_FLAGS_IOS_BEFORE_17 = -Xcc -std=c++20 -I $(SRCROOT)/pal -I $(SRCROOT)/PAL/pal;
+"""
+
 failures: list[str] = []
 
 
@@ -92,10 +113,18 @@ def run_check(root: Path, deployment_target: str) -> subprocess.CompletedProcess
     )
 
 
-def case(name: str, pal_text: str, deployment_target: str, want_code: int, want_text: str) -> None:
+def case(
+    name: str,
+    pal_text: str,
+    deployment_target: str,
+    want_code: int,
+    want_text: str,
+    conditionals: str = CONDITIONALS,
+    forbid_text: str | None = None,
+) -> None:
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        (root / "WebKitTargetConditionals.xcconfig").write_text(CONDITIONALS, encoding="utf-8")
+        (root / "WebKitTargetConditionals.xcconfig").write_text(conditionals, encoding="utf-8")
         (root / "PAL.xcconfig").write_text(pal_text, encoding="utf-8")
         result = run_check(root, deployment_target)
     combined = result.stdout + result.stderr
@@ -104,6 +133,9 @@ def case(name: str, pal_text: str, deployment_target: str, want_code: int, want_
         return
     if want_text not in combined:
         failures.append(f"{name}: output lacks {want_text!r}\n{combined}")
+        return
+    if forbid_text is not None and forbid_text in combined:
+        failures.append(f"{name}: output contains {forbid_text!r}\n{combined}")
         return
     print(f"PASS {name}")
 
@@ -142,6 +174,25 @@ def main() -> int:
     case("17.0 with the key passes", PATCHED_PAL, "17.0", 0, "OK: OTHER_SWIFT_FLAGS")
     case("18.5 without the key still passes", UNPATCHED_PAL, "18.5", 0, "OK: OTHER_SWIFT_FLAGS")
     case("a tag with no Swift PAL is skipped", NO_SWIFT_PAL, "16.1", 0, "SKIP:")
+    case(
+        "the 626 shape without a key chain is skipped",
+        UNCONDITIONAL_PAL, "16.1", 0,
+        "SKIP: PAL.xcconfig keys OTHER_SWIFT_FLAGS unconditionally",
+        conditionals=CONDITIONALS_626,
+    )
+    case(
+        "the 626 shape is skipped after the patch adds the dead key",
+        UNCONDITIONAL_PAL + PATCHED_KEY, "16.1", 0,
+        "SKIP: PAL.xcconfig keys OTHER_SWIFT_FLAGS unconditionally",
+        conditionals=CONDITIONALS_626,
+    )
+    case(
+        "a key-chain tree still fails without the _IOS_BEFORE_17 key",
+        UNPATCHED_PAL, "16.1", 1,
+        "WK_IOS_17 resolved to '_IOS_BEFORE_17'",
+        conditionals=CONDITIONALS,
+        forbid_text="SKIP:",
+    )
     case_patch_applies()
 
     if failures:

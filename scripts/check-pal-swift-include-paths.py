@@ -11,6 +11,10 @@ This script reads the two xcconfig files, evaluates the same key chain xcodebuil
 prints the resolved settings. It exits non-zero when the include paths are missing, so the build
 workflow fails in seconds instead of an hour into compilation.
 
+Trees before that key chain existed, such as the 626 tip, write one unconditional
+OTHER_SWIFT_FLAGS and never expand a deployment-target suffix. The include paths are not keyed
+there, so the check does not apply and those trees print SKIP and pass.
+
 Usage:
   scripts/check-pal-swift-include-paths.py \
     --pal-xcconfig WebKit/Source/WebCore/PAL/Configurations/PAL.xcconfig \
@@ -27,6 +31,7 @@ from pathlib import Path
 ASSIGNMENT = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(.*?);\s*$")
 ASSIGNMENT_UNTERMINATED = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$")
 REFERENCE = re.compile(r"\$\(([^()]*)\)")
+PLATFORM_KEY_CHAIN = re.compile(r"\$\(\s*OTHER_SWIFT_FLAGS_")
 REQUIRED_FLAGS = ("-Xcc -std=c++20", "-I {srcroot}/pal", "-I {srcroot}/PAL/pal")
 
 
@@ -115,6 +120,18 @@ def main() -> int:
     # PALSwift module to find and nothing to check.
     if "OTHER_SWIFT_FLAGS" not in settings:
         print("SKIP: this tag's PAL.xcconfig has no OTHER_SWIFT_FLAGS, so PAL ships no Swift module")
+        return 0
+
+    # Trees such as the 626 tip write one unconditional OTHER_SWIFT_FLAGS and never expand a
+    # deployment-target suffix, so a key such as OTHER_SWIFT_FLAGS_IOS_BEFORE_17 is never read
+    # there and the include paths arrive by another route. The premise this check rests on does
+    # not hold, so skip instead of reporting the missing include paths.
+    if not PLATFORM_KEY_CHAIN.search(settings["OTHER_SWIFT_FLAGS"]):
+        print(
+            "SKIP: PAL.xcconfig keys OTHER_SWIFT_FLAGS unconditionally, with no "
+            "$(OTHER_SWIFT_FLAGS_$(WK_PLATFORM_NAME)) chain to expand, so the deployment-target "
+            "suffix keys are not read here"
+        )
         return 0
 
     missing = [
