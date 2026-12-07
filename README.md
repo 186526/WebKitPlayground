@@ -520,7 +520,7 @@ Building (1):
   command line in `.github/workflows/build-webkit.yml`, in the block that already passes
   `IPHONEOS_DEPLOYMENT_TARGET`, `ONLY_ACTIVE_ARCH` and `GCC_TREAT_WARNINGS_AS_ERRORS`. The xcconfig
   cannot scope it, because neither tree conditions any value on the deployment target and
-  `[sdk=iphone*]` covers every iPhone SDK. This is deferred until the IPC patch split lands. One part
+  `[sdk=iphone*]` covers every iPhone SDK. The workflow now passes that override. One part
   is unverified: `Source/WebGPU/Configurations/WebGPU.xcconfig:141` drops every `.swift` file through
   `EXCLUDED_SOURCE_FILE_NAMES_ = *.swift;`, but whether that also excludes the generated
   `rdar150228472.swift`, which `Source/WTF/Scripts/generate-platform-args:107` writes and
