@@ -68,13 +68,19 @@ that helper. The same message is then dispatched under whichever name that numbe
 enumeration, which usually terminates the helper. Both outcomes look alike from outside: the helper
 starts and produces nothing, and the page stays blank instead of raising an error.
 
-`patches/ios16-ipc-message-number-translation.patch` supplies the missing translation. It renumbers
+The translation is two patch files, one per tree shape, because the trees write the hunks around the
+connection differently and no single file locates on both:
+`patches/ios16-ipc-message-number-translation.patch` is the 18.3.1 tree's and
+`patches/ios16-ipc-message-number-translation-626.patch` the 626 tree's. Each file is a complete patch
+for its own tree — both carry the same nine shared paths, and the 626 file adds a tenth for its own
+`XPCServiceEntryPoint.mm` — and the apply loop picks one by reading the tree, so exactly one is ever
+applied. Whichever file applies, the translation renumbers
 messages on the single connection a helper opens to the UI process, where the two ends come from
-different generations, and leaves same-generation connections byte for byte unchanged. It was
-generated against 18.3.1 and is applied to any ref that needs it, including a 626 commit. The 16.x,
-17.x, 18.0 and 18.1 tags reject it and build without it. `Safari-18.2-iOS-18.2` accepts the text but
-does not compile it, because the numbering tables name enumerators 18.2 lacks; 18.2 is not a target
-these tables were generated for.
+different generations, and leaves same-generation connections byte for byte unchanged. The tables were
+generated against 18.3.1 and are applied to any ref that needs them, including a 626 commit. The 16.x,
+17.x, 18.0 and 18.1 tags reject both files and build without the translation. `Safari-18.2-iOS-18.2`
+accepts the 18.3.1 text but does not compile it, because the numbering tables name enumerators 18.2
+lacks; 18.2 is not a target these tables were generated for.
 
 The numbering difference and the translation layer are designed in
 [`docs/ios16-ipc-message-number-translation.md`](docs/ios16-ipc-message-number-translation.md).
@@ -345,11 +351,11 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 31 files: 29 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 32 files: 30 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 9 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 10 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -357,7 +363,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-asc-publickeycredential-selector-guards` | same for `setClientDataJSON:`, the six-argument `clientDataJSON:` assertion initializer and `setWindowSceneIdentifier:`, where 16.x has the `clientDataHash:` forms |
 | `ios16-corecrypto-curve25519-inline` | keeps WebCore from referencing `cccurve25519_make_*` externally, which 16.1 does not export and which makes the WebCore image fail to `dlopen` with `Symbol not found` |
 | `ios16-extensionkit-termination-compile-fix` | widens the `terminateWithReason` declaration to `#if !USE(EXTENSIONKIT)` so the watchdog compiles when the flag is 0; 626 only, skipped on 18.3.1 |
-| `ios16-ipc-message-number-translation` | the cross-generation message renumbering described above |
+| `ios16-ipc-message-number-translation` | the cross-generation message renumbering described above; the bare name serves the 18.3.1 tree and `-626` the 626 tree, since the hunks are anchored on each tree's own lines |
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |

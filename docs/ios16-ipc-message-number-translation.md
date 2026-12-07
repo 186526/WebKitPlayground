@@ -22,7 +22,7 @@
 
 还有一个必须先说清的前提：**编号只在 helper 到 UI 进程这一条连接上跨版本，其余连接两端同为 18.3。** 无条件翻译会把这些连接的自洽编号翻成对方不认的值，等于自己破坏自己，所以 D 不是可选优化，是正确性要求。
 
-**E.** 翻译补丁与 `ios16-xpc-bootstrap-compat.patch` 曾争用 `XPCServiceEntryPoint.mm` 里同一个空行：两个补丁都把新函数插在 `getClientBundleIdentifier` 与 `getClientSDKAlignedBehaviors` 之间。workflow 的字典序让翻译补丁先应用，bootstrap 补丁随即失配并以 `exit 1` 终止构建；反序也失败。当时的解法是把 `getUIProcessSDKVersion` 的定义从那个空行移到 `XPCServiceEntryPoint.mm` 末尾的 `} // namespace WebKit` 之前。这个争用随该函数的读取点一起消失：M85 的返工删掉了 `getUIProcessSDKVersion` 与它所在的 `.h`、`.mm` 两段，翻译补丁现在只有九段，没有任何一段改 `XPCServiceEntryPoint.mm`；两个补丁里 `getUIProcessSDKVersion` 的命中数都是 0。现在的 `#import "MessageNumberTranslation.h"` 在 `cocoa/ConnectionCocoa.mm` 那一段的文件头。第 7 节记的是这段冲突当时的样子。
+**E.** 翻译补丁与 `ios16-xpc-bootstrap-compat.patch` 曾争用 `XPCServiceEntryPoint.mm` 里同一个空行：两个补丁都把新函数插在 `getClientBundleIdentifier` 与 `getClientSDKAlignedBehaviors` 之间。workflow 的字典序让翻译补丁先应用，bootstrap 补丁随即失配并以 `exit 1` 终止构建；反序也失败。当时的解法是把 `getUIProcessSDKVersion` 的定义从那个空行移到 `XPCServiceEntryPoint.mm` 末尾的 `} // namespace WebKit` 之前。这个争用随该函数的读取点一起消失：M85 的返工删掉了 `getUIProcessSDKVersion` 与它所在的 `.h`、`.mm` 两段，两个补丁里 `getUIProcessSDKVersion` 的命中数都是 0。18.3.1 那份翻译补丁现在只有九段，没有任何一段改 `XPCServiceEntryPoint.mm`；626 那份有十段，其中一段改的是 626 自己的 `getClientSDKAlignedBehaviors` 函数体（第 4.2.2 节），两棵树各自只应用自己那份，所以这段争用不存在。18.3.1 那份的 `#import "MessageNumberTranslation.h"` 在 `cocoa/ConnectionCocoa.mm` 那一段的文件头。第 7 节记的是这段冲突当时的样子。
 
 ## 2. 问题 A：Encoder.cpp 由哪一步编译进 WebKit.framework
 
@@ -279,7 +279,7 @@ basename includes from another dir, NOT registered: 3
 | --- | --- | --- |
 | `new file mode` 落盘 | 从 `patches/*.patch` 自身读出每条 `new file mode` 对应的路径，逐个要求 `WebKit/<path>` 存在 | `PATCH NEW FILE MISSING: <path> (declared by <patch>)` |
 | 新增 include 可解析 | 对每条已应用的补丁，抽出其新增的 `#include "X.h"` / `#import "X.h"`，要求 `X.h` 能在 `WebKit/Source/` 下找到同名文件 | `PATCH INCLUDE UNRESOLVED:` 后逐行列出名字与来源补丁 |
-| 翻译补丁有效果 | `ios16-ipc-message-number-translation.patch` 应用后 `Encoder.cpp` 里必须出现 `translateOutgoingMessageName` | `PATCH APPLIED BUT HAS NO EFFECT: <patch>` |
+| 翻译补丁有效果 | 翻译补丁族的任一文件应用后 `Encoder.cpp` 里必须出现 `translateOutgoingMessageName` | `PATCH APPLIED BUT HAS NO EFFECT: <patch>` |
 
 第二条断言的可解析集合由两部分组成：`WebKit/Source/` 下现存的所有文件（用文件系统扫描而不是 `git ls-files`，因为补丁刚创建的头文件尚未被 git 跟踪），以及 `WebKit/Source/*/DerivedSources-output.xcfilelist` 里列出的派生源产物。`MessageNames.h` 属于后者：18.3.1 的 `Source/WebKit/DerivedSources-output.xcfilelist` 第 137 行列了 `$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/MessageNames.h`，16.1 的同一文件第 84 行同样列了它。集合按树自身构建，生成器以后新增产物不需要改这一步。
 
@@ -290,6 +290,39 @@ basename includes from another dir, NOT registered: 3
 三条断言覆盖的故障各不相同，一条也省不掉。`git apply` 的退出码说明 hunk 落到了目标行，不说明补丁声明的文件在磁盘上。第一条断言抓「声明了却没落盘」。实测它的触发条件是文件在检查之前又消失了：同一次循环里靠前的补丁删掉了靠后补丁声明的路径，或 `new file mode 120000` 的符号链接目标不存在（`test -f` 跟随链接，悬空链接读作不存在）。`git apply` 本身不会把声明过的普通文件写丢——拿一段路径与 `+++` 不一致的 `new file mode` 试过，`git apply` 直接拒绝，退出 128；用同一份补丁先建后删同名文件，退出 0 且文件留下。第二条断言抓「include 指向不存在的文件」，它是删掉 `MessageNumberTranslation.h` 整段后真正拦下故障的那一条。第三条断言抓「hunk 改对了行但没带来新代码」。三者都要等到编译才暴露就是几小时之后的事，所以都放在应用补丁这一步。
 
 用未删减的 `patches/ios16-ipc-message-number-translation.patch` 在本机 18.3.1 树上跑过一次全部 25 个补丁，三条断言通过，25 个补丁里 23 个应用、2 个 `webkit_iOS_16.*` 按设计跳过。删掉该补丁里 `MessageNumberTranslation.h` 整段后（8 个 `diff --git`、0 个 `new file mode`），第一条断言没有可检查的对象，第二条以 `PATCH INCLUDE UNRESOLVED: MessageNumberTranslation.h (added by patches/ios16-ipc-message-number-translation.patch)` 失败、退出 1。把该文件从应用后的树上删掉再跑第一条断言的同一段代码，输出 `PATCH NEW FILE MISSING: Source/WebKit/Platform/IPC/MessageNumberTranslation.h`、退出 1。
+
+### 4.2.2 翻译补丁为什么按树形拆成两个文件
+
+翻译补丁按目标树的写法拆成两份，一份给 18.3.1 树，一份给 626 树：
+
+| 文件 | 服务的树 |
+| --- | --- |
+| `patches/ios16-ipc-message-number-translation.patch` | 18.3.1（`releases/Apple/Safari-18.3.1-iOS-18.3.2`） |
+| `patches/ios16-ipc-message-number-translation-626.patch` | 626 提交（`2c78fb2b…`，`626.1.6`） |
+
+一份文件同时定位两棵树做不到。两棵树共有的九条路径里，只有 `Connection.h` 与 `MessageNumberTranslation.h` 两段能在两棵树上都定位（`git apply` 会按上下文搜索，所以行号不同不影响 `Connection.h`；另一条是新建文件）。其余七条带的上下文行不同，以下几条各自决定了拆分方式：
+
+- `Source/WebKit/Shared/AuxiliaryProcess.cpp` 的 `initialize()`：626 把连接建成具名局部变量 `Ref connection = IPC::Connection::createClientConnection(WTF::move(parameters.connectionIdentifier), connectionReceiveQueueQOS());`，再用 `lazyInitialize` 初始化 `m_connection`、在局部变量上调用 `open`；18.3.1 直接赋值给 `m_connection`，创建与 `initializeConnection` 之间没有可共用的上下文行。置位调用必须夹在创建与 `open` 之间（第 5.3 节），所以两棵树需要不同的锚点。626 那份还要在这里补上 `#include "MessageNumberTranslation.h"`。
+- `XPCServiceEntryPoint.mm` 的 `getClientSDKAlignedBehaviors()`：18.3.1 取 `xpc_dictionary_get_data(..., &length)` 并检查 `!length`，626 取返回 span 的 `xpcDictionaryGetData(...)`。18.3.1 那份改这个文件会与 `ios16-xpc-bootstrap-compat.patch` 争用同一段上下文（第 7 节），所以它不改这个文件；626 那份则必须改，因为 626 上 bootstrap 补丁被跳过、没有别处定义 `peerIsOlderGeneration()`。
+- `Encoder.h` 与 `Decoder.h`：这两段新增行文本逐字节相同，但邻接行不同。18.3.1 的 `Encoder.h` 没有 `mutableSpan()` 那一行，626 的 `span()` 带 `LIFETIME_BOUND`；`Decoder.h` 里 `messageName()` 之后的一行两棵树不一样（18.3.1 是 `destinationID()`，626 是 `syncRequestID()`）。
+- `cocoa/ConnectionCocoa.mm`：`#import` 列表的邻接行不同（18.3.1 是 `MachUtilities.h`，626 是 `MachPort.h`）。
+- `WebKit.xcodeproj/project.pbxproj`：两棵树的分组顺序不同，追加 `PBXFileReference` 的四张表落在不同行。
+
+新增行文本本身不同的是 `Connection.cpp` 的同步发送失败分支、`Encoder.cpp` 文件头与表外辅助函数的写法、`MessageNumberTranslation.h` 里 `peerIsOlderGeneration()` 的定义方式，以及 `AuxiliaryProcess.cpp` 按各自连接创建写法插入的置位调用。`Encoder.cpp` 的差异由两棵树各自的 `Encoder` 头文件决定（18.3.1 是 `m_capacityBuffer` 加 `roundUpToAlignment`，626 是 `capacityBuffer()` 加 `roundUpToMultipleOf`），把 626 的写法套到 18.3.1 上无法编译。
+
+**两份文件的翻译表完全相同。** 两张表各 2911 条，方向与数值逐条一致（用脚本对比两处 `case` 行，`outgoing` 与 `incoming` 两个方向都相等）。十六位位图宽度的判断也相同：626 那份的注释写 16 字节，18.3.1 那份写 12 字节，两者都按「比本构建窄即为更早世代」判定，差别只是本构建自己的宽度，不是判据。
+
+两份文件各自是完整补丁，不是一份拆成两半：某棵树只应用自己那份，另一份因树形不符被跳过，没有任何一个文件需要另一份补充翻译表。
+
+18.3.1 那份有九段（`^diff --git`），626 那份有十段，多出的一段是 626 自己的 `XPCServiceEntryPoint.mm`。两份都各带一次 `new file mode`（`MessageNumberTranslation.h`）。
+
+工作流用树里的内容判定该用哪份，不看 ref 名。判据是 `AuxiliaryProcess.cpp` 里是否出现 `Ref connection = IPC::Connection::createClientConnection`：626 树 `grep -c` 得 1，18.3.1 树得 0。这个变量与其余 `ref_needs_*` 变量在同一步计算、打印一次，并在 `case` 分发里消费。
+
+`patches/*.patch` 是通配符展开，`-626.patch` 排在同名 `.patch` 之前（连字符小于点号），所以 18.3.1 树上会先测 626 那份。跳过分支因此先按树形判定，再判断「必需补丁是否失配」；否则错配文件在 18.3.1 树上的失败会被当成「必需文件已过时」，在真正该用的那份应用之前就终止构建。
+
+两份文件都列全了九条共有路径，626 那份另加自己的 `XPCServiceEntryPoint.mm`，共十条。因为两条共有路径之外的那七条也只按各自树的行号定位，「另一棵树那份却在 `--check` 上通过」就是另一种失效：它会把这套按别的树行号写成的段落放进本次构建。工作流因此在 `git apply --check` 成功之后、真正应用之前再校验文件名与树形是否一致，不一致就报 `TRANSLATION PATCH FOR THE OTHER TREE SHAPE` 并退出 1。`git apply` 对整份补丁是原子的，任一 hunk 失配就不落任何改动，所以这个分支保护的是「树已经漂向另一种写法、错配文件仍能定位」这种残留情形，不是二次应用。而 `--check` 直接失败的错配文件走跳过分支，因为 16.x、17.x、18.0、18.1 这些两棵树都不属于的 ref 本来就该跳过。
+
+`scripts/check-translation-switch.py` 的默认输入因此是这两份文件。规则按文件成立：每份带置位调用的文件都要独立满足全部结构检查，任何一份违反就退出 1；两份都不带调用也退出 1；两份都干净则退出 0，因为它们是同一套约定的两种写法，任何一次构建只应用其中一份。`--patch` 仍可指定单个文件，重复指定即按顺序构成族。
 
 ### 4.3 落点选择：为什么是 Encoder.cpp 而不是 IPCUtilities.cpp
 
@@ -701,7 +734,7 @@ helper 之间的连接（WebContent 到 GPU、WebContent 到 Networking）两端
 
 ### 7.1 冲突的现象
 
-workflow 的 `Apply worktree patch` 步骤按 `patches/*.patch` 的字典序逐个 `git apply --check` 再 `git apply`。在这个顺序下，`ios16-ipc-message-number-translation.patch` 先应用，紧接着的 `ios16-xpc-bootstrap-compat.patch` 对 `Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm` 报：
+workflow 的 `Apply worktree patch` 步骤按 `patches/*.patch` 的字典序逐个 `git apply --check` 再 `git apply`。在这个顺序下，`ios16-ipc-message-number-translation.patch`（或它在 626 树上的对应文件 `ios16-ipc-message-number-translation-626.patch`，第 4.2.2 节）先应用，紧接着的 `ios16-xpc-bootstrap-compat.patch` 对 `Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm` 报：
 
 ```
 error: patch failed: Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm:84
@@ -753,7 +786,7 @@ patches=25 applied=23 skipped=2 fail=0
 
 反序验证：先单独应用 `ios16-xpc-bootstrap-compat.patch`，再应用翻译补丁，两者都成功，`MessageNumberTranslation.h` 存在。
 
-**补丁完整性单独核。** `git apply` 的退出码只说明 hunk 都落了，不说明补丁把该建的文件都建了：新建文件的段在 `git diff` 输出里不出现（需要 `git add -N`），生成补丁时漏掉它，`git apply` 照样报成功。所以逐个核了三点：补丁文件里 `^diff --git` 计数为 9、`^new file mode` 计数为 1，应用后 `Source/WebKit/Platform/IPC/MessageNumberTranslation.h` 落盘 184 行，`MessageName translateOutgoingMessageName` 与 `MessageName translateIncomingMessageName` 在 `Encoder.cpp` 里各命中 1 次定义。这三个数在 M85 之后重测过：M85 把 `XPCServiceEntryPoint.h` 与 `.mm` 两个段落移出翻译补丁，`^diff --git` 从 11 降到 9，落盘行数从 108 降到 105；`^new file mode` 与两个函数定义仍是原值。M91 重写了该文件开头的注释块，落盘行数变成 184，`^diff --git` 仍为 9、`^new file mode` 仍为 1。
+**补丁完整性单独核。** `git apply` 的退出码只说明 hunk 都落了，不说明补丁把该建的文件都建了：新建文件的段在 `git diff` 输出里不出现（需要 `git add -N`），生成补丁时漏掉它，`git apply` 照样报成功。所以逐个核了三点：18.3.1 那份的 `^diff --git` 计数为 9、`^new file mode` 计数为 1，应用后 `Source/WebKit/Platform/IPC/MessageNumberTranslation.h` 落盘 184 行，`MessageName translateOutgoingMessageName` 与 `MessageName translateIncomingMessageName` 在 `Encoder.cpp` 里各命中 1 次定义。这三个数在 M85 之后重测过：M85 把 `XPCServiceEntryPoint.h` 与 `.mm` 两个段落移出翻译补丁，`^diff --git` 从 11 降到 9，落盘行数从 108 降到 105；`^new file mode` 与两个函数定义仍是原值。M91 重写了该文件开头的注释块，落盘行数变成 184，`^diff --git` 仍为 9、`^new file mode` 仍为 1。626 那份是完整补丁，`^diff --git` 为 10、`^new file mode` 为 1，多出的那段是它自己的 `XPCServiceEntryPoint.mm`（第 4.2.2 节）。两份文件的 `MessageNumberTranslation.h` 与两段翻译表内容相同，可以用 `diff` 复核。
 
 **包含项解析。** 把补丁改到的每个文件里的 `#include "..."` 与 `#import "..."` 逐个按文件名在 `Source/` 下找，以打补丁前的同一棵树为基线做差分，只统计「打补丁后新增的未解析项」。结果只有一条：`MessageNumberTranslation.h` 里的 `#include "MessageNames.h"`。它是构建产物不是源码树里的文件（`Source/WebKit/DerivedSources-output.xcfilelist` 里写作 `$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/MessageNames.h`），基线里 `Encoder.h` 与 `Decoder.h` 在同样的未解析状态下就已经包含它，所以这一条与既有代码同性质，不是本次改动引入的缺口。
 

@@ -120,7 +120,16 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "check-translation-switch.py"
-REAL_PATCH = SCRIPTS.parent / "patches" / "ios16-ipc-message-number-translation.patch"
+# The family is two alternate complete patches, one per tree shape: the bare name is the 18.3.1
+# tree's and the `-626` suffix the 626 tree's. Both are shipped, and a checkout applies exactly one,
+# so the checker's default reads both and each has to satisfy every rule on its own.
+REAL_PATCHES = (
+    SCRIPTS.parent / "patches" / "ios16-ipc-message-number-translation.patch",
+    SCRIPTS.parent / "patches" / "ios16-ipc-message-number-translation-626.patch",
+)
+# Kept for the cases that mutate the 18.3.1 file's prose: the rationale needles are identical in both
+# files, so either could carry them, and this one is the file the needles were originally taken from.
+REAL_PATCH = REAL_PATCHES[0]
 # The patch that defines the predicate the call is guarded by. The checker reads it too, so this file
 # exercises the rule that ties the call to its definition rather than only the call itself.
 REAL_BOOTSTRAP_PATCH = SCRIPTS.parent / "patches" / "ios16-xpc-bootstrap-compat.patch"
@@ -979,6 +988,7 @@ def write_fixture(directory: Path, name: str, content: str | bytes) -> str:
 def run(
     patch_text: str | bytes | None,
     bootstrap: str | bytes | None = None,
+    siblings: tuple[str | bytes, ...] = (),
 ) -> subprocess.CompletedProcess:
     """Run the checker against written fixtures.
 
@@ -987,6 +997,10 @@ def run(
     default rather than a fixture. Strings are written as UTF-8 and bytes verbatim, so a file that is
     not UTF-8 is expressible; `ABSENT` gives a path inside the temporary directory that nothing
     writes, which is how a missing bootstrap patch is expressed while `--patch` stays valid.
+
+    `siblings` writes the other family members and passes them as further `--patch` arguments, so a
+    case can put a fixture and a clean copy in one run. The order is the order given, which is the
+    family order the default uses.
     """
     with tempfile.TemporaryDirectory() as directory:
         patch = ABSENT if patch_text is None else patch_text
@@ -996,6 +1010,8 @@ def run(
             "--patch",
             write_fixture(directory, "fixture.patch", patch),
         ]
+        for index, sibling in enumerate(siblings):
+            command += ["--patch", write_fixture(directory, "sibling-%d.patch" % index, sibling)]
         if bootstrap is not None:
             command += ["--bootstrap-patch", write_fixture(directory, "bootstrap.patch", bootstrap)]
         return subprocess.run(command, capture_output=True, text=True)
@@ -1008,7 +1024,7 @@ CASES = (
         "a patch with no setter call at all fails",
         BASE.replace(GUARDED_CALL, "", 1),
         1,
-        "no longer calls setShouldTranslateMessageNames",
+        "none of the translation patches calls setShouldTranslateMessageNames",
     ),
     (
         "a call with no guard fails",
@@ -1555,6 +1571,70 @@ UNREADABLE_CASES = (
         None,
         2,
         "cannot read",
+    ),
+)
+
+# The family rule: every member that carries the call must satisfy every rule on its own, and the
+# family fails only when no member carries it. A member without the call is the shape a split into
+# "tables only" and "call only" would produce, so it is exercised as a fixture rather than assumed
+# away. Each case passes the files in family order, the same order the checker's default uses.
+NO_CALL_BASE = BASE.replace(GUARDED_CALL, "", 1)
+FAMILY_CASES = (
+    (
+        "only the 626 file carrying the call passes",
+        NO_CALL_BASE,
+        (BASE,),
+        0,
+        None,
+    ),
+    (
+        "only the 18.3.1 file carrying the call passes",
+        BASE,
+        (NO_CALL_BASE,),
+        0,
+        None,
+    ),
+    (
+        "both files carrying the call pass when both are clean",
+        BASE,
+        (BASE,),
+        0,
+        None,
+    ),
+    (
+        "neither file carrying the call fails",
+        NO_CALL_BASE,
+        (NO_CALL_BASE,),
+        1,
+        "none of the translation patches calls setShouldTranslateMessageNames",
+    ),
+    (
+        "both files carrying the call fail when one has a second call",
+        BASE + AUX_HEADER + CALL_SECOND,
+        (BASE,),
+        1,
+        "calls setShouldTranslateMessageNames more than once",
+    ),
+    (
+        "both files carrying the call fail when one has an unguarded call",
+        BASE.replace(GUARDED_CALL, CALL, 1),
+        (BASE,),
+        1,
+        "is not guarded by peerIsOlderGeneration()",
+    ),
+    (
+        "both files carrying the call fail when one moves the call to another file",
+        BASE + CALL_IN_THIRD_FILE + GUARDED_CALL,
+        (BASE,),
+        1,
+        "calls setShouldTranslateMessageNames outside",
+    ),
+    (
+        "a broken fixture and a clean sibling both name the broken file",
+        BASE.replace(GUARDED_CALL, CALL, 1),
+        (BASE,),
+        1,
+        "fixture.patch",
     ),
 )
 
@@ -2292,6 +2372,8 @@ def naive_verdict(patch: str) -> tuple[int, str]:
     exactly one such line, in AuxiliaryProcess.cpp, passing `true`, and preceded by the predicate's
     `if` within the same file. Anything else is a failure. Reading it from the text rather than from
     the checker's verdict is what makes agreement evidence instead of a tautology.
+
+    This is the per-file reading; `main` applies it to every family member that carries a call.
     """
     calls = []
     path = ""
@@ -2333,26 +2415,34 @@ def naive_verdict(patch: str) -> tuple[int, str]:
 def main() -> int:
     failures = 0
 
-    # The real patch, in the state it is committed in. This is a cross-check rather than a fixed
-    # verdict: an independent, naive read of the patch decides what the answer must be, and the
-    # checker has to agree. The rule is "exactly one call, in AuxiliaryProcess.cpp, under the peer
-    # predicate, passing true", so the committed patch is expected to pass and any other arrangement
-    # to fail; nothing here hard-codes that this branch happens to satisfy it.
-    if not REAL_PATCH.exists():
-        print("FAIL: the real patch is missing: %s" % REAL_PATCH)
+    # The real family, in the state it is committed in. This is a cross-check rather than a fixed
+    # verdict: an independent, naive read of each file decides what the answer must be, and the
+    # checker's default run — both files — has to agree. The rule is "exactly one call, in
+    # AuxiliaryProcess.cpp, under the peer predicate, passing true" per file, and the family passes
+    # when every member that carries a call satisfies it; nothing here hard-codes that this branch
+    # happens to satisfy it.
+    missing = [path for path in REAL_PATCHES if not path.exists()]
+    if missing:
+        print("FAIL: a real patch is missing: %s" % ", ".join(str(path) for path in missing))
         return 1
-    real_text = REAL_PATCH.read_text(encoding="utf-8")
-    expected_code, reason = naive_verdict(real_text)
+    verdicts = {}
+    for path in REAL_PATCHES:
+        text = path.read_text(encoding="utf-8")
+        if CHECK.carries_setter_call(text):
+            verdicts[path] = naive_verdict(text)
+    expected_code = max((code for code, _reason in verdicts.values()), default=1)
     result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
     if result.returncode != expected_code:
         failures += 1
-        print("FAIL: the checker disagrees with a plain read of the committed patch")
-        print("  the patch reads as %s, so exit %d was expected, got %d"
-              % (reason, expected_code, result.returncode))
+        print("FAIL: the checker disagrees with a plain read of the committed family")
+        for path, (code, reason) in verdicts.items():
+            print("  %s reads as %s, so exit %d" % (path.name, reason, code))
+        print("  the family therefore expected exit %d, got %d" % (expected_code, result.returncode))
         print(result.stdout, result.stderr)
     else:
-        print("ok: the checker agrees with a plain read of the committed patch (exit %d: %s)"
-              % (expected_code, reason))
+        print("ok: the checker agrees with a plain read of the committed family (exit %d: %s)"
+              % (expected_code, "; ".join("%s: %s" % (path.name, reason)
+                                          for path, (_code, reason) in verdicts.items())))
 
     for description, patch_text, expected_code, expected_message in CASES:
         if patch_text is None and expected_code == 0:
@@ -2383,6 +2473,28 @@ def main() -> int:
             problems.append("expected %r in the output" % expected_message)
         if "Traceback (most recent call last)" in (result.stderr + result.stdout):
             problems.append("the read error escaped as a traceback")
+        if problems:
+            failures += 1
+            print("FAIL: %s" % description)
+            for problem in problems:
+                print("  %s" % problem)
+            print("  stdout: %s" % result.stdout.strip())
+            print("  stderr: %s" % result.stderr.strip())
+        else:
+            print("ok: %s" % description)
+
+    # The family rule, which the four-tuple table cannot express because it passes one file. A
+    # fixture that carries no call is written first or second to place it on either side of a clean
+    # sibling, and the checker has to name the file it faulted.
+    for description, patch_text, siblings, expected_code, expected_message in FAMILY_CASES:
+        result = run(patch_text, siblings=siblings)
+        problems = []
+        if result.returncode != expected_code:
+            problems.append("expected exit %d, got %d" % (expected_code, result.returncode))
+        if expected_message is not None and expected_message not in (result.stderr + result.stdout):
+            problems.append("expected %r in the output" % expected_message)
+        if "Traceback (most recent call last)" in (result.stderr + result.stdout):
+            problems.append("a read error escaped as a traceback")
         if problems:
             failures += 1
             print("FAIL: %s" % description)

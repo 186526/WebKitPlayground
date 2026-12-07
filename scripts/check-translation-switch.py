@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Require the iOS 16 message number translation to be switched on in exactly one guarded place.
 
-patches/ios16-ipc-message-number-translation.patch adds three things: the translation tables, a
-switch member that decides whether a connection uses them, and one call that sets it. The call sits
-in AuxiliaryProcess::initialize, between creating the connection and opening it, guarded by
-peerIsOlderGeneration(), which patches/ios16-xpc-bootstrap-compat.patch defines from the width of the
-SDK aligned behavior bitmap the UI process sent. This script fails when the call moves, is duplicated,
-loses its guard, or when the member is written any other way.
+Each file of the translation family adds three things: the translation tables, a switch member that
+decides whether a connection uses them, and one call that sets it. The call sits in
+AuxiliaryProcess::initialize, between creating the connection and opening it, guarded by
+peerIsOlderGeneration(), which reads the width of the SDK aligned behavior bitmap the UI process sent.
+The 18.3.1 file takes the predicate from patches/ios16-xpc-bootstrap-compat.patch; the 626 file
+defines it inline, because the bootstrap patch is skipped on that tree (see the family note below).
+This script fails when the call moves, is duplicated, loses its guard, or when the member is written
+any other way.
 
 Two topologies need opposite answers, and that is why the guard exists rather than a blanket on or
 off:
@@ -125,29 +127,43 @@ What it refuses, and why each combination is a defect rather than a preference:
     nothing defines used to pass, which is the other half of the same P1.
 
 The script reads the patch files, not a checkout, so it runs before the build has a tree and cannot
-be satisfied by a tree that happens to be patched differently from the deb. Two files are read: the
-translation patch, and the bootstrap patch that defines the predicate.
+be satisfied by a tree that happens to be patched differently from the deb. Two inputs are read: the
+translation patch family, and the bootstrap patch that defines the predicate.
+
+The family is two files, `ios16-ipc-message-number-translation.patch` for the 18.3.1 tree and
+`ios16-ipc-message-number-translation-626.patch` for the 626 tree, because the two trees spell the
+three hunks around the connection differently and no single file locates on both. Each file is a
+complete patch for its own tree, so both carry the setter call and both carry the tables. That is not
+two call sites in one binary: a checkout takes exactly one of the two files and skips the other on
+tree shape, so the shipped tree contains one of them. The invariant this check enforces is therefore
+per file, not per family: every file in the family that carries the call must satisfy every rule on
+its own. A file that carries the call and breaks a rule fails the run; a family where no file carries
+the call fails the run; two clean files pass, because they are alternate spellings and only one is
+ever applied.
 
 Usage:
   scripts/check-translation-switch.py
   scripts/check-translation-switch.py --patch patches/ios16-ipc-message-number-translation.patch
+  scripts/check-translation-switch.py --patch patches/ios16-ipc-message-number-translation-626.patch
   scripts/check-translation-switch.py \\
       --bootstrap-patch patches/ios16-xpc-bootstrap-compat.patch
 
-`--bootstrap-patch` defaults to patches/ios16-xpc-bootstrap-compat.patch resolved from this script's
-own location, not from wherever `--patch` points. The two paths are independent: `--patch` may name a
-translation patch outside `patches/`, and the predicate check still reads the repository's own
-bootstrap patch, so a bad copy sitting next to an outside patch is not what gets checked. CI passes
-neither path, which is why the delivered pair is the one under test; the default has to keep naming
-the file that defines peerIsOlderGeneration().
+`--patch` may be repeated, and defaults to both files of the family resolved from this script's own
+location. `--bootstrap-patch` defaults to patches/ios16-xpc-bootstrap-compat.patch resolved the same
+way, not from wherever `--patch` points. The two are independent: `--patch` may name a translation
+patch outside `patches/`, and the predicate check still reads the repository's own bootstrap patch, so
+a bad copy sitting next to an outside patch is not what gets checked. CI passes neither path, which is
+why the delivered pair is the one under test; the default has to keep naming the file that defines
+peerIsOlderGeneration().
 
-Exit 0 when the setter call is the single guarded one, it is outside every preprocessor conditional
-and before `m_connection->open(`, its predicate is defined with all three width branches writing the
-flag, the reads ask the member, the rationale is present, the table anchors hold and every hunk header
-matches its body; 1 on any violation, including a bootstrap patch that cannot be read or decoded,
-because check_predicate_is_defined reports that as a violation rather than as a usage error; 2 when
-the translation patch named by `--patch` cannot be read or decoded. A file that is not UTF-8 fails
-each check the same way a missing one does: both are read errors, so neither escapes as a traceback.
+Exit 0 when every translation patch that carries the setter call has it as the single guarded one,
+outside every preprocessor conditional and before `m_connection->open(`, with its predicate defined
+with all three width branches writing the flag, its reads asking the member, its rationale present and
+its table anchors holding, and every hunk header matching its body, and when at least one file carries
+the call; 1 on any violation, including a bootstrap patch that cannot be read or decoded, because
+check_predicate_is_defined reports that as a violation rather than as a usage error; 2 when a
+translation patch named by `--patch` cannot be read or decoded. A file that is not UTF-8 fails each
+check the same way a missing one does: both are read errors, so neither escapes as a traceback.
 """
 from __future__ import annotations
 
@@ -158,10 +174,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-DEFAULT_PATCH = Path(__file__).resolve().parent.parent / "patches" / "ios16-ipc-message-number-translation.patch"
+PATCHES = Path(__file__).resolve().parent.parent / "patches"
+# The family, in the order the apply loop walks it (`patches/*.patch` is a glob, so the lexicographic
+# order: the bare name sorts before the `-626` suffix). The first is the 18.3.1 tree's, the second the
+# 626 tree's. Both are default because they are alternate complete patches and exactly one is applied
+# per checkout, so checking the one the run happens to build would leave the other unverified.
+DEFAULT_PATCH = (
+    PATCHES / "ios16-ipc-message-number-translation.patch",
+    PATCHES / "ios16-ipc-message-number-translation-626.patch",
+)
 # The patch that defines the predicate the call is guarded by. Read as well as the translation patch,
 # because a call to a function nothing defines passes a check that only looks at the call.
-DEFAULT_BOOTSTRAP_PATCH = Path(__file__).resolve().parent.parent / "patches" / "ios16-xpc-bootstrap-compat.patch"
+DEFAULT_BOOTSTRAP_PATCH = PATCHES / "ios16-xpc-bootstrap-compat.patch"
 
 # The setter the patch adds to Connection.h. Any uncommented mention of a call is a violation; the
 # declaration and the member stay, because the flag has to exist to be read.
@@ -1981,13 +2005,26 @@ def check_predicate_is_defined(patch: str, bootstrap_patch: Path) -> list[Violat
 
 
 
-def run(patch_path: Path, bootstrap_patch: Path | None = None) -> int:
-    try:
-        patch = patch_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
-        print("check-translation-switch: cannot read %s: %s" % (patch_path, error), file=sys.stderr)
-        return 2
+def carries_setter_call(patch: str) -> bool:
+    """True when the patch adds a setter call, as opposed to only the declaration or the member.
 
+    The test is the same one `check_setter_call` uses to decide a statement is a call: the name, not
+    a declaration spelling. It decides whether a family member is one the structural rules apply to,
+    so a file that carries only the tables (were such a split ever made) is not reported as violating
+    the call rules for lacking a call it was never meant to carry.
+    """
+    for _path, statement in added_code_statements(patch):
+        view = code_view(statement)
+        if not SETTER.search(view):
+            continue
+        if any(hint in view for hint in DECLARATION_HINTS):
+            continue
+        return True
+    return False
+
+
+def check_one_patch(patch: str, bootstrap_patch: Path) -> list[Violation]:
+    """Every structural rule, applied to one family member that carries the setter call."""
     violations = []
     violations += check_setter_call(patch)
     violations += check_read_sites(patch)
@@ -1996,30 +2033,67 @@ def run(patch_path: Path, bootstrap_patch: Path | None = None) -> int:
     violations += check_table_anchors(patch)
     violations += check_no_stale_table_basis(patch)
     violations += check_hunk_counts(patch)
-    violations += check_predicate_is_defined(patch, bootstrap_patch or DEFAULT_BOOTSTRAP_PATCH)
+    violations += check_predicate_is_defined(patch, bootstrap_patch)
+    return violations
+
+
+def run(patch_paths: list[Path], bootstrap_patch: Path | None = None) -> int:
+    """Check each family member that carries the setter call, and fail when none does.
+
+    The family is two alternate complete patches, one per tree shape, and a checkout applies exactly
+    one of them. The rule is therefore per file: a member that carries the call has to satisfy every
+    rule on its own, so a broken file cannot hide behind a clean sibling. Two clean members pass,
+    because both are shipped and the run that builds one of the trees never sees the other; none
+    carrying the call fails, because then neither tree would be translated.
+    """
+    patches = []
+    for patch_path in patch_paths:
+        try:
+            patches.append((patch_path, patch_path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError) as error:
+            print("check-translation-switch: cannot read %s: %s" % (patch_path, error), file=sys.stderr)
+            return 2
+
+    carrying = [(path, text) for path, text in patches if carries_setter_call(text)]
+    if not carrying:
+        print("check-translation-switch: none of the translation patches calls "
+              "setShouldTranslateMessageNames", file=sys.stderr)
+        print("  read %s; without the call in at least one file no tree is translated, and route A, "
+              "where a 16.1 UI process talks to this build, never renumbers the handshake"
+              % ", ".join(str(path) for path, _ in patches), file=sys.stderr)
+        return 1
+
+    resolved_bootstrap = bootstrap_patch or DEFAULT_BOOTSTRAP_PATCH
+    violations = []
+    for path, text in carrying:
+        for violation in check_one_patch(text, resolved_bootstrap):
+            violations.append((path, violation))
 
     if violations:
-        for violation in violations:
-            print("check-translation-switch: %s" % violation.reason, file=sys.stderr)
+        for path, violation in violations:
+            print("check-translation-switch: %s: %s" % (path.name, violation.reason), file=sys.stderr)
             print("  %s" % violation.detail, file=sys.stderr)
         return 1
 
-    print("check-translation-switch: one setter call in AuxiliaryProcess.cpp under "
+    print("check-translation-switch: %s: one setter call in AuxiliaryProcess.cpp under "
           "peerIsOlderGeneration(), both reads ask the member, the flag keeps its false initialiser, "
-          "the rationale is intact and the table anchors hold")
+          "the rationale is intact and the table anchors hold"
+          % ", ".join(path.name for path, _ in carrying))
     return 0
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Require the iOS 16 message number translation to be switched on in exactly one "
-                    "guarded place, and to stay off everywhere else."
+                    "guarded place per family member, and to stay off everywhere else."
     )
     parser.add_argument(
         "--patch",
         type=Path,
-        default=DEFAULT_PATCH,
-        help="the translation patch to read (default: %(default)s)",
+        action="append",
+        default=None,
+        help="a translation patch to read; may be repeated (default: both files of the family, %s)"
+             % " and ".join(str(path) for path in DEFAULT_PATCH),
     )
     parser.add_argument(
         "--bootstrap-patch",
@@ -2028,7 +2102,8 @@ def main(argv: list[str]) -> int:
         help="the patch that defines peerIsOlderGeneration() (default: %(default)s)",
     )
     arguments = parser.parse_args(argv)
-    return run(arguments.patch, arguments.bootstrap_patch)
+    return run(arguments.patch if arguments.patch is not None else list(DEFAULT_PATCH),
+               arguments.bootstrap_patch)
 
 
 if __name__ == "__main__":

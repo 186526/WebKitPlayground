@@ -625,6 +625,43 @@ jobs:
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
+          # The message number translation is two files, one per tree shape, because the two trees
+          # spell the hunks around it differently and no single file anchors on both:
+          #
+          #   AuxiliaryProcess.cpp: the 626 tree opens the connection as a named local
+          #     `Ref connection = IPC::Connection::createClientConnection(WTF::move(...), ...)`,
+          #     initialises it with lazyInitialize and calls open on the local. The 18.3.1 tree
+          #     assigns straight into m_connection and has no line between the creation and
+          #     initializeConnection. The call has to sit between creation and open, so the two
+          #     trees need different anchor lines.
+          #   XPCServiceEntryPoint.mm: 18.3.1 reads the aligned behaviors with
+          #     xpc_dictionary_get_data and checks a null out-parameter, 626 uses
+          #     xpcDictionaryGetData and gets a span; the bodies differ. Only the 626 file patches
+          #     it, and only 626 needs that (the bootstrap patch is skipped there).
+          #   Encoder.h and Decoder.h: the added lines are byte-identical but the context is not --
+          #     18.3.1's Encoder.h has no mutableSpan() line, and Decoder.h's line after
+          #     messageName() is destinationID() on 18.3.1 and syncRequestID() on 626.
+          #   project.pbxproj: the two trees order the groups differently, so the list a file
+          #     reference is appended to sits at a different line.
+          #
+          # Measured section by section with `git apply --check --unidiff-zero` on both baselines:
+          # of the nine shared paths only Connection.h and MessageNumberTranslation.h anchor on both
+          # trees (git searches for context, so Connection.h applies despite its line offset; the
+          # other is a new file). The other seven carry context lines that differ -- the four above
+          # plus Connection.cpp's sync-failure branch, Encoder.cpp's table helpers and
+          # ConnectionCocoa.mm's #import neighbours. So each file lists all nine shared paths (the
+          # 626 file adds XPCServiceEntryPoint.mm for ten): each file is a complete patch for its own
+          # tree, and exactly one of them is ever applied.
+          #
+          # Which file a tree takes is read from the tree, not from the ref name, like every other
+          # gate in this step. The literal below is the 626 spelling of the connection creation;
+          # 18.3.1's file has `m_connection = IPC::Connection::createClientConnection(...)` and so
+          # answers 0. Measured on both baseline trees: 626 grep -c gives 1, 18.3.1 gives 0.
+          ref_has_shared_connection_local=0
+          if grep -qF 'Ref connection = IPC::Connection::createClientConnection' \
+              "WebKit/Source/WebKit/Shared/AuxiliaryProcess.cpp" 2>/dev/null; then
+            ref_has_shared_connection_local=1
+          fi
           # Read from the file, not the tag: PAS_USE_ULOCK_FLAGS_API first appears in
           # Safari-18.2 (18.0, 18.1 and 18.1.1 have no such macro, 18.2 and 18.3.1 have four
           # lines of it), and a 626 sha has it too. Reading the macro keeps a tag and a sha on
@@ -783,12 +820,30 @@ jobs:
           echo "the XPC bootstrap compat patch is required in ${WEBKIT_REF}: ${ref_needs_xpc_bootstrap_compat}"
           echo "unguarded ExtensionKit termination watchdog in ${WEBKIT_REF}: ${ref_needs_extensionkit_termination_guard}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
+          echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
           # this loop must not read them. This collects the ones that applied.
           applied_patches=""
           for p in patches/*.patch; do
             test -f "$p" || { echo "MISSING PATCH FILE: $p"; exit 1; }
             echo "== $p"
+            # The message number translation is two files, one per tree shape. Which one a tree
+            # takes is read from the tree (`ref_has_shared_connection_local`, computed with the
+            # other ref flags above), never from the ref name. The check that enforces the
+            # assignment sits after a successful --check rather than here, because only a file that
+            # applies is the stale-patch hazard: one that does not apply on the wrong tree reaches
+            # the skip case below, which is the designed outcome for the refs that carry neither.
+            case "$(basename "$p")" in
+              ios16-ipc-message-number-translation.patch)
+                patch_family_shape=0
+                ;;
+              ios16-ipc-message-number-translation-626.patch)
+                patch_family_shape=1
+                ;;
+              *)
+                patch_family_shape=-1
+                ;;
+            esac
             # 16.x worktree patches only match their own tag. The ios18-public-sdk patches fix
             # missing guards that affect every tag built against the public iOS SDK, so a skip there
             # means the patch is stale and the build would fail 90 minutes later.
@@ -928,23 +983,30 @@ jobs:
                   # These two are the tag-specific worktree dumps: they record a whole worktree
                   # against one tag and match no other, so a skip is the designed outcome.
                   ;;
-                ios16-ipc-message-number-translation.patch)
-                  # Three outcomes, and the difference between them is the point of registering
-                  # this patch at all. A ref that already carries translateOutgoingMessageName has
-                  # the patch applied or upstreamed, so a second copy has nothing to add. A 18.3 ref
-                  # does need it, and failing to apply there means it went stale against the tree it
-                  # was generated from, which has to stop the run. Every other ref skips without the
-                  # patch, and the git apply error says which file refused it.
+                ios16-ipc-message-number-translation.patch|ios16-ipc-message-number-translation-626.patch)
+                  # The family is two files because the two trees spell the hunks around the
+                  # connection differently, and the remaining shared paths also carry
+                  # tree-specific context (line numbers everywhere, neighbourhood lines in
+                  # Decoder.h, Encoder.h and ConnectionCocoa.mm), so no one file locates on both.
+                  # Each file is a complete patch for one tree shape: the 18.3.1 file has nine
+                  # sections, the 626 file ten, and the 626 file's extra section brings its own
+                  # XPCServiceEntryPoint.mm body. Which one belongs to a tree is read from the tree
+                  # (`ref_has_shared_connection_local`, computed with the other ref flags above),
+                  # never from the ref name, so a tag and a 626 sha decide the same question the
+                  # same way. The other direction -- the file for the other shape applying anyway --
+                  # is caught after a successful --check below.
                   #
-                  # The set that reaches this branch is not the set that skips the patch.
-                  # Safari-18.2-iOS-18.2 has every source file the patch modifies byte-identical to
-                  # 18.3.1, and its project-file hunk applies with an offset, so its git apply --check
-                  # succeeds and the loop applies the patch without ever entering this case, taking
-                  # 18.3.1's tables on a 18.2 enumeration. The gate decided by
-                  # "Decide whether the ref needs the message number translation" is keyed to 18.3
-                  # alone, so that run is not stopped and gets no warning; 18.2 is not a target this
-                  # patch was generated against.
-                  if grep -qF 'translateOutgoingMessageName' \
+                  # The shape gate has to come first here, because `patches/*.patch` is a glob and
+                  # `-626.patch` sorts before `.patch`: on an 18.3.1 tree the 626 file is tested
+                  # first and fails, and reading that as "the required file went stale" would stop
+                  # a run whose real file applies further down the loop.
+                  case "$(basename "$p")" in
+                    ios16-ipc-message-number-translation.patch) patch_family_shape_here=0 ;;
+                    *) patch_family_shape_here=1 ;;
+                  esac
+                  if [ "$ref_has_shared_connection_local" != "$patch_family_shape_here" ]; then
+                    echo "${WEBKIT_REF} takes the other translation file for its tree shape, so this one is skipped: $p"
+                  elif grep -qF 'translateOutgoingMessageName' \
                       "WebKit/Source/WebKit/Platform/IPC/Encoder.cpp" 2>/dev/null; then
                     echo "already carries the message number translation: $p"
                   elif [ "$ref_needs_message_name_translation" = 1 ]; then
@@ -964,6 +1026,21 @@ jobs:
               esac
               echo "SKIP (does not apply to ${WEBKIT_REF}): $p"
               continue
+            fi
+            # A translation file that applies on the other tree shape is stale, not applicable. A
+            # file written against one tree does not apply to the other -- measured section by
+            # section, only Connection.h and MessageNumberTranslation.h anchor on both -- so the
+            # mismatched file normally fails above and is skipped as a ref that carries neither.
+            # A ref whose tree drifted towards the other shape is the residue: then --check passes
+            # on the wrong file and the run would ship a patch anchored on lines this tree does not
+            # have. Only a successful --check is the hazard, which is why the test is here and not
+            # before it: a ref that takes neither file, such as every 16.x and 17.x tag, must still
+            # skip.
+            if [ "$patch_family_shape" != -1 ] && \
+                [ "$ref_has_shared_connection_local" != "$patch_family_shape" ]; then
+              echo "TRANSLATION PATCH FOR THE OTHER TREE SHAPE: $p"
+              echo "  the tree was read as ref_has_shared_connection_local=${ref_has_shared_connection_local}, so the file for shape ${patch_family_shape} is not the one this tree takes. Each file is a complete patch for one tree and the hunks are anchored on that tree's lines, so applying this one would put a patch written for the other shape into this build; this is a stale patch rather than a skip"
+              exit 1
             fi
             git -C WebKit apply --unidiff-zero -v "$PWD/$p"
             echo "APPLIED: $p"
@@ -998,7 +1075,7 @@ jobs:
             # naming the symbol satisfies it; what shows the translation actually behaves is compiling
             # the tables, which happens in Build. Read it as a check that the edit landed, not as a
             # check that it compiles.
-            if [ "$(basename "$p")" = ios16-ipc-message-number-translation.patch ] && \
+            if [ "$patch_family_shape" != -1 ] && \
                 ! git -C WebKit grep -q translateOutgoingMessageName -- Source/WebKit/Platform/IPC/Encoder.cpp; then
               echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
               exit 1
