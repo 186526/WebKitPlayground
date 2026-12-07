@@ -1,12 +1,11 @@
 diff --git a/Source/WebCore/platform/ios/LocalCurrentTraitCollection.mm b/Source/WebCore/platform/ios/LocalCurrentTraitCollection.mm
-index 3e6f509..7090140 100644
 --- a/Source/WebCore/platform/ios/LocalCurrentTraitCollection.mm
 +++ b/Source/WebCore/platform/ios/LocalCurrentTraitCollection.mm
-@@ -53,10 +53,40 @@ LocalCurrentTraitCollection::LocalCurrentTraitCollection(bool useDarkAppearance,
+@@ -52,8 +52,42 @@
+     // FIXME: <rdar://problem/96607991> `-[UITraitCollection currentTraitCollection]` is not guaranteed
      // to return a useful set of traits in cases where it has not been explicitly set. Ideally, this
      // method should also take in a base, full-specified trait collection from the view hierarchy, to be
      // used when building the new trait collection.
-+    //
 +    // -[UITraitCollection traitCollectionByModifyingTraits:] and the UIMutableTraits protocol it
 +    // takes arrived in iOS 17. A 16.x SDK does not declare either name, and the UITraitCollection
 +    // that -currentTraitCollection returns on iOS 16 does not implement the selector, so the send
@@ -31,15 +30,17 @@ index 3e6f509..7090140 100644
 +    // compatibility, and +traitCollectionWithUserInterfaceLevel: is API_UNAVAILABLE on both. Those
 +    // two platforms, and VISION, keep the upstream arm unchanged.
 +#if defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && __IPHONE_OS_VERSION_MIN_REQUIRED < 170000 && (PLATFORM(IOS) || PLATFORM(MACCATALYST))
-+    auto userInterfaceStyleTrait = [PAL::getUITraitCollectionClass() traitCollectionWithUserInterfaceStyle:useDarkAppearance ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight];
-+    auto userInterfaceLevelTrait = [PAL::getUITraitCollectionClass() traitCollectionWithUserInterfaceLevel:useElevatedUserInterfaceLevel ? UIUserInterfaceLevelElevated : UIUserInterfaceLevelBase];
-+    RetainPtr<UITraitCollection> combinedTraits = [PAL::getUITraitCollectionClass() traitCollectionWithTraitsFromCollections:@[ m_savedTraitCollection.get(), userInterfaceStyleTrait, userInterfaceLevelTrait ]];
++#if defined(_STORE_IN_GETCLASS_SECTION)
++    auto uiTraitCollectionClass = PAL::getUITraitCollectionClassSingleton();
++#else
++    auto uiTraitCollectionClass = PAL::getUITraitCollectionClass();
++#endif
++    auto userInterfaceStyleTrait = [uiTraitCollectionClass traitCollectionWithUserInterfaceStyle:useDarkAppearance ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight];
++    auto userInterfaceLevelTrait = [uiTraitCollectionClass traitCollectionWithUserInterfaceLevel:useElevatedUserInterfaceLevel ? UIUserInterfaceLevelElevated : UIUserInterfaceLevelBase];
++    RetainPtr<UITraitCollection> combinedTraits = [uiTraitCollectionClass traitCollectionWithTraitsFromCollections:@[ m_savedTraitCollection.get(), userInterfaceStyleTrait, userInterfaceLevelTrait ]];
 +#else
      RetainPtr combinedTraits = [m_savedTraitCollection traitCollectionByModifyingTraits:^(id<UIMutableTraits> traits) {
          traits.userInterfaceStyle = useDarkAppearance ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
          traits.userInterfaceLevel = useElevatedUserInterfaceLevel ? UIUserInterfaceLevelElevated : UIUserInterfaceLevelBase;
      }];
 +#endif
- 
-     [PAL::getUITraitCollectionClass() setCurrentTraitCollection:traitCollectionWithAdjustedIdiomForSystemColors(combinedTraits.get())];
- }
