@@ -286,6 +286,34 @@ jobs:
           # The Build step names the same directory a second way, as a build setting rather than a
           # symlink; the path is computed from the clone so no runner-specific prefix is hardcoded.
           echo "WK_ADDITIONS_SDK_PATH=$sdk_root/$additions_tree" >> "$GITHUB_ENV"
+          # The macOS SDK step below reads the same tree's SDKSettings.plist, so the tree name is
+          # exported rather than spelled out twice.
+          echo "WK_ADDITIONS_SDK_TREE=$additions_tree" >> "$GITHUB_ENV"
+
+      - name: Provide the macOS SDK the additions tree names
+        run: |
+          set -euo pipefail
+          # The additions tree also names a macOS SDK in its SDKSettings.plist, and the same
+          # tree's SymlinkedHeaders.xcfilelist reads that setting back when it lists its
+          # sources. The 18.0 tree this job uses names the unversioned MacOSX.sdk, which every
+          # Xcode ships, so this step changes nothing today. It is here because the 27.0 tree
+          # names MacOSX27.0.sdk and Xcode 27.2 ships only MacOSX27.2.sdk: switching this job to
+          # a 27.x additions tree without this step would fail inside the Symlink public SDK
+          # headers phase with FileNotFoundError. scripts/provide-macos-sdk-for-additions-tree.sh
+          # holds the resolution once and .github/workflows/build-jsc-27-probe.yml runs the same
+          # file, so a fix to either workflow reaches both.
+          #
+          # The finding comes from the tree itself rather than the job's inputs: the script reads
+          # the setting name out of SymlinkedHeaders.xcfilelist and asks the plist for that key,
+          # so the 18.0 spelling (SDK_DIR_macosx) and the 27.0 spelling (WK_SDK_DIR_macosx) both
+          # resolve without a branch here.
+          #
+          # WK_ADDITIONS_SDK_PATH is the clone-relative directory the step above linked; the
+          # script resolves the same directory's plist. The paths are computed from the clone so
+          # no runner-specific prefix is hardcoded.
+          "$GITHUB_WORKSPACE/scripts/provide-macos-sdk-for-additions-tree.sh" \
+            --additions "WebKit/WebKitLibraries/SDKs/$WK_ADDITIONS_SDK_TREE" \
+            --workspace WebKit/WebKit.xcworkspace --scheme WebKit
 
       - name: Copy ABI shims
         run: |
@@ -1218,6 +1246,7 @@ jobs:
             IPHONEOS_DEPLOYMENT_TARGET="$WK_BUILD_DEPLOYMENT_TARGET" \
             WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED="$WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED" \
             WK_VERSIONED_SDK_ADDITIONS_PATH="$WK_ADDITIONS_SDK_PATH" \
+            "$WK_SDK_DIR_MACOSX_SETTING=$WK_SDK_DIR_MACOSX_RESOLVED" \
             ONLY_ACTIVE_ARCH=NO \
             GCC_TREAT_WARNINGS_AS_ERRORS=NO \
             OTHER_CFLAGS='$(inherited) -Wno-error -DUSE_BROWSERENGINEKIT=0 -DUSE_EXTENSIONKIT=0' \
