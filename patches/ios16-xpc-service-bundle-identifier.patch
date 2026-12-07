@@ -1,4 +1,5 @@
 diff --git a/Source/WebKit/Configurations/GPUService.xcconfig b/Source/WebKit/Configurations/GPUService.xcconfig
+index 5e95c215a7..67173d2ffc 100644
 --- a/Source/WebKit/Configurations/GPUService.xcconfig
 +++ b/Source/WebKit/Configurations/GPUService.xcconfig
 @@ -25,7 +25,7 @@
@@ -7,10 +8,11 @@ diff --git a/Source/WebKit/Configurations/GPUService.xcconfig b/Source/WebKit/Co
  PRODUCT_BUNDLE_IDENTIFIER = $(PRODUCT_NAME);
 -PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*] = $(PRODUCT_NAME).Service;
 +PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.0*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.1*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.2*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=watch*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=appletv*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=xr*] = $(PRODUCT_NAME);
 diff --git a/Source/WebKit/Configurations/NetworkService.xcconfig b/Source/WebKit/Configurations/NetworkService.xcconfig
+index cc5cd5232d..09159e4db4 100644
 --- a/Source/WebKit/Configurations/NetworkService.xcconfig
 +++ b/Source/WebKit/Configurations/NetworkService.xcconfig
 @@ -25,7 +25,7 @@
@@ -19,18 +21,19 @@ diff --git a/Source/WebKit/Configurations/NetworkService.xcconfig b/Source/WebKi
  PRODUCT_BUNDLE_IDENTIFIER = $(PRODUCT_NAME);
 -PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*] = $(PRODUCT_NAME).Service;
 +PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.0*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.1*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.2*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=watch*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=appletv*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=xr*] = $(PRODUCT_NAME);
 diff --git a/Source/WebKit/Configurations/WebContentService.xcconfig b/Source/WebKit/Configurations/WebContentService.xcconfig
+index 81c58c3189..c6c82e550c 100644
 --- a/Source/WebKit/Configurations/WebContentService.xcconfig
 +++ b/Source/WebKit/Configurations/WebContentService.xcconfig
-@@ -30,7 +30,7 @@ PRODUCT_NAME_Development = com.apple.WebKit.WebContent.Development;
- PRODUCT_NAME_CaptivePortal = com.apple.WebKit.WebContent.CaptivePortal;
+@@ -31,7 +31,7 @@ PRODUCT_NAME_CaptivePortal = com.apple.WebKit.WebContent.CaptivePortal;
+ PRODUCT_NAME_EnhancedSecurity = com.apple.WebKit.WebContent.EnhancedSecurity;
  
  PRODUCT_BUNDLE_IDENTIFIER = $(PRODUCT_NAME);
 -PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*] = $(PRODUCT_NAME).Service;
 +PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.0*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.1*] = $(PRODUCT_NAME);
- PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*17.2*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=watch*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=appletv*] = $(PRODUCT_NAME);
+ PRODUCT_BUNDLE_IDENTIFIER[sdk=xr*] = $(PRODUCT_NAME);
