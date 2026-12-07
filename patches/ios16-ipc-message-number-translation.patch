@@ -1,5 +1,5 @@
 diff --git a/Source/WebKit/Platform/IPC/Connection.cpp b/Source/WebKit/Platform/IPC/Connection.cpp
-index f7cf0e0815633..47f779c4ced9c 100644
+index 122733d..1dd0036 100644
 --- a/Source/WebKit/Platform/IPC/Connection.cpp
 +++ b/Source/WebKit/Platform/IPC/Connection.cpp
 @@ -30,6 +30,7 @@
@@ -7,12 +7,12 @@ index f7cf0e0815633..47f779c4ced9c 100644
  #include "Logging.h"
  #include "MessageFlags.h"
 +#include "MessageNumberTranslation.h"
+ #include "MessageLog.h"
  #include "MessageReceiveQueues.h"
  #include "WorkQueueMessageReceiver.h"
- #include <memory>
-@@ -615,6 +616,66 @@ Error Connection::sendMessageImpl(UniqueRef<Encoder>&& encoder, OptionSet<SendOp
-     }
- #endif
+@@ -598,6 +599,66 @@ Error Connection::sendMessageImpl(UniqueRef<Encoder>&& encoder, OptionSet<SendOp
+     if (!isValid())
+         return Error::InvalidConnection;
  
 +#if IOS_16_MESSAGE_NUMBER_TRANSLATION
 +    // Before the wrapping branch below, not at the enqueue site: wrapping copies
@@ -74,29 +74,10 @@ index f7cf0e0815633..47f779c4ced9c 100644
 +    }
 +#endif
 +
-     if (isMainRunLoop() && m_inDispatchMessageMarkedToUseFullySynchronousModeForTesting && !encoder->isSyncMessage() && !(encoder->messageReceiverName() == ReceiverName::IPC) && !sendOptions.contains(SendOption::IgnoreFullySynchronousMode)) {
-         SyncRequestID syncRequestID;
-         auto wrappedMessage = createSyncMessageEncoder(MessageName::WrappedAsyncMessageForTesting, encoder->destinationID(), syncRequestID);
-@@ -912,7 +973,17 @@ auto Connection::sendSyncMessage(SyncRequestID syncRequestID, UniqueRef<Encoder>
- 
-     // Since sync IPC is blocking the current thread, make sure we use the same priority for the IPC sending thread
-     // as the current thread.
--    sendMessageImpl(WTFMove(encoder), sendOptions, Thread::currentThreadQOS());
-+    if (auto error = sendMessageImpl(WTFMove(encoder), sendOptions, Thread::currentThreadQOS()); error != Error::NoError) {
-+        // The message never left this process, so no reply can arrive. Returning
-+        // the error here rather than waiting out the timeout keeps a send that was
-+        // refused from stalling its caller for the whole timeout.
-+        popPendingSyncRequestID(syncRequestID);
-+        didFailToSendSyncMessage(error);
-+#if ENABLE(CORE_IPC_SIGNPOSTS)
-+        WTFEndSignpost(signpostIdentifier, IPCConnection);
-+#endif
-+        return makeUnexpected(error);
-+    }
- 
-     // Then wait for a reply. Waiting for a reply could involve dispatching incoming sync messages, so
-     // keep an extra reference to the connection here in case it's invalidated.
-@@ -1033,6 +1104,43 @@ void Connection::processIncomingSyncReply(UniqueRef<Decoder> decoder)
+ #if ENABLE(IPC_TESTING_API)
+     if (isMainRunLoop()) {
+         bool hasDeadObservers = false;
+@@ -1048,6 +1109,43 @@ void Connection::processIncomingSyncReply(UniqueRef<Decoder> decoder)
  
  void Connection::processIncomingMessage(UniqueRef<Decoder> message)
  {
@@ -139,12 +120,12 @@ index f7cf0e0815633..47f779c4ced9c 100644
 +
      ASSERT(message->messageReceiverName() != ReceiverName::Invalid);
  
-     if (message->messageName() == MessageName::SyncMessageReply) {
+     // FIXME: These are practically the same mutex, so maybe they could be merged.
 diff --git a/Source/WebKit/Platform/IPC/Connection.h b/Source/WebKit/Platform/IPC/Connection.h
-index a8c07cbc1d621..a719bc094e708 100644
+index 7273556..2b81ffd 100644
 --- a/Source/WebKit/Platform/IPC/Connection.h
 +++ b/Source/WebKit/Platform/IPC/Connection.h
-@@ -452,6 +452,12 @@ public:
+@@ -530,6 +530,12 @@ public:
  
      bool isValid() const { return m_isValid; }
  
@@ -157,7 +138,7 @@ index a8c07cbc1d621..a719bc094e708 100644
      uint64_t installIncomingSyncMessageCallback(WTF::Function<void()>&&);
      void uninstallIncomingSyncMessageCallback(uint64_t);
      bool hasIncomingSyncMessage();
-@@ -582,6 +588,7 @@ private:
+@@ -699,6 +705,7 @@ private:
      UniqueID m_uniqueID;
      bool m_isServer;
      std::atomic<bool> m_isValid { true };
@@ -166,13 +147,13 @@ index a8c07cbc1d621..a719bc094e708 100644
      bool m_onlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage { false };
      bool m_shouldExitOnSyncMessageSendFailure { false };
 diff --git a/Source/WebKit/Platform/IPC/Decoder.h b/Source/WebKit/Platform/IPC/Decoder.h
-index 0dddb73b6bb5d..5a700b51c25cc 100644
+index d4409c1..428b626 100644
 --- a/Source/WebKit/Platform/IPC/Decoder.h
 +++ b/Source/WebKit/Platform/IPC/Decoder.h
-@@ -87,6 +87,26 @@ public:
+@@ -89,6 +89,26 @@ public:
+     Decoder& operator=(Decoder&&) = delete;
  
      ReceiverName messageReceiverName() const { return receiverName(m_messageName); }
-     MessageName messageName() const { return m_messageName; }
 +
 +    // Replaces the message name decoded from the header. Used when the peer
 +    // numbers messages differently than this build does.
@@ -193,10 +174,10 @@ index 0dddb73b6bb5d..5a700b51c25cc 100644
 +    // peer, not a decode failure.
 +    bool droppedByTranslation() const { return m_droppedByTranslation; }
 +    void setDroppedByTranslation() { m_droppedByTranslation = true; }
+     MessageName messageName() const { return m_messageName; }
      uint64_t destinationID() const { return m_destinationID; }
-     bool matches(const ReceiverMatcher& matcher) const { return matcher.matches(messageReceiverName(), destinationID()); }
- 
-@@ -179,6 +199,7 @@ private:
+     SyncRequestID syncRequestID() const { ASSERT(m_syncRequestID); return *m_syncRequestID; }
+@@ -198,6 +218,7 @@ private:
      OptionSet<MessageFlags> m_messageFlags;
      bool m_isAllowedWhenWaitingForSyncReplyOverride { false };
      MessageName m_messageName { MessageName::Invalid };
@@ -205,7 +186,7 @@ index 0dddb73b6bb5d..5a700b51c25cc 100644
  #if PLATFORM(MAC)
      ImportanceAssertion m_importanceAssertion;
 diff --git a/Source/WebKit/Platform/IPC/Encoder.cpp b/Source/WebKit/Platform/IPC/Encoder.cpp
-index 9662098cd7502..aa7179807e5f0 100644
+index 406a67f..97b5ed3 100644
 --- a/Source/WebKit/Platform/IPC/Encoder.cpp
 +++ b/Source/WebKit/Platform/IPC/Encoder.cpp
 @@ -28,6 +28,7 @@
@@ -214,13 +195,12 @@ index 9662098cd7502..aa7179807e5f0 100644
  #include "MessageFlags.h"
 +#include "MessageNumberTranslation.h"
  #include <algorithm>
+ #include <wtf/MathExtras.h>
  #include <wtf/OptionSet.h>
- #include <wtf/TZoneMallocInlines.h>
-@@ -205,4 +206,7789 @@ bool Encoder::hasAttachments() const
+@@ -178,4 +179,7788 @@ bool Encoder::hasAttachments() const
      return !m_attachments.isEmpty();
  }
  
-+
 +void Encoder::setMessageName(MessageName name)
 +{
 +    // Rewrites the bytes encodeHeader() wrote and leaves the member alone. The
@@ -232,10 +212,10 @@ index 9662098cd7502..aa7179807e5f0 100644
 +    // encodeHeader() wrote the flags byte first; grow() then aligned the name to
 +    // alignof(MessageName), so for this uint16_t the name occupies bytes 2 and 3
 +    // and byte 1 is padding.
-+    size_t messageNameOffset = roundUpToAlignment(sizeof(defaultMessageFlags), alignof(MessageName));
++    size_t messageNameOffset = roundUpToMultipleOf(alignof(MessageName), sizeof(defaultMessageFlags));
 +    auto bytes = asBytes(std::span { &name, 1 });
 +    ASSERT(messageNameOffset + bytes.size() <= m_bufferSize);
-+    memcpySpan(m_capacityBuffer.subspan(messageNameOffset, bytes.size()), bytes);
++    memcpySpan(capacityBuffer().subspan(messageNameOffset, bytes.size()), bytes);
 +}
 +
 +#if IOS_16_MESSAGE_NUMBER_TRANSLATION
@@ -8007,12 +7987,12 @@ index 9662098cd7502..aa7179807e5f0 100644
 +
  } // namespace IPC
 diff --git a/Source/WebKit/Platform/IPC/Encoder.h b/Source/WebKit/Platform/IPC/Encoder.h
-index 5503dfc842d56..a3af9421b6d54 100644
+index ea85b7c..9324734 100644
 --- a/Source/WebKit/Platform/IPC/Encoder.h
 +++ b/Source/WebKit/Platform/IPC/Encoder.h
-@@ -90,6 +90,10 @@ public:
- 
-     std::span<const uint8_t> span() const { return m_capacityBuffer.first(m_bufferSize); }
+@@ -94,6 +94,10 @@ public:
+     std::span<uint8_t> mutableSpan() LIFETIME_BOUND { return capacityBuffer().first(m_bufferSize); }
+     std::span<const uint8_t> span() const LIFETIME_BOUND { return capacityBuffer().first(m_bufferSize); }
  
 +    // Rewrites the message name already written into the buffer. Used when the
 +    // message is addressed to a process that numbers messages differently.
@@ -8023,10 +8003,10 @@ index 5503dfc842d56..a3af9421b6d54 100644
      void reserve(size_t);
 diff --git a/Source/WebKit/Platform/IPC/MessageNumberTranslation.h b/Source/WebKit/Platform/IPC/MessageNumberTranslation.h
 new file mode 100644
-index 0000000000000..be99a874b6c4e
+index 0000000..a8ab5c1
 --- /dev/null
 +++ b/Source/WebKit/Platform/IPC/MessageNumberTranslation.h
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,250 @@
 +/*
 + * Copyright (C) 2010-2020 Apple Inc. All rights reserved.
 + *
@@ -8056,6 +8036,7 @@ index 0000000000000..be99a874b6c4e
 +
 +#include "MessageNames.h"
 +
++#include <atomic>
 +#include <cstdint>
 +#include <optional>
 +
@@ -8142,12 +8123,12 @@ index 0000000000000..be99a874b6c4e
 +// signal is the width of the "client-sdk-aligned-behaviors" bitmap. It arrives
 +// before AuxiliaryProcess::initialize runs - XPCServiceEntryPoint.h calls
 +// getClientSDKAlignedBehaviors and then initializeAuxiliaryProcess - and its
-+// width does separate 16.0-16.3 (8 bytes) from 16.4 and later (12 bytes), but
-+// 16.4 through 17.x are also 12 bytes, the same as this build, so width cannot
-+// name a generation. It can name the one direction that matters: a payload
-+// narrower than this build's came from an older generation, and that is what
-+// peerIsOlderGeneration records. A 16.4 or 17.x UI process paired with this
-+// helper reads as same-generation by that test, so it is not translated.
++// width does settle the direction. This build sends 16 bytes: 626's
++// SDKAlignedBehavior holds 113 values before the NumberOfBehaviors sentinel and
++// BitSet<113, uint32_t> stores four 32-bit words, which is what
++// storageLengthInBytes() returns. 16.0 through 16.3 send 8 bytes and 16.4
++// through 18.3.1 send 12, so every measured release is narrower, reads as an
++// older generation and is translated; a peer that also sends 16 is not.
 +//
 +// A route-A build is where these tables start being used, and they are the tables
 +// such a build needs: the older side of both is generated from
@@ -8236,8 +8217,48 @@ index 0000000000000..be99a874b6c4e
 +} // namespace IPC
 +
 +#endif // IOS_16_MESSAGE_NUMBER_TRANSLATION
++
++namespace WebKit {
++
++// The width answer getClientSDKAlignedBehaviors computed, in the form another translation unit can
++// read. A process-level flag rather than a member of the initializer delegate, because the read
++// happens in AuxiliaryProcess::initialize, on the other side of the entry point boundary, and the
++// delegate is gone by then.
++//
++// Zero-initialised, and the absent-bitmap case sets it, so a UI process that sends no bitmap at all
++// is classified as older rather than left untranslated. That case is every 16.x UI process: the
++// "client-sdk-aligned-behaviors" key does not occur in the 16.1 dyld shared cache, so a 16.1
++// ProcessLauncher never writes it, and WebKit stopped reading the "client-sdk-version" key that used
++// to stand in for it.
++//
++// Inline, and so is the accessor below, because AuxiliaryProcess.cpp sits in the shared Sources.txt
++// and calls the accessor on every port, while the width is only ever recorded on Cocoa. A
++// definition in the .mm would leave the other ports with a call and no definition. A function-local
++// static inside an inline function is one object for the whole program, so the recorder and the
++// reader share the same flag whichever translation units they sit in.
++inline std::atomic<bool>& peerIsOlderGenerationFlag()
++{
++    static std::atomic<bool> flag;
++    return flag;
++}
++
++// True when the UI process that launched this helper sent an SDK aligned behavior bitmap narrower
++// than this build's own, which is the only run-time evidence available here that it runs an older
++// WebKit and therefore numbers its IPC messages by a different enumeration. Recorded once per
++// process by XPCServiceEntryPoint.mm, read once by AuxiliaryProcess::initialize.
++//
++// Written by this patch rather than taken from patches/ios16-xpc-bootstrap-compat.patch. The
++// workflow sets ref_needs_xpc_bootstrap_compat only when XPCServiceMain.mm reads
++// ContainerEnvironmentVariables without a null guard, and 626 already guards that read, so the
++// bootstrap patch is skipped on the ref and nothing else in such a build defines this symbol.
++inline bool peerIsOlderGeneration()
++{
++    return peerIsOlderGenerationFlag().load(std::memory_order_relaxed);
++}
++
++} // namespace WebKit
 diff --git a/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm b/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm
-index 088ff202d0137..b287d15c4de7a 100644
+index c346bdd..055ca33 100644
 --- a/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm
 +++ b/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm
 @@ -31,6 +31,7 @@
@@ -8245,10 +8266,10 @@ index 088ff202d0137..b287d15c4de7a 100644
  #import "Logging.h"
  #import "MachMessage.h"
 +#import "MessageNumberTranslation.h"
+ #import "MachPort.h"
  #import "MachUtilities.h"
  #import "WKCrashReporter.h"
- #import "XPCUtilities.h"
-@@ -538,6 +539,27 @@ void Connection::receiveSourceEventHandler()
+@@ -674,6 +675,27 @@ void Connection::receiveSourceEventHandler()
      if (!decoder)
          return;
  
@@ -8277,39 +8298,110 @@ index 088ff202d0137..b287d15c4de7a 100644
      decoder->setImportanceAssertion(ImportanceAssertion { header });
  #endif
 diff --git a/Source/WebKit/Shared/AuxiliaryProcess.cpp b/Source/WebKit/Shared/AuxiliaryProcess.cpp
-index 30487740bbe50..ebf65fdbb37b3 100644
+index 7b9a06e..e82a683 100644
 --- a/Source/WebKit/Shared/AuxiliaryProcess.cpp
 +++ b/Source/WebKit/Shared/AuxiliaryProcess.cpp
-@@ -106,6 +106,24 @@ void AuxiliaryProcess::initialize(const AuxiliaryProcessInitializationParameters
-     WebPageProxyIdentifier::enableGenerationProtection();
+@@ -31,6 +31,7 @@
+ #include "ContentWorldShared.h"
+ #include "LogInitialization.h"
+ #include "Logging.h"
++#include "MessageNumberTranslation.h"
+ #include "SandboxInitializationParameters.h"
+ #include "StreamClientConnection.h"
+ #include "WebPageProxyIdentifier.h"
+@@ -118,6 +119,49 @@ void AuxiliaryProcess::initialize(AuxiliaryProcessInitializationParameters&& par
  
-     m_connection = IPC::Connection::createClientConnection(parameters.connectionIdentifier);
+     Ref connection = IPC::Connection::createClientConnection(WTF::move(parameters.connectionIdentifier), connectionReceiveQueueQOS());
+     lazyInitialize(m_connection, connection.copyRef());
 +
 +    // Only a peer that announced an older generation numbers its messages differently, and the width
 +    // of the SDK aligned behavior bitmap it sent is the one run-time signal that separates that case.
 +    // XPCServiceEntryPoint.mm records it before this function runs, so the answer is already in place.
 +    //
 +    // Nothing here is wrapped in IOS_16_MESSAGE_NUMBER_TRANSLATION. That macro is defined in
-+    // MessageNumberTranslation.h, which this file does not include, so an #if on it here evaluates to
-+    // zero and would silently drop the call. The setter and the predicate are both declared
-+    // unconditionally, so the block compiles either way and needs no condition.
++    // MessageNumberTranslation.h, and an #if on it here would gate the call on a build fact rather
++    // than on the peer, while the setter is declared in Connection.h and the predicate in the header
++    // included above, both without a condition, so the block compiles as written.
 +    //
-+    // The width has two blind spots, in opposite directions, and neither is a pairing this project
-+    // ships. 16.4 through 18.2 send 12 bytes, so their UI process reads as same-generation and is not
-+    // translated. 16.0, 16.2 and 16.3 send the same 8 bytes as 16.1, so they read as older and are
-+    // translated with 16.1 tables that do not match their numbering. Telling them apart would need a
-+    // signal narrower than the width.
++    // Both halves have to come from this patch. On the 626 ref this patch is generated for,
++    // patches/ios16-xpc-bootstrap-compat.patch is skipped: the workflow sets
++    // ref_needs_xpc_bootstrap_compat only when XPCServiceMain.mm reads ContainerEnvironmentVariables
++    // without a null guard, and 626 already guards it. The predicate is therefore declared and
++    // defined inline in MessageNumberTranslation.h, included above, and the width that answers it is
++    // recorded by XPCServiceEntryPoint.mm. Nothing else in a 626 build provides either half.
++    //
++    // Neither ref here can carry both definitions, measured rather than assumed. On 626 the bootstrap
++    // patch fails --check on four files of its own (AuxiliaryProcess.h, XPCServiceEntryPoint.h,
++    // XPCServiceEntryPoint.mm, XPCServiceMain.mm) whether or not this one was applied first. On the
++    // 18.3.1 tree, where the bootstrap patch does apply, this one fails --check on eight of its ten
++    // files. The two file sets overlap in XPCServiceEntryPoint.mm alone.
++    //
++    // The predicate is inline rather than declared here and defined on Cocoa alone, because this
++    // file is in the shared Sources.txt and is built for every port, while the width is only ever
++    // recorded on Cocoa: a .mm definition would leave the other ports with a call and no definition.
++    //
++    // The width leaves one gap on each side, and neither gap is a pairing this project ships. Below
++    // this build's 16 bytes every peer is translated: 16.0 through 16.3 send 8 bytes, 16.4 through
++    // 18.3.1 send 12, so all of them read as older, though the tables were built from 16.1's
++    // numbers alone. At 16 bytes and above a peer reads as same-generation and is not translated,
++    // even when its own enumeration has grown. Closing either gap would take a narrower signal.
++    //
++    // This hunk is written against the 626 tree's `Ref connection` / `lazyInitialize` form rather than
++    // the 18.3.1 `m_connection = ...` form, because the two trees share no line between
++    // WebPageProxyIdentifier::enableGenerationProtection() and the end of this function. The 626 probe
++    // builds commit 2c78fb2b073dfc40602c0080f4707063b543b8d0, and
++    // .github/workflows/build-webkit.yml:492-493 makes any full commit sha require this patch, so
++    // the run that matters is the 626 one and a patch that refuses that tree stops the build at
++    // "REQUIRED PATCH DOES NOT APPLY" before anything is compiled.
 +    if (peerIsOlderGeneration()) {
 +        m_connection->setShouldTranslateMessageNames(true);
 +    }
-     initializeConnection(m_connection.get());
-     m_connection->open(*this);
+     initializeConnection(connection.ptr());
+     connection->open(*this);
  }
-diff --git a/Source/WebKit/WebKit.xcodeproj/project.pbxproj b/Source/WebKit/WebKit.xcodeproj/project.pbxproj b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
-index e0202a335c3ca..9da7258988448 100644
+diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
+index 2748ec0..14ed36c 100644
+--- a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
++++ b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm
+@@ -26,6 +26,7 @@
+ #import "config.h"
+ 
+ #import "Logging.h"
++#import "MessageNumberTranslation.h"
+ #import "SandboxUtilities.h"
+ #import "XPCServiceEntryPoint.h"
+ #import <JavaScriptCore/JSCConfig.h>
+@@ -94,6 +95,25 @@ bool XPCServiceInitializerDelegate::getClientBundleIdentifier(String& clientBund
+ bool XPCServiceInitializerDelegate::getClientSDKAlignedBehaviors(SDKAlignedBehaviors& behaviors)
+ {
+     auto behaviorData = xpcDictionaryGetData(m_initializerMessage.get(), "client-sdk-aligned-behaviors"_s);
++
++    // The received width against this build's own is the one run-time signal that separates
++    // generations here, and it is recorded before any early return so that every case stores an
++    // answer rather than keeping whatever the previous process state held.
++    //
++    // SDKAlignedBehaviors is a bit set indexed by SDKAlignedBehavior, and that enumeration gained,
++    // lost and reordered members between releases, so a shared width does not by itself mean a
++    // shared layout. The width does settle direction: this build sends 16 bytes, because 626's
++    // enum holds 113 values and BitSet<113, uint32_t> stores four 32-bit words. 16.0 through 16.3
++    // send 8 bytes and 16.4 through 18.3.1 send 12, so every one of them is narrower and reads as
++    // an older generation. A peer that sends nothing is the 16.x shape and reads as older; one that
++    // sends 16 bytes reads as same-generation, without the width telling its layout apart from this
++    // build's.
++    const size_t ownLength = behaviors.storageLengthInBytes();
++    if (behaviorData.size() < ownLength)
++        peerIsOlderGenerationFlag() = true;
++    else
++        peerIsOlderGenerationFlag() = false;
++
+     if (behaviorData.empty())
+         return false;
+     auto storageBytes = behaviors.storageBytes();
+diff --git a/Source/WebKit/WebKit.xcodeproj/project.pbxproj b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
+index 6b63207..889ff91 100644
 --- a/Source/WebKit/WebKit.xcodeproj/project.pbxproj
 +++ b/Source/WebKit/WebKit.xcodeproj/project.pbxproj
-@@ -351,6 +351,7 @@
+@@ -472,6 +472,7 @@
  		1AC1338618590C4600F3EC05 /* RemoteObjectRegistryMessages.h in Headers */ = {isa = PBXBuildFile; fileRef = 1AC1338418590C4600F3EC05 /* RemoteObjectRegistryMessages.h */; };
  		1AC1415118AC47EE006C602C /* WKWebViewConfigurationPrivate.h in Headers */ = {isa = PBXBuildFile; fileRef = 1AC1415018AC47EE006C602C /* WKWebViewConfigurationPrivate.h */; settings = {ATTRIBUTES = (Private, ); }; };
  		1AC4C82916B876A90069DCCD /* MessageFlags.h in Headers */ = {isa = PBXBuildFile; fileRef = 1AC4C82816B876A90069DCCD /* MessageFlags.h */; };
@@ -8317,7 +8409,7 @@ index e0202a335c3ca..9da7258988448 100644
  		1AC7537C183A9FDB0072CB15 /* PageLoadState.h in Headers */ = {isa = PBXBuildFile; fileRef = 1AC7537A183A9FDB0072CB15 /* PageLoadState.h */; };
  		1AC75A1B1B3368270056745B /* HangDetectionDisabler.h in Headers */ = {isa = PBXBuildFile; fileRef = 1AC75A1A1B3368270056745B /* HangDetectionDisabler.h */; };
  		1ACC50F21CBC381D003C7D03 /* WKOpenPanelParameters.h in Headers */ = {isa = PBXBuildFile; fileRef = 1ACC50F01CBC381D003C7D03 /* WKOpenPanelParameters.h */; settings = {ATTRIBUTES = (Public, ); }; };
-@@ -3660,6 +3661,7 @@
+@@ -4134,6 +4135,7 @@
  		1AC1338418590C4600F3EC05 /* RemoteObjectRegistryMessages.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RemoteObjectRegistryMessages.h; sourceTree = "<group>"; };
  		1AC1415018AC47EE006C602C /* WKWebViewConfigurationPrivate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = WKWebViewConfigurationPrivate.h; sourceTree = "<group>"; };
  		1AC4C82816B876A90069DCCD /* MessageFlags.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MessageFlags.h; sourceTree = "<group>"; };
@@ -8325,15 +8417,15 @@ index e0202a335c3ca..9da7258988448 100644
  		1AC75379183A9FDA0072CB15 /* PageLoadState.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = PageLoadState.cpp; sourceTree = "<group>"; };
  		1AC7537A183A9FDB0072CB15 /* PageLoadState.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = PageLoadState.h; sourceTree = "<group>"; };
  		1AC75A1A1B3368270056745B /* HangDetectionDisabler.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = HangDetectionDisabler.h; sourceTree = "<group>"; };
-@@ -9722,6 +9724,7 @@
- 				9B47908E253151CC00EC11AB /* JSIPCBinding.h */,
+@@ -11141,6 +11143,7 @@
  				9B47908C25314D8300EC11AB /* MessageArgumentDescriptions.h */,
+ 				AD00CE0C2E1A000000000003 /* MessageCheck.swift */,
  				1AC4C82816B876A90069DCCD /* MessageFlags.h */,
 +				A1B2C3D42C00000100000001 /* MessageNumberTranslation.h */,
  				2DAF90242B553FD20081E921 /* MessageFlags.serialization.in */,
+ 				FC1BA3BB2EF45E4C00EC7312 /* MessageLog.h */,
  				7BDD9DDA28D205C6004CDF48 /* MessageObserver.h */,
- 				7B483F1C25CDDA9B00120486 /* MessageReceiveQueue.h */,
-@@ -16592,6 +16595,7 @@
+@@ -18710,6 +18713,7 @@
  				51933DEF1965EB31008AC3EA /* MenuUtilities.h in Headers */,
  				9B47908D25314D8300EC11AB /* MessageArgumentDescriptions.h in Headers */,
  				1AC4C82916B876A90069DCCD /* MessageFlags.h in Headers */,
