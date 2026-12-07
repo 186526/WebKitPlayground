@@ -30,7 +30,10 @@ ASCPlatformPublicKeyCredentialLoginChoice. A 16.1 class implements that selector
 -initWithName:displayName:identifier:relyingPartyIdentifier:publicKeyCredentialOperationUUID: (platform).
 patches/ios16-asc-presenter-login-choice-guards.patch guards each with a capability test on its own
 class and builds the identifier: arguments from response->rawId() plus one NSUUID per call, skipping the
-entry when the credential id is empty. The third presenter send, dimissPresenter's
+entry when the credential id is empty. The capability test names the class through the soft-link getter,
+and its spelling differs by tree: 18.3.1 declares getXClass() and the 626 tree declares
+getXClassSingleton() (Source/WTF/wtf/cocoa/SoftLinking.h), which is why the guard patterns accept either.
+The third presenter send, dimissPresenter's
 -[ASCAppleIDCredential initWithUser:identityToken:state:], needs no guard because 16.1 implements that
 selector and the tree already passes state:; the check pins that arity instead, because M240 reported
 that site as a defect and a future edit could drop state:.
@@ -153,7 +156,7 @@ PRESENTER_SITES = (
         "function": "selectAssertionResponse",
         "send": re.compile(r"allocASCSecurityKeyPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^;]*?userHandle\s*:"),
         "guard": re.compile(
-            r"getASCSecurityKeyPublicKeyCredentialLoginChoiceClass\s*\(\s*\)\s*"
+            r"getASCSecurityKeyPublicKeyCredentialLoginChoiceClass(?:Singleton)?\s*\(\s*\)\s*"
             r"instancesRespondToSelector\s*:\s*@selector\s*\(\s*initWithName:displayName:userHandle:\s*\)"
         ),
         "selector": "initWithName:displayName:userHandle:",
@@ -165,7 +168,7 @@ PRESENTER_SITES = (
         "function": "selectAssertionResponse",
         "send": re.compile(r"allocASCPlatformPublicKeyCredentialLoginChoiceInstance\s*\(\s*\)\s*initWithName\s*:[^;]*?userHandle\s*:"),
         "guard": re.compile(
-            r"getASCPlatformPublicKeyCredentialLoginChoiceClass\s*\(\s*\)\s*"
+            r"getASCPlatformPublicKeyCredentialLoginChoiceClass(?:Singleton)?\s*\(\s*\)\s*"
             r"instancesRespondToSelector\s*:\s*@selector\s*\(\s*initWithName:displayName:userHandle:\s*\)"
         ),
         "selector": "initWithName:displayName:userHandle:",
