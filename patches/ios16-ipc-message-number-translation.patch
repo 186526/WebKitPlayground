@@ -8116,7 +8116,7 @@ index 0000000..a8ab5c1
 +//
 +// This artefact is route B, and the reason its build settings do not decide it
 +// is that no build setting can tell the two apart. The workflow passes
-+// IPHONEOS_DEPLOYMENT_TARGET 16.1 either way (build-webkit.yml:29,
++// IPHONEOS_DEPLOYMENT_TARGET 16.1 either way (build-webkit.yml:70,
 +// WK_BUILD_DEPLOYMENT_TARGET), which makes this gate 1 in both routes: it says
 +// this binary can talk to a 16.1 peer, not that it will. "client-sdk-version" is
 +// written by no iOS tag and the code that read it is deleted, so the one run-time
@@ -8350,7 +8350,7 @@ index 7b9a06e..e82a683 100644
 +    // the 18.3.1 `m_connection = ...` form, because the two trees share no line between
 +    // WebPageProxyIdentifier::enableGenerationProtection() and the end of this function. The 626 probe
 +    // builds commit 2c78fb2b073dfc40602c0080f4707063b543b8d0, and
-+    // .github/workflows/build-webkit.yml:492-493 makes any full commit sha require this patch, so
++    // .github/workflows/build-webkit.yml:511-512 makes any full commit sha require this patch, so
 +    // the run that matters is the 626 one and a patch that refuses that tree stops the build at
 +    // "REQUIRED PATCH DOES NOT APPLY" before anything is compiled.
 +    if (peerIsOlderGeneration()) {

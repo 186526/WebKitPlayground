@@ -26,7 +26,7 @@ off:
     build, and only the helpers load this one, so the two sides number messages differently and the
     flag must be true. Measured on the device: MobileSafari loading /System against WebContent and
     Networking loading /var/jb. A 16.1 UI process sends an eight-byte SDK aligned behavior bitmap
-    where this build's is twelve, so peerIsOlderGeneration() answers true there and false on route B,
+    where this build's is sixteen, so peerIsOlderGeneration() answers true there and false on route B,
     which is the whole reason the call is guarded by it rather than by the deployment target.
 
   Neither answer can come from IOS_16_MESSAGE_NUMBER_TRANSLATION: it keys on
