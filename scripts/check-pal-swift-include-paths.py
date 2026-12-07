@@ -11,9 +11,9 @@ This script reads the two xcconfig files, evaluates the same key chain xcodebuil
 prints the resolved settings. It exits non-zero when the include paths are missing, so the build
 workflow fails in seconds instead of an hour into compilation.
 
-Trees before that key chain existed, such as the 626 tip, write one unconditional
-OTHER_SWIFT_FLAGS and never expand a deployment-target suffix. The include paths are not keyed
-there, so the check does not apply and those trees print SKIP and pass.
+Some trees, such as the 626 tip, write one unconditional OTHER_SWIFT_FLAGS and never expand a
+deployment-target suffix; 626 dropped the key chain that 18.3.1 still carries. The include paths
+are not keyed there, so the check does not apply and those trees print SKIP and pass.
 
 Usage:
   scripts/check-pal-swift-include-paths.py \
