@@ -76,7 +76,7 @@ EXCLUDED_SOURCE_FILE_NAMES_YES = *;
 # The 626 tree's shape after patches/ios18-public-sdk-extensionkit-extension-exclusion.patch: the
 # switch has an explicit arm for each Xcode boolean, so NO resolves to the upstream pairing instead
 # of expanding an undefined key to an empty string. A NO that is judged as if it were YES would
-# report '' sources plus '' bridging header as a failure even though that is a pairing upstream ships.
+# report '' sources plus the bridge path as a failure even though that is a pairing upstream ships.
 SIX_TWO_SIX = """
 SWIFT_OBJC_BRIDGING_HEADER = ;
 SWIFT_OBJC_BRIDGING_HEADER[sdk=iphone*] = $(SWIFT_OBJC_BRIDGING_HEADER_$(WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED));
