@@ -351,16 +351,17 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 34 files: 32 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 35 files: 33 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 11 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 12 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
 | `ios16-asc-presenter-login-choice-guards` | 16.x `AuthenticationServicesCore` implements the `identifier:` login-choice initializers only; the unguarded `userHandle:` send raises `doesNotRecognizeSelector:` in the UI process |
 | `ios16-asc-publickeycredential-selector-guards` | same for `setClientDataJSON:`, the six-argument `clientDataJSON:` assertion initializer and `setWindowSceneIdentifier:`, where 16.x has the `clientDataHash:` forms |
+| `ios16-avfoundation-softlink-availability` | annotates `allocAVSampleBufferVideoRendererInstance` (iOS 17.0) and `allocAVVideoPerformanceMetricsInstance` (iOS 17.4) in both `AVFoundationSoftLink` files; bare, clang rejects their iOS 17 return types with `-Wunguarded-availability-new` while compiling PAL at 16.1 |
 | `ios16-corecrypto-curve25519-inline` | keeps WebCore from referencing `cccurve25519_make_*` externally, which 16.1 does not export and which makes the WebCore image fail to `dlopen` with `Symbol not found` |
 | `ios16-extensionkit-termination-compile-fix` | widens the `terminateWithReason` declaration to `#if !USE(EXTENSIONKIT)` so the watchdog compiles when the flag is 0; 626 only, skipped on 18.3.1 |
 | `ios16-ipc-message-number-translation` | the cross-generation message renumbering described above; the bare name serves the 18.3.1 tree and `-626` the 626 tree, since the hunks are anchored on each tree's own lines |
