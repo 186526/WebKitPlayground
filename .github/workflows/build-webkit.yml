@@ -1325,11 +1325,33 @@ jobs:
           # Source/WebKit/Configurations/WebKit.xcconfig:227-244 is where the 18.5-SDK build
           # decides to link BrowserEngineKit strongly and WritingTools weakly; blanking both
           # keys removes those -framework flags. Blanking the flags alone is not enough:
-          # Source/WTF/wtf/PlatformUse.h:411-417 turns the two USE macros on from
+          # Source/WTF/wtf/PlatformUse.h turns the two USE macros on from
           # __IPHONE_OS_VERSION_MAX_ALLOWED >= 170400 and __has_include(<BrowserEngineKit/...>),
-          # both of which still hold under an 18.5 SDK, so -DUSE_BROWSERENGINEKIT=0 and
-          # -DUSE_EXTENSIONKIT=0 close the gate. Only those two macros are forced here;
-          # HAVE_BROWSER_ENGINE_SUPPORTING_API is left to PlatformHave.h, for the reason below.
+          # both of which still hold under an 18.5 SDK. At the default ref
+          # Safari-18.3.1-iOS-18.3.2, which is what this workflow builds, those two guards are at
+          # :411 and :415, and both read !defined(...), so -DUSE_BROWSERENGINEKIT=0 and
+          # -DUSE_EXTENSIONKIT=0 close them. HAVE_BROWSER_ENGINE_SUPPORTING_API is left to
+          # PlatformHave.h, for the reason below.
+          #
+          # USE_EXTENSIONKIT_PROCESS_TERMINATION is deliberately not forced. Its guard reads
+          # !USE(...) rather than !defined(...), and USE(x) expands to (defined USE_x && USE_x), so
+          # -DUSE_EXTENSIONKIT_PROCESS_TERMINATION=0 leaves the macro defined but falsy: the guard
+          # treats that as unset and redefines it to 1. clang reports only a macro-redefinition
+          # warning, which GCC_TREAT_WARNINGS_AS_ERRORS=NO hides, so the flag cannot close it.
+          #
+          # The two trees also disagree on this macro at the 16.1 deployment target, verified by
+          # preprocessing each ref's guard against __IPHONE_OS_VERSION_MIN_REQUIRED=160100. At the
+          # default ref the guard is :423 and adds __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000, so
+          # the macro stays 0 and the xpc_connection watchdog path compiles. The 626 tree moves the
+          # guard to :382 and drops that term, so the macro is 1 and
+          # AuxiliaryProcessProxyCocoa.mm:104 compiles the ExtensionKit arm instead. That arm calls
+          # extensionProcess() and the ProcessAndUIAssertion overload taking
+          # std::optional<ExtensionProcess>. Both are unavailable under USE(EXTENSIONKIT)=0, which
+          # this Build step forces: the function is declared only inside
+          # AuxiliaryProcessProxy.h:237-240, and the overload only in the #else of
+          # ProcessAssertion.h:143. A 626 ref would therefore fail to compile this file; turning
+          # the macro off for it is a source change, not a build flag, so it is not done in this
+          # workflow.
           #
           # HAVE_BROWSER_ENGINE_SUPPORTING_API is deliberately NOT defined on the command line.
           # PlatformHave.h:1717-1724 computes it from __IPHONE_OS_VERSION_MAX_ALLOWED >= 170400,
