@@ -101,8 +101,15 @@ ARCHS='arm64 arm64e' \
 ONLY_ACTIVE_ARCH=NO \
 GCC_TREAT_WARNINGS_AS_ERRORS=NO \
 OTHER_CFLAGS='$(inherited) -Wno-error' \
-OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error'
+OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error' \
+COMPILATION_CACHE_ENABLE_CACHING=NO \
+CLANG_ENABLE_COMPILE_CACHE=NO
 ```
+
+On a tree that ships `Source/WTF/Scripts/check-ccache-compilation-caching.sh` (the 626 tree does),
+that script refuses to build when ccache and Xcode's LLVM compilation caching are both on, so both
+settings above are required there. Trees without the script accept the same settings and simply
+build with LLVM compilation caching off.
 
 `$(inherited)` is not optional in the two flag variables. Products land in
 `WebKitBuild/Release-iphoneos`. Do not pass `--only-webkit`: it breaks the dependency order and
