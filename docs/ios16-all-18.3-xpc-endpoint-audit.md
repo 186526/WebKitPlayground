@@ -226,7 +226,7 @@ WebKit 全树的命名 XPC 服务调用点如下，没有一处位于 UI 进程�
 
 覆盖了第 3、4、5、6 行。**未覆盖**第 2 行（那是另一个补丁的事）、第 8 行（`.xpc` 的加载命令）、第 9、10 行。
 
-`patches/ios16-ipc-message-number-translation.patch` 不再触碰 `XPCServiceEntryPoint.mm`：它曾经在该文件末尾插入一段 `getUIProcessSDKVersion`，两个补丁因此在一个 hunk 的插入位置上相争；现在这段被删除，翻译补丁只改 `Platform/IPC` 下的文件、`AuxiliaryProcess.cpp` 与 `project.pbxproj`，两补丁的 hunk 区间不再有任何交集。
+`patches/ios16-ipc-message-number-translation.patch` 不触碰 `XPCServiceEntryPoint.mm`：它曾经在该文件末尾插入一段 `getUIProcessSDKVersion`，两个补丁因此在一个 hunk 的插入位置上相争；现在这段被删除，18.3.1 树用的这个文件只改 `Platform/IPC` 下的文件、`AuxiliaryProcess.cpp` 与 `project.pbxproj`。626 树用的 `patches/ios16-ipc-message-number-translation-626.patch` 则要改这个文件：626 树不套用 bootstrap 补丁，宽度的记录只能由翻译补丁自己写进 `getClientSDKAlignedBehaviors`，谓词的定义也由它内嵌在 `MessageNumberTranslation.h`，两个补丁在这个文件上不再相争，因为 626 树上只有翻译补丁会打它。
 
 ### `patches/ios18-public-sdk-xpc-main.patch`（117 行，5 个 hunk）
 

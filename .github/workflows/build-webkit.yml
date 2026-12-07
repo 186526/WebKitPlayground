@@ -1005,7 +1005,7 @@ jobs:
                     *) patch_family_shape_here=1 ;;
                   esac
                   if [ "$ref_has_shared_connection_local" != "$patch_family_shape_here" ]; then
-                    echo "${WEBKIT_REF} takes the other translation file for its tree shape, so this one is skipped: $p"
+                    echo "${WEBKIT_REF} has ref_has_shared_connection_local=${ref_has_shared_connection_local}, so this file was written for the other tree shape and is not tested further: $p"
                   elif grep -qF 'translateOutgoingMessageName' \
                       "WebKit/Source/WebKit/Platform/IPC/Encoder.cpp" 2>/dev/null; then
                     echo "already carries the message number translation: $p"
