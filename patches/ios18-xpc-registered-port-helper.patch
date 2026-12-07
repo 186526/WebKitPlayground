@@ -30,12 +30,10 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
 +            if (claimedReply)
 +                registeredPortBootstrapState.store(RegisteredPortBootstrapState::Replied);
 +#endif
-@@ -258,7 +275,65 @@
-         handleXPCEndpointMessage(event, messageName);
-     });
- 
+@@ -302,5 +302,63 @@
      xpc_connection_resume(peer);
-+
+ }
+ 
 +#if !PLATFORM(MAC) && !PLATFORM(MACCATALYST)
 +static OSObjectPtr<xpc_connection_t> createRegisteredPortConnection()
 +{
@@ -93,9 +91,9 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
 +    return connection;
 +}
 +#endif
- }
- 
++
  int XPCServiceMain(int, const char**)
+ {
 @@ -292,7 +367,35 @@
      xpc_main(XPCServiceEventHandler);
      return 0;
