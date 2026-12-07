@@ -22,6 +22,9 @@ Then it compiles a caller of the three functions against the patched header and 
 for the iOS 16.1 target, and requires llvm-nm -u to report none of the four forbidden names. That
 is the actual acceptance condition, and it also proves the inline arm is what got selected.
 
+That compile puts Source/WTF on the include path, derived from --platform-have, because
+CoreCryptoSPI.h includes <wtf/Compiler.h> from the 626 tree onward.
+
 Usage:
   scripts/check-corecrypto-curve25519-availability.py \
     --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
@@ -38,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 MACRO = "HAVE_CORE_CRYPTO_SIGNATURES_INT_RETURN_VALUE"
@@ -203,15 +207,41 @@ def version_to_min_required(version: str) -> str:
     return f"{major:02d}{minor:02d}{patch:02d}"
 
 
+@dataclass(frozen=True)
+class CompileProbe:
+    """The caller compile's inputs: the macro block, both headers, and the target."""
+
+    block: str
+    platform_have: Path
+    core_crypto_spi: Path
+    deployment_target: str
+
+    @property
+    def include_root(self) -> Path:
+        """Return Source/WTF, the directory that makes <wtf/...> resolve.
+
+        --platform-have arrives as <tree>/Source/WTF/wtf/PlatformHave.h, so its grandparent is the
+        WTF source root. The 626 tree's CoreCryptoSPI.h includes <wtf/Compiler.h>, and that header
+        includes nothing itself, so one root is enough. Derived from the path the caller already
+        passes rather than hardcoded, so the probe follows whichever tree it is pointed at.
+
+        The root is added unconditionally: a tree whose CoreCryptoSPI.h includes nothing (the
+        18.3.1 shape) ignores it, and a tree that includes <wtf/Compiler.h> without carrying one
+        fails at the include, which is what the real build does too.
+        """
+        return self.platform_have.resolve().parent.parent
+
+
 def check_compiled_symbols(
-    block: str, spi: Path, work: Path, clang: str, nm: str, deployment_target: str
+    probe: CompileProbe, work: Path, clang: str, nm: str
 ) -> tuple[list[str], str]:
-    """Compile a caller at `deployment_target` and return the forbidden imports it left behind."""
+    """Compile the caller at the probe's target and return the forbidden imports it left behind."""
     source = work / "caller.cpp"
-    # Resolved, because the probe is written to a temporary directory and a relative --core-crypto-spi
-    # would then resolve against that directory rather than the caller's.
+    # Resolved, because the probe is written to a temporary directory and a relative
+    # --core-crypto-spi would then resolve against that directory rather than the caller's.
     source.write_text(
-        PROLOGUE + block + f'#include "{spi.resolve()}"\n' + CALLER, encoding="utf-8"
+        PROLOGUE + probe.block + f'#include "{probe.core_crypto_spi.resolve()}"\n' + CALLER,
+        encoding="utf-8",
     )
     obj = work / "caller.o"
     # The deployment target reaches both halves: the -target triple, which selects the SDK's own
@@ -219,19 +249,21 @@ def check_compiled_symbols(
     defines = {
         "WTF_PLATFORM_IOS": "1",
         "WTF_PLATFORM_IOS_FAMILY": "1",
-        "__IPHONE_OS_VERSION_MIN_REQUIRED": version_to_min_required(deployment_target),
+        "__IPHONE_OS_VERSION_MIN_REQUIRED": version_to_min_required(probe.deployment_target),
     }
     result = subprocess.run(
         [
             clang,
             "-target",
-            f"arm64-apple-ios{deployment_target}",
+            f"arm64-apple-ios{probe.deployment_target}",
             "-x",
             "c++",
             "-c",
             str(source),
             "-o",
             str(obj),
+            "-I",
+            str(probe.include_root),
         ]
         + [f"-D{name}={value}" for name, value in defines.items()],
         capture_output=True,
@@ -302,9 +334,10 @@ def main(argv: list[str] | None = None) -> int:
 
         target = f"iOS {args.deployment_target}"
         if not args.skip_compile:
-            matches, error = check_compiled_symbols(
-                block, args.core_crypto_spi, work, clang, nm, args.deployment_target
+            probe = CompileProbe(
+                block, args.platform_have, args.core_crypto_spi, args.deployment_target
             )
+            matches, error = check_compiled_symbols(probe, work, clang, nm)
             if error:
                 failures.append(f"{target} caller: {error}")
                 print(f"FAIL {target} caller: {error}")

@@ -12,6 +12,8 @@ WebKit checkout. The cases pin the two states this build went through:
 
 The remaining cases hold the platform table: macOS, macCatalyst, visionOS, tvOS and watchOS must
 keep the values the unpatched header gave them, so a future edit cannot widen the patch's effect.
+The last pair pins the include root: a CoreCryptoSPI.h that includes <wtf/Compiler.h> has to pass
+when the fixture tree carries one and fail on the file-not-found text when it does not.
 
 clang and llvm-nm are required; they need no Apple SDK for this, because the fixture only reads the
 WTF_PLATFORM_* and __*_VERSION_MIN_REQUIRED macros the checker supplies.
@@ -106,14 +108,27 @@ HEADER_PREAMBLE = """\
 #define PLATFORM(WTF_FEATURE) (defined WTF_PLATFORM_##WTF_FEATURE && WTF_PLATFORM_##WTF_FEATURE)
 """
 
+# From the 626 tree onward CoreCryptoSPI.h pulls in <wtf/Compiler.h>, so the probe needs Source/WTF
+# on its include path. SPI_HEADER keeps the 18.3.1 shape (no such include) because the cases below
+# pin which arm gets selected; the include-root pair at the end pins the include topology instead.
+SPI_INCLUDE = "#include <wtf/Compiler.h>\n\n"
 
-def write_fixture(root: Path, block: str) -> tuple[Path, Path]:
+# The 626 tree's Compiler.h includes nothing itself, so a standalone file is enough to prove the
+# derived include root is what resolves the name.
+WTF_COMPILER_HEADER = "#pragma once\n"
+
+
+def write_fixture(
+    root: Path, block: str, *, spi_includes_wtf: bool = False, wtf_compiler: bool = False
+) -> tuple[Path, Path]:
     platform_have = root / "Source/WTF/wtf/PlatformHave.h"
     platform_have.parent.mkdir(parents=True, exist_ok=True)
     platform_have.write_text(HEADER_PREAMBLE + "\n" + block, encoding="utf-8")
+    if wtf_compiler:
+        (root / "Source/WTF/wtf/Compiler.h").write_text(WTF_COMPILER_HEADER, encoding="utf-8")
     spi = root / "Source/WebCore/PAL/pal/spi/cocoa/CoreCryptoSPI.h"
     spi.parent.mkdir(parents=True, exist_ok=True)
-    spi.write_text(SPI_HEADER, encoding="utf-8")
+    spi.write_text((SPI_INCLUDE if spi_includes_wtf else "") + SPI_HEADER, encoding="utf-8")
     return platform_have, spi
 
 
@@ -253,6 +268,31 @@ def main() -> int:
             0,
             ["SKIP:", "Result: PASS (skipped)"],
             run(bare, spi_bad),
+        )
+
+        # The 626 tree's CoreCryptoSPI.h includes <wtf/Compiler.h>. The probe must supply Source/WTF,
+        # derived from --platform-have, or CI fails at that include before it ever reaches llvm-nm.
+        with_wtf = root / "with-wtf"
+        platform_have_wtf, spi_wtf = write_fixture(
+            with_wtf, PATCHED_BLOCK, spi_includes_wtf=True, wtf_compiler=True
+        )
+        check(
+            "a CoreCryptoSPI.h that includes wtf/Compiler.h passes when the tree carries one",
+            0,
+            "iOS 16.1 caller imports none of",
+            run(platform_have_wtf, spi_wtf),
+        )
+        # Same header, no Compiler.h in the tree: the include root must not paper over the miss, or
+        # the probe would build an object the real build never produces.
+        without_wtf = root / "without-wtf"
+        platform_have_nowtf, spi_nowtf = write_fixture(
+            without_wtf, PATCHED_BLOCK, spi_includes_wtf=True, wtf_compiler=False
+        )
+        check(
+            "a CoreCryptoSPI.h that includes wtf/Compiler.h fails when the tree has none",
+            1,
+            "fatal error: 'wtf/Compiler.h' file not found",
+            run(platform_have_nowtf, spi_nowtf),
         )
 
     print(f"\n{passed} passed, {failed} failed")
