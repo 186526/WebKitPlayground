@@ -258,20 +258,49 @@ lists platforms rather than a range.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `webkit_ref` | `releases/Apple/Safari-18.3.1-iOS-18.3.2` | Tag or branch to build; leave empty when `webkit_commit` is set |
-| `webkit_commit` | empty | 40-character lowercase sha to build instead of a ref |
+| `webkit_ref` | empty | Tag or branch to build; name only one of the two identity inputs |
+| `webkit_commit` | empty | 40-character lowercase sha to build instead of a ref; name only one of the two identity inputs |
 | `additions_sdk_tree` | empty | Directory name under `WebKitLibraries/SDKs`; empty picks the highest numbered tree the checkout carries |
 | `apply_patch` | `true` | Apply `patches/*.patch`; a 16.x tag needs its worktree dump instead and this must be `false` |
 | `xcode` | `Xcode_16.4` | App bundle name |
+
+`webkit_ref` and `webkit_commit` are both empty by default, and exactly one of them has to be set in
+the dispatch payload. `Fetch WebKit source` refuses a payload that sets both and a payload that sets
+neither, so a run never picks a source on its own. Neither input can be emptied back to a declared
+default: GitHub Actions substitutes the declared default whenever the payload omits an input or sends
+it as an empty string, so an input left out of the payload is not an input left unset.
+
+```sh
+gh workflow run build-webkit.yml --ref main \
+  -f webkit_ref=releases/Apple/Safari-18.3.1-iOS-18.3.2 -f xcode=Xcode_16.4
+```
 
 `runs-on` follows the `xcode` input: a value starting with `Xcode_27` selects the `xcode-27` runner,
 anything else `macos-15`. No image carries every bundle: `macos-15` has Xcode 16.0–16.4 and 26.0.1–26.3,
 `xcode-27` has 27.0–27.2 and nothing older. A bundle the image lacks fails at `Select Xcode`. The job
 ceiling is 360 minutes; `WK_BUILD_DEPLOYMENT_TARGET` is `16.1` and `WK_BUILD_ARCH` is `arm64e`.
 
-For the 626 tree the combination is `webkit_ref` empty, `webkit_commit=2c78fb2b073dfc40602c0080f4707063b543b8d0`,
-`xcode=Xcode_27.2`, `additions_sdk_tree=iphoneos27.0-additions.sdk`, `apply_patch=true`. The probe
-workflow [`build-jsc-27-probe.yml`](.github/workflows/build-jsc-27-probe.yml) builds only the
+For the 626 tree the source is the commit and `webkit_ref` stays out of the payload:
+
+```sh
+gh workflow run build-webkit.yml --ref main \
+  -f webkit_commit=2c78fb2b073dfc40602c0080f4707063b543b8d0 \
+  -f xcode=Xcode_27.2 \
+  -f additions_sdk_tree=iphoneos27.0-additions.sdk \
+  -f apply_patch=true
+```
+
+Through the REST API the same payload carries the four fields and leaves `webkit_ref` out:
+
+```sh
+gh api -X POST repos/186526/WebKitPlayground/actions/workflows/build-webkit.yml/dispatches \
+  --input - <<'EOF'
+{"ref":"main","inputs":{"webkit_commit":"2c78fb2b073dfc40602c0080f4707063b543b8d0","additions_sdk_tree":"iphoneos27.0-additions.sdk","apply_patch":"true","xcode":"Xcode_27.2"}}
+EOF
+```
+
+The probe workflow
+[`build-jsc-27-probe.yml`](.github/workflows/build-jsc-27-probe.yml) builds only the
 JavaScriptCore scheme at the same commit and deployment target, which exercises the compiler and SDK
 side of a 27.x port without the full WebKit target set.
 
@@ -460,11 +489,11 @@ Building (1):
 ## Known limitations and troubleshooting
 
 - The two ASC guard patches are anchored on the 626 tree, which spells the soft-link class getters
-  differently. A dispatch on the default `Safari-18.3.1-iOS-18.3.2` ref stops in
+  differently. A dispatch on the `Safari-18.3.1-iOS-18.3.2` ref stops in
   `Apply worktree patch` with `REQUIRED PATCH DOES NOT APPLY` on the first of them. Behind it,
   `ios18-xpc-registered-port-helper` also stops applying there, and no `case` in the loop registers
   the `ios18-xpc-*` family, so that one reports `UNREGISTERED PATCH DOES NOT APPLY`. Re-anchoring the
-  ASC pair, or retiring that default, is an open decision.
+  ASC pair, or retiring that ref, is an open decision.
 - With the override active, Safari's share sheet stops working. The failure is recorded in
   [`docs/webkit-override.md`](docs/webkit-override.md).
 - Turning on the Polyfills row for `http`/`https` crashes Safari on 18.3, which is why it ships off.

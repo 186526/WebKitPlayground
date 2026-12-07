@@ -3,12 +3,19 @@ name: Build WebKit (iOS device)
 on:
   workflow_dispatch:
     inputs:
+      # An empty default, not the 18.3 tag, because workflow_dispatch replaces an omitted or
+      # empty input with its declared default. Runs 47827039740 and 47828169588 both asked for
+      # the 626 commit and left webkit_ref out (the second through the REST dispatch API with
+      # "webkit_ref":""), and both arrived with WEBKIT_REF set to the tag, which the step below
+      # refuses as "both set". With the tag as default the commit path is unreachable through
+      # any dispatch shape; a run that now names neither value fails that same step instead of
+      # building 18.3.1 by default.
       webkit_ref:
-        description: 'WebKit tag or branch to build; leave empty when webkit_commit is set'
+        description: 'WebKit tag or branch to build; only one of the two identity inputs may be set'
         required: false
-        default: 'releases/Apple/Safari-18.3.1-iOS-18.3.2'
+        default: ''
       webkit_commit:
-        description: 'WebKit commit sha to build instead of a tag or branch; leave webkit_ref empty when set'
+        description: 'WebKit commit sha to build instead of a tag or branch; only one of the two identity inputs may be set'
         required: false
         default: ''
       additions_sdk_tree:
@@ -192,8 +199,17 @@ jobs:
           # tag at all (the newest of all 295 tags is Safari-18.3.1-iOS-18.3.2), so that tree
           # can only be named by commit. The sha path is the one the JSC probe already uses:
           # init, add the remote, fetch the single object at depth 1, check out FETCH_HEAD.
+          #
+          # The empty input is the commit path, and that is the only way to ask for one:
+          # workflow_dispatch substitutes the declared default for an input the payload omits
+          # or sends as an empty string, so while webkit_ref declared the 18.3 tag as its
+          # default, "webkit_ref":"" arrived here as the tag and the only commit-only dispatch
+          # shapes both hit the refusal below. webkit_ref therefore declares no default, and a
+          # dispatch for a commit sets webkit_commit alone. A dispatch that names neither value
+          # is still refused here rather than defaulting to a tag, so no run silently builds a
+          # tree it did not ask for.
           if [ -n "$WEBKIT_REF" ] && [ -n "$WEBKIT_COMMIT_INPUT" ]; then
-            echo "::error::webkit_ref and webkit_commit are both set; leave webkit_ref empty to build a commit"
+            echo "::error::webkit_ref and webkit_commit are both set; name only webkit_commit to build a commit"
             exit 1
           fi
           if [ -z "$WEBKIT_REF" ] && [ -z "$WEBKIT_COMMIT_INPUT" ]; then
@@ -1363,8 +1379,8 @@ jobs:
           # keys removes those -framework flags. Blanking the flags alone is not enough:
           # Source/WTF/wtf/PlatformUse.h turns the two USE macros on from
           # __IPHONE_OS_VERSION_MAX_ALLOWED >= 170400 and __has_include(<BrowserEngineKit/...>),
-          # both of which still hold under an 18.5 SDK. At the default ref
-          # Safari-18.3.1-iOS-18.3.2, which is what this workflow builds, those two guards are at
+          # both of which still hold under an 18.5 SDK. At the 18.3 ref
+          # Safari-18.3.1-iOS-18.3.2, those two guards are at
           # :411 and :415, and both read !defined(...), so -DUSE_BROWSERENGINEKIT=0 and
           # -DUSE_EXTENSIONKIT=0 close them. HAVE_BROWSER_ENGINE_SUPPORTING_API is left to
           # PlatformHave.h, for the reason below.
@@ -1377,7 +1393,7 @@ jobs:
           #
           # The two trees also disagree on this macro at the 16.1 deployment target, verified by
           # preprocessing each ref's guard against __IPHONE_OS_VERSION_MIN_REQUIRED=160100. At the
-          # default ref the guard is :423 and adds __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000, so
+          # 18.3 ref the guard is :423 and adds __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000, so
           # the macro stays 0 and the xpc_connection watchdog path compiles. The 626 tree moves the
           # guard to :382 and drops that term, so the macro is 1 and
           # AuxiliaryProcessProxyCocoa.mm:104 compiles the ExtensionKit arm instead. That arm calls
