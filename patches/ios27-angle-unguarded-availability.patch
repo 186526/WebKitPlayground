@@ -1,0 +1,7 @@
+diff --git a/Source/ThirdParty/ANGLE/Configurations/Base.xcconfig b/Source/ThirdParty/ANGLE/Configurations/Base.xcconfig
+index 992cf44..f8d8a7f 100644
+--- a/Source/ThirdParty/ANGLE/Configurations/Base.xcconfig
++++ b/Source/ThirdParty/ANGLE/Configurations/Base.xcconfig
+@@ -61,1 +61,1 @@
+-WARNING_CFLAGS = $(inherited) $(WK_FIXME_WARNING_CFLAGS) -Wglobal-constructors -Wno-unknown-warning-option;
++WARNING_CFLAGS = $(inherited) $(WK_FIXME_WARNING_CFLAGS) -Wglobal-constructors -Wno-unknown-warning-option -Wno-error=unguarded-availability;

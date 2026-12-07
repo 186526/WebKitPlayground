@@ -345,7 +345,7 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 30 files: 28 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 31 files: 29 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
@@ -391,6 +391,12 @@ soon as it writes its first JIT page: `ios18-xpc-registered-port-helper` is the 
 bootstrap reply and timeout logging; `ios18-xpc-registered-port-ui` is `launchWithRegisteredPort` on
 the UI side, using `posix_spawnattr_set_registered_ports_np` and marking the helper debugged. Both are
 generated against the 626 tree, and the apply loop has no `case` for this family.
+
+`ios27-*` — 1 patch for a warning group the 626 tree made fatal across third-party code:
+
+| Patch | Fault it prevents |
+| --- | --- |
+| `ios27-angle-unguarded-availability` | the 626 tree's `Configurations/CommonBase.xcconfig:119` adds `-Werror=unguarded-availability` to `WK_COMMON_WARNING_CFLAGS`, which every target inherits through `WARNING_CFLAGS`, ANGLE included. ANGLE's Metal format table names 14 `MTLPixelFormatBC*` constants that exist only from iOS 16.4, so at the 16.1 deployment target the compile stops after 19 errors. The patch appends `-Wno-error=unguarded-availability` to ANGLE's own `WARNING_CFLAGS` in `Source/ThirdParty/ANGLE/Configurations/Base.xcconfig`, downgrading the group for that target alone; WebKit's own sources keep the error. The hunk is zero-context and matches both the 626 tree and 18.3.1, where the flag is never set and the patch changes nothing observable |
 
 The two worktree dumps, `webkit_iOS_16.3.1-worktree-20260412-004539.patch` and
 `webkit_iOS_16.4.1-worktree-20260411-143740.patch`, are snapshots of a whole working tree and match
