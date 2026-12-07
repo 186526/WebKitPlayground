@@ -192,6 +192,13 @@ jobs:
           # The Swift source is not excluded. JavaScriptCore.swift compiles at SDK 27.x (see the
           # previous step's xcconfig dump), and whether that step succeeds is half the answer
           # this probe exists to produce. Excluding it would hide the result.
+          #
+          # ccache 与 Xcode 自带的 LLVM 编译缓存不能同时打开。Configurations/CommonBase.xcconfig:82-83
+          # 把 COMPILATION_CACHE_ENABLE_CACHING 默认设成 YES，而这条命令行又传了
+          # WK_USE_CCACHE=YES，于是 Source/WTF/Scripts/check-ccache-compilation-caching.sh 在
+          # 两者同时为 YES 时直接 exit 1，WTF 的 PhaseScriptExecution 判定失败。这里显式把
+          # COMPILATION_CACHE_ENABLE_CACHING 关掉，CLANG_ENABLE_COMPILE_CACHE 跟随同一开关一起关掉，
+          # 与 Tools/Scripts/build-and-analyze:191-192 的写法一致，ccache 因此可以照常使用。
           log="$GITHUB_WORKSPACE/jsc-build.log"
 
           status=0
@@ -207,6 +214,8 @@ jobs:
             OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error' \
             COMPRESS_PNG_FILES=NO \
             DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILATION_CACHE_ENABLE_CACHING=NO \
+            CLANG_ENABLE_COMPILE_CACHE=NO \
             WK_ROOTLESS_FRAMEWORKS=YES > "$log" 2>&1 || status=$?
           echo "build-webkit --only=JavaScriptCore exited with status ${status}"
           ccache -s || true
