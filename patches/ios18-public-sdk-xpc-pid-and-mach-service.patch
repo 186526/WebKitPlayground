@@ -1,12 +1,11 @@
 diff --git a/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm b/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm
 --- a/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm
 +++ b/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm
-@@ -612,7 +612,11 @@ pid_t Connection::remoteProcessID() const
-     if (!m_xpcConnection)
-         return 0;
- 
+@@ -751,2 +751,3 @@ pid_t Connection::remoteProcessID() const
+ pid_t Connection::remoteProcessID() const
+ {
 +#if PLATFORM(MAC)
-     return xpc_connection_get_pid(m_xpcConnection.get());
+@@ -755,3 +756,6 @@ pid_t Connection::remoteProcessID() const
 +#else
 +    return 0;
 +#endif
@@ -16,21 +15,17 @@ diff --git a/Source/WebKit/Platform/IPC/cocoa/ConnectionCocoa.mm b/Source/WebKit
 diff --git a/Source/WebKit/Platform/IPC/cocoa/DaemonConnectionCocoa.mm b/Source/WebKit/Platform/IPC/cocoa/DaemonConnectionCocoa.mm
 --- a/Source/WebKit/Platform/IPC/cocoa/DaemonConnectionCocoa.mm
 +++ b/Source/WebKit/Platform/IPC/cocoa/DaemonConnectionCocoa.mm
-@@ -64,6 +64,7 @@ void ConnectionToMachService<Traits>::initializeConnectionIfNeeded() const
+@@ -71,5 +71,6 @@ template<typename Traits>
+ template<typename Traits>
+ void ConnectionToMachService<Traits>::initializeConnectionIfNeeded() const
  {
      if (m_connection)
          return;
 +#if PLATFORM(MAC)
-     m_connection = adoptOSObject(xpc_connection_create_mach_service(m_machServiceName.data(), dispatch_get_main_queue(), 0));
-     xpc_connection_set_event_handler(m_connection.get(), [weakThis = WeakPtr { *this }](xpc_object_t event) {
-         if (!weakThis)
-@@ -83,6 +84,9 @@ void ConnectionToMachService<Traits>::initializeConnectionIfNeeded() const
-         weakThis->connectionReceivedEvent(event);
-     });
+@@ -100,3 +101,6 @@ void ConnectionToMachService<Traits>::initializeConnectionIfNeeded() const
      xpc_connection_activate(m_connection.get());
 +#else
 +    ASSERT_NOT_REACHED();
 +#endif
  
      newConnectionWasInitialized();
- }
