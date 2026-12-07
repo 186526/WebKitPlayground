@@ -27,11 +27,29 @@ on:
 jobs:
   build:
     name: Fetch, patch, build
-    runs-on: macos-15
+    # No single image carries every bundle inputs.xcode can name. macos-15 (image
+    # 20261130.0572.1) ships Xcode 16.0 through 16.4 and 26.0.1 through 26.3; the
+    # 27.0 through 27.2 bundles exist only on xcode-27 (image 20261123.0387.2,
+    # macOS 27.0.1), which carries nothing older. A bundle the image lacks fails
+    # at the Select Xcode step, before any build work, so the label is derived
+    # from the same input that step reads. jobs.<job_id>.runs-on accepts the
+    # inputs context, and functions are allowed there unless the context
+    # availability table restricts them, so this needs no gate job that publishes
+    # the label as an output.
+    #
+    # Every value that is not 27.x still lands on macos-15, so Xcode_26.4 through
+    # 26.6 (shipped only by macos-26) keep failing there; this covers 27.x alone.
+    runs-on: ${{ startsWith(inputs.xcode, 'Xcode_27') && 'xcode-27' || 'macos-15' }}
     # 360 is GitHub's hard ceiling for a job on a GitHub-hosted runner; a larger
     # value is capped there silently, so this asks for the most available and no
-    # more. The last successful run, 45608543728, took 342m31s, so this leaves
-    # 17m29s instead of the 7m29s that 350 left.
+    # more. The 342m31s baseline is macos-15's: run 45608543728 ran this job on
+    # that label and took that long from created to updated. macos-15 keeps
+    # 17m29s of the ceiling, against the 7m29s that 350 left.
+    #
+    # xcode-27 has no measured full build here, so its headroom is unknown. The
+    # 360 ceiling holds on every hosted runner, so a 27.x job gets that much and
+    # no more, and GitHub's hosted-runner table puts macos-15 and xcode-27 in one
+    # row (3-core M1, 7 GB): the machine class matches, only macOS differs.
     #
     # The packaging tail grew with the load-path assertion: that step verifies the
     # built package, unpacks it, copies the build product's WebKit over one image,
