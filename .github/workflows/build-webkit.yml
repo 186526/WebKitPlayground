@@ -1469,6 +1469,33 @@ jobs:
           # where -Xparser -include config.h lands; PlatformUse.h:411 tests !defined, so order
           # does not matter. $(inherited) keeps the -extra-private-header list from
           # WebKit.xcconfig:284 and the -Xparser flags from :286.
+          #
+          # COMPILATION_CACHE_ENABLE_CACHING and CLANG_ENABLE_COMPILE_CACHE are forced off
+          # because ccache is the only cache this job carries across runs, and on the 626 tree
+          # the two caches are mutually exclusive by construction.
+          # Configurations/CommonBase.xcconfig:82-83 sets
+          # WK_DEFAULT_COMPILATION_CACHE_ENABLE_CACHING to YES and assigns that to
+          # COMPILATION_CACHE_ENABLE_CACHING; each target's Configurations/Base.xcconfig
+          # includes CommonBase.xcconfig (WTF's is Source/WTF/Configurations/Base.xcconfig:24),
+          # so the YES reaches the WTF configuration.
+          # Source/WTF/Scripts/check-ccache-compilation-caching.sh:25-29 then prints
+          # "error: LLVM compilation caching and ccache are both enabled." and exits 1 when
+          # WK_USE_CCACHE and COMPILATION_CACHE_ENABLE_CACHING are both YES.
+          # Source/WTF/WTF.xcodeproj/project.pbxproj:4525-4544 registers that script as the
+          # shell phase "Diagnose ccache used with compilation caching", and :4360 lists the
+          # phase third in the WTF target's buildPhases. The phase is the only thing in the
+          # tree that runs the script; the file also appears as a PBXFileReference at :1812 and
+          # in the group list at :3106, neither of which executes it. Run 47853899900 failed at
+          # that phase in PhaseScriptExecution after steps 1 through 26 had passed. The 18.3.1
+          # tag ships neither the script nor those two xcconfig lines, which is why run
+          # 47389090388 spent about 5h21m in its Build step with ccache active and exited 0.
+          #
+          # ccache stays on because it is the cache Restore ccache and Save ccache move, and
+          # the job already keys it on the tree and the toolchain. The check's own error text
+          # names the alternative, dropping WK_USE_CCACHE=YES, and that would turn every run
+          # into a cold build. CLANG_ENABLE_COMPILE_CACHE follows the same switch and is
+          # passed alongside it, matching .github/workflows/build-jsc-27-probe.yml:251-252 and
+          # Tools/Scripts/build-and-analyze:191-192.
           Tools/Scripts/build-webkit --ios-device --release --use-ccache \
             WK_USE_CCACHE=YES \
             ARCHS="$WK_BUILD_ARCH" \
@@ -1485,6 +1512,8 @@ jobs:
             WK_WRITING_TOOLS_LDFLAGS_iphoneos= \
             COMPRESS_PNG_FILES=NO \
             DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILATION_CACHE_ENABLE_CACHING=NO \
+            CLANG_ENABLE_COMPILE_CACHE=NO \
             WK_ROOTLESS_FRAMEWORKS=YES > "$GITHUB_WORKSPACE/diagnostics/build.log" 2>&1 || status=$?
           # Even a diagnostic write failure must leave the saved build status intact.
           (

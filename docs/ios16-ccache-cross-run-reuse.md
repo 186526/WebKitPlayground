@@ -1,6 +1,6 @@
 # ccache 的跨运行复用为什么看起来是零命中，以及分层缓存该怎么切
 
-> **落地说明。** 本文是 M82 只读调查的落地副本，正文与调查产物逐字节相同。调查时它只存在于 `.tower/worktrees/wt-82/WebKitPlayground/docs/ios16-ccache-cross-run-reuse.md`，那个检出里内层子模组目录未初始化，所以文件从未进入任何提交，源文件 sha256 为 `19a2f07412022cd4a8d347fb85d7ea537216d818b5177103d14937c10d4b6986`。
+> **落地说明。** 本文第一至第八节与附录 A、B 是 M82 只读调查的落地副本，逐字节相同。调查时它只存在于 `.tower/worktrees/wt-82/WebKitPlayground/docs/ios16-ccache-cross-run-reuse.md`，那个检出里内层子模组目录未初始化，所以文件从未进入任何提交，源文件 sha256 为 `19a2f07412022cd4a8d347fb85d7ea537216d818b5177103d14937c10d4b6986`。第九节不属于那次调查，是 M53 在 626 树上核对源码与 run 47853899900 之后补写的。
 >
 > 正文引用的 `.github/workflows/build-webkit.yml` 与 `scripts/report-ccache-capacity.py` 两处行号已在内层 `fe0a830` 上逐条核对；这两个路径在 `41825369` 与 `fe0a830` 上内容相同，行号在两处都成立。`Tools/ccache/` 的行号不属于内层仓库：那四个文件在上游 `WebKit/WebKit` 的 `releases/Apple/Safari-18.3.1-iOS-18.3.2` tag 里，内层仓库的任何提交都没有跟踪过该目录，所以它的行号是按那个 tag 核对的。第八节里的 `5b5099e` 与 `501c8bd` 是两次运行的 headSha，不是内层 tip。
 >
@@ -564,6 +564,33 @@ ccache -s | grep -E '^  Hits:|Misses:' | head -2
 3. **跨运行复用率的上限。** 本次是 54.97%，但两次运行之间源码不同：headSha 从 `5b5099e` 变成 `501c8bd`，`git diff --stat 5b5099e 501c8bd` 显示 `patches/ios16-xpc-bootstrap-compat.patch` 改了 42 行。命中率没到 100% 与源码差异一致，但没有做「同一 headSha 连跑两次」的对照，因此不能把差额全部归给源码差异。
 4. **`CCACHE_SLOPPINESS` 被 wrapper 覆盖是否还要改。** 实测表明它不造成跨运行失配，但 workflow 的注释把它当成已生效来说明设计，这条注释与实际行为不符，是否修正由维护者决定。
 5. **提高仓库缓存预算的实际费用。** 文档说超出 10 GB 的部分计费，具体金额没有查。
+
+---
+
+## 九、626 树上这两个缓存互斥，ccache 只能靠显式关掉 LLVM 编译缓存保留
+
+第一节那条 `--use-ccache` 链路在 626 树上多出一道构建期判定：只要 `WK_USE_CCACHE=YES` 与 Xcode 自带的 LLVM 编译缓存同时打开，WTF target 里排在 `Sources` 之前的这个脚本就判定失败。下面三个文件合起来固定了这条互斥，执行者是构建阶段而不是编译器。
+
+`Configurations/CommonBase.xcconfig:82-83` 给 `WK_DEFAULT_COMPILATION_CACHE_ENABLE_CACHING` 赋值 `YES`，再把它赋给 `COMPILATION_CACHE_ENABLE_CACHING`。每个 target 的 `Configurations/Base.xcconfig` 引入这个文件，WTF 的一份是 `Source/WTF/Configurations/Base.xcconfig:24`，所以两个值进入全部 target 的配置，包括不能从命令行绕开的那部分默认值。
+
+`Source/WTF/Scripts/check-ccache-compilation-caching.sh:25-29` 读这两个环境变量：`WK_USE_CCACHE` 与 `COMPILATION_CACHE_ENABLE_CACHING` 都是 `YES` 时，它打印 `error: LLVM compilation caching and ccache are both enabled.` 并 `exit 1`；其余情况 `touch "${SCRIPT_OUTPUT_FILE_0}"` 后正常返回。
+
+`Source/WTF/WTF.xcodeproj/project.pbxproj:4525-4544` 把这个脚本注册成一个 `PBXShellScriptBuildPhase`，名称是 `Diagnose ccache used with compilation caching`，脚本体只有 `"${SCRIPT_INPUT_FILE_0}"` 一行，输出是 `$(DERIVED_FILE_DIR)/check-ccache-compilation-caching.timestamp`。`:4360` 把该阶段列为 WTF target `buildPhases` 的第三项，排在 `Product Dependencies` 之后。这个阶段是全树唯一执行该脚本的地方；脚本文件另有两处登记，`:1812` 的 `PBXFileReference` 与 `:3106` 的 group 列表，两处都不执行它。
+
+对照 `releases/Apple/Safari-18.3.1-iOS-18.3.2`：那个 tag 的 `Configurations/CommonBase.xcconfig` 没有这两行，`Source/WTF/Scripts/` 目录里也没有这个脚本。所以基线 run 47389090388 在同样的 `WK_USE_CCACHE=YES` 下，Build 步骤跑了约 5 小时 21 分，退出状态 0，并且恢复了跨运行 ccache 归档并从中获益。互斥是 626 才出现的。
+
+626 树上要让 ccache 继续工作，必须显式传两个设置：
+
+```
+COMPILATION_CACHE_ENABLE_CACHING=NO
+CLANG_ENABLE_COMPILE_CACHE=NO
+```
+
+两者成对传，因为 Xcode 的编译缓存由同一个开关同时控制这两项；`Tools/Scripts/build-and-analyze:191-192` 对 `--enable-compile-cache` 也是成对赋值，`.github/workflows/build-jsc-27-probe.yml:251-252` 已经按这个写法跑通了只建 JavaScriptCore 的探针。`.github/workflows/build-webkit.yml` 的 Build 步骤原先只传 `WK_USE_CCACHE=YES`，xcconfig 的默认值因此在 626 上赢了；现在这两行与其它构建设置放在一起，位于 `DEBUG_INFORMATION_FORMAT=dwarf` 与 `WK_ROOTLESS_FRAMEWORKS=YES` 之间。`README.md` 的复制命令同步加上这两行。
+
+不选另一条路，是因为检查脚本自己的错误文本给出的替代做法是删掉 `WK_USE_CCACHE=YES`。那个删法会让每次运行都从空缓存开始编译，而跨运行复用正是本文第一到第六节讨论的对象：run 45462772613 的 `in-run-hit=55.0%` 里，约 3049 次命中来自恢复的归档。
+
+这一节只核对了源码，没有跑过 CI。run 47853899900 是第一个走到 Build 步骤的 626 运行，它在 Build 步骤开始 2 分钟后停在 `PhaseScriptExecution Diagnose\ ccache\ used\ with\ compilation\ caching`，此前的 26 个步骤全部通过；加上这两行之后是否通过，只有下一次 dispatch 能回答。
 
 ---
 
