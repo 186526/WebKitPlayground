@@ -1,18 +1,12 @@
 diff --git a/Source/WebKit/Configurations/BaseXPCService.xcconfig b/Source/WebKit/Configurations/BaseXPCService.xcconfig
 --- a/Source/WebKit/Configurations/BaseXPCService.xcconfig
 +++ b/Source/WebKit/Configurations/BaseXPCService.xcconfig
-@@ -59,7 +59,20 @@
- WK_NO_STATIC_INITIALIZERS_Production__ = $(WK_ERROR_WHEN_LINKING_WITH_STATIC_INITIALIZERS);
- WK_NO_STATIC_INITIALIZERS_Production_NO_ = $(WK_ERROR_WHEN_LINKING_WITH_STATIC_INITIALIZERS);
- 
--OTHER_LDFLAGS = $(inherited) $(OTHER_LDFLAGS_STAGED_FRAMEWORK_PATH) $(WK_RELOCATABLE_FRAMEWORKS_LDFLAGS) $(WK_NO_STATIC_INITIALIZERS);
-+OTHER_LDFLAGS = $(inherited) $(OTHER_LDFLAGS_STAGED_FRAMEWORK_PATH) $(WK_RELOCATABLE_FRAMEWORKS_LDFLAGS) $(WK_ROOTLESS_FRAMEWORKS_LDFLAGS_$(WK_ROOTLESS_FRAMEWORKS)) $(WK_NO_STATIC_INITIALIZERS);
-+
+@@ -115,1 +115,21 @@
 +// The one directory the overridden images are read from. scripts/install-webkit-override.sh
 +// builds this same directory and the basebin search-path hook points at it, so a helper process
 +// reaches one copy of each framework whether the path arrives from the environment or from this
-+// load command. dyld walks a search list in order and stops at the first candidate that resolves,
-+// so WK_ROOTLESS_FRAMEWORKS_ROOT coming first is what makes the override win.
++// load command. scripts/package-webkit-device-deb.sh reads the assignment below, so it stays
++// spelled out as one literal.
 +WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride;
 +
 +WK_ROOTLESS_FRAMEWORKS_LDFLAGS = $(WK_ROOTLESS_FRAMEWORKS_LDFLAGS_$(WK_ROOTLESS_FRAMEWORKS));
@@ -20,22 +14,23 @@ diff --git a/Source/WebKit/Configurations/BaseXPCService.xcconfig b/Source/WebKi
 +// override deliberately does not carry, such as /var/jb/usr/lib/systemhook.dylib and the
 +// CydiaSubstrate framework, and they are only reached when the override has no such image.
 +WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES = -Wl,-dyld_env,DYLD_FRAMEWORK_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT):/var/jb/Library/Frameworks -Wl,-dyld_env,DYLD_LIBRARY_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT)/usr/lib:/var/jb/usr/lib;
- 
- WK_RELOCATABLE_FRAMEWORKS_LDFLAGS = $(WK_RELOCATABLE_FRAMEWORKS_LDFLAGS_$(WK_RELOCATABLE_FRAMEWORKS));
- WK_RELOCATABLE_FRAMEWORKS_LDFLAGS_ = $(WK_RELOCATABLE_FRAMEWORKS_LDFLAGS_NO);
-
++
+ OTHER_CODE_SIGN_FLAGS = $(WK_LIBRARY_VALIDATION_CODE_SIGN_FLAGS);
++// Restated here, below the OTHER_LDFLAGS line each tree carries above, because the two terms
++// that line ends with differ between trees: the 18.3 one adds the staged-framework path, the 626
++// one adds the source version. An undefined term expands to nothing, so this single line covers
++// both. dyld walks a search list in order and stops at the first candidate that resolves, so
++// WK_RELOCATABLE_FRAMEWORKS_LDFLAGS stays first and the override directory wins over the deb
++// install locations.
++OTHER_LDFLAGS = $(inherited) $(OTHER_LDFLAGS_STAGED_FRAMEWORK_PATH) $(WK_RELOCATABLE_FRAMEWORKS_LDFLAGS) $(WK_ROOTLESS_FRAMEWORKS_LDFLAGS_$(WK_ROOTLESS_FRAMEWORKS)) $(WK_NO_STATIC_INITIALIZERS) $(SOURCE_VERSION_LDFLAGS);
 diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm
 --- a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm
 +++ b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm
-@@ -31,6 +31,7 @@
- #import "XPCServiceEntryPoint.h"
- #import "XPCUtilities.h"
+@@ -32,2 +32,3 @@
  #import <CoreFoundation/CoreFoundation.h>
 +#import <dlfcn.h>
  #import <mach/mach.h>
- #import <pal/spi/cf/CFUtilitiesSPI.h>
- #import <pal/spi/cocoa/LaunchServicesSPI.h>
-@@ -52,4 +53,18 @@
+@@ -52,1 +53,15 @@
  namespace WebKit {
 +
 +#if !PLATFORM(MAC) && !PLATFORM(MACCATALYST)
@@ -51,13 +46,7 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
 +    exitProcess(EXIT_FAILURE);
 +}
 +#endif
- 
- static Vector<String>& overrideLanguagesFromBootstrap()
- {
-@@ -271,8 +286,52 @@ int XPCServiceMain(int, const char**)
-     setenv("__APPLEEVENTSSERVICENAME", "", 1);
- #endif
- 
+@@ -274,3 +289,47 @@
 +#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
      xpc_main(XPCServiceEventHandler);
      return 0;
@@ -105,5 +94,3 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
 +    runXPCServiceMainRunLoop();
 +#endif
  }
- 
- } // namespace WebKit

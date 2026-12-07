@@ -1,29 +1,23 @@
 diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm
 --- a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm
 +++ b/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceMain.mm
-@@ -30,6 +30,8 @@
- #import "XPCEndpointMessages.h"
- #import "XPCServiceEntryPoint.h"
+@@ -32,2 +32,4 @@
  #import "XPCUtilities.h"
 +#import <atomic>
 +#import <cerrno>
  #import <CoreFoundation/CoreFoundation.h>
- #import <dlfcn.h>
- #import <mach/mach.h>
-@@ -137,6 +139,11 @@
+@@ -136,5 +138,10 @@
+         crashDueWebKitFrameworkVersionMismatch();
      }
  }
  #endif // PLATFORM(MAC)
-+
+ 
 +#if !PLATFORM(MAC) && !PLATFORM(MACCATALYST)
 +enum class RegisteredPortBootstrapState { Inactive, Pending, Replying, Replied, TimedOut };
 +static std::atomic<RegisteredPortBootstrapState> registeredPortBootstrapState { RegisteredPortBootstrapState::Inactive };
 +#endif
-
- void XPCServiceEventHandler(xpc_connection_t peer)
- {
-@@ -257,7 +264,18 @@ void XPCServiceEventHandler(xpc_connection_t peer)
-             auto reply = adoptOSObject(xpc_dictionary_create_reply(event));
++
+@@ -231,2 +238,12 @@
              xpc_dictionary_set_string(reply.get(), "message-name", "process-finished-launching");
              xpc_dictionary_set_int64(reply.get(), "pid", getpid());
 +#if !PLATFORM(MAC) && !PLATFORM(MACCATALYST)
@@ -31,20 +25,15 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
 +            bool claimedReply = registeredPortBootstrapState.compare_exchange_strong(bootstrapState, RegisteredPortBootstrapState::Replying);
 +            if (!claimedReply && bootstrapState != RegisteredPortBootstrapState::Inactive)
 +                return;
-+#endif
-             xpc_connection_send_message(xpc_dictionary_get_remote_connection(event), reply.get());
-+#if !PLATFORM(MAC) && !PLATFORM(MACCATALYST)
-+            // The reply is committed locally; remote receipt is not observable here.
++            // The reply is committed locally; remote receipt is not observable here, so the
++            // state moves on before the send. A failed send ends the process through XPC.
 +            if (claimedReply)
 +                registeredPortBootstrapState.store(RegisteredPortBootstrapState::Replied);
 +#endif
-
-             int fd = xpc_dictionary_dup_fd(event, "stdout");
-             if (fd != -1)
-@@ -290,6 +308,64 @@ void XPCServiceEventHandler(xpc_connection_t peer)
+@@ -302,5 +302,63 @@
      xpc_connection_resume(peer);
  }
-
+ 
 +#if !PLATFORM(MAC) && !PLATFORM(MACCATALYST)
 +static OSObjectPtr<xpc_connection_t> createRegisteredPortConnection()
 +{
@@ -105,8 +94,7 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
 +
  int XPCServiceMain(int, const char**)
  {
-     auto bootstrap = adoptOSObject(xpc_copy_bootstrap());
-@@ -337,6 +413,34 @@ int XPCServiceMain(int, const char**)
+@@ -292,7 +367,35 @@
      xpc_main(XPCServiceEventHandler);
      return 0;
  #else
@@ -141,3 +129,4 @@ diff --git a/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServic
      // xpc_main is marked API_UNAVAILABLE(ios), so reproduce what it does.
      // What it does is listen, not dial: on this device it reads XPC_SERVICE_NAME and calls
      // xpc_connection_create_listener, and the handler it wraps receives each connection launchd
+     // accepts, which is the shape XPCServiceEventHandler takes. A client connection instead
