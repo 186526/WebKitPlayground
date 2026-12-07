@@ -1,228 +1,87 @@
 # WebKit Playground
 
-Build an open-source version of WebKit and replace it system-wide on iOS jailbroken devices.
+Build an open-source WebKit and put it in place of the system one on a jailbroken iPad, for the UI
+processes you choose.
 
 - [x] Mobile Safari
 - [x] 3rd-party browsers (e.g. Chrome, Firefox, Edge)
 - [x] `WKWebView`
 - [x] `UIWebView` (i.e. `WebKitLegacy`)
 
-## Compatibility
+The engine is whichever WebKit source you build. On the device this repository is developed against
+(iPad Pro 11-inch M2, iPadOS 16.1, Dopamine 3.0.13 rootless, jailbreak root `/var/jb`) the system UI
+process stays 16.1 and only the WebKit frameworks and their helper processes come from the new tree.
+Two ways to get there: replace WebKit with the release of its own generation, or build a newer
+generation and bridge the differences.
 
-<table>
-    <tr>
-        <th>WebKit Tag</th>
-        <th>Tested on iOS</th>
-        <th>Xcode Version</th>
-        <th>iOS SDK Version</th>
-        <th>Patch File</th>
-    </tr>
-    <tr>
-        <td rowspan="3"><a href="https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.1-iOS-16.1">releases/Apple/Safari-16.1-iOS-16.1</a> (cherry-picks required)</td>
-        <td>16.1</td>
-        <td rowspan="3">14.1</td>
-        <td rowspan="3">16.1</td>
-        <td rowspan="5">webkit_iOS_16.3.1-worktree-20260412-004539.patch</td>
-    </tr>
-    <tr>
-        <td>16.1.1</td>
-    </tr>
-    <tr>
-        <td>16.1.2</td>
-    </tr>
-    <tr>
-        <td><a href="https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.2-iOS-16.2">releases/Apple/Safari-16.2-iOS-16.2</a></td>
-        <td>16.2</td>
-        <td rowspan="2">14.2</td>
-        <td rowspan="2">16.2</td>
-    </tr>
-    <tr>
-        <td><a href="https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.3-iOS-16.3.1">releases/Apple/Safari-16.3-iOS-16.3.1</a></td>
-        <td>16.3.1</td>
-    </tr>
-    <tr>
-        <td><a href="https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.4-iOS-16.4.1">releases/Apple/Safari-16.4-iOS-16.4.1</a></td>
-        <td>16.4.1</td>
-        <td rowspan="3">14.3.1</td>
-        <td rowspan="3">16.4</td>
-        <td rowspan="3">webkit_iOS_16.4.1-worktree-20260411-143740.patch</td>
-    </tr>
-    <tr>
-        <td rowspan="2"><a href="https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.5-iOS-16.5">releases/Apple/Safari-16.5-iOS-16.5</a></td>
-        <td>16.5</td>
-    </tr>
-    <tr>
-        <td>16.5.1</td>
-    </tr>
-</table>
+Repository layout:
 
-The table covers same-generation replacements: the WebKit tag and the iOS version that runs it come
-from one release. Building 18.3 and running it on 16.1 is a different case, and the `Patch File`
-column above does not describe it.
+| Path | Contents |
+| --- | --- |
+| `patches/` | Source patches applied to a WebKit checkout before building |
+| `dopamine-basebin/` | Patches to Dopamine's `BaseBin` hooks that let a framework tree outside the shared cache win |
+| `packaging/` | The `net.sunoaki.webkit-override` deb: shim, settings pane, status tool, install-time baseline |
+| `scripts/` | Build-time checkers, packaging, and device verification commands |
+| `tools/` | basebin persistence and re-signing, the ellekit injection dylib |
+| `pages/` | Static site that fingerprints a running engine and names its Safari/iOS range |
+| `docs/` | Investigation records; the index is at the end of this file |
+
+## What runs on what
+
+### Same-generation replacement
+
+The WebKit tag and the iOS version that ships it come from one release.
+
+| WebKit tag | iOS it runs on | Xcode | iOS SDK | Patches |
+| --- | --- | --- | --- | --- |
+| [`releases/Apple/Safari-16.1-iOS-16.1`](https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.1-iOS-16.1), four cherry-picks first | 16.1, 16.1.1, 16.1.2 | 14.1 | 16.1 | `webkit_iOS_16.3.1-worktree-20260412-004539.patch` |
+| [`releases/Apple/Safari-16.2-iOS-16.2`](https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.2-iOS-16.2) | 16.2 | 14.2 | 16.2 | `webkit_iOS_16.3.1-worktree-20260412-004539.patch` |
+| [`releases/Apple/Safari-16.3-iOS-16.3.1`](https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.3-iOS-16.3.1) | 16.3.1 | 14.2 | 16.2 | `webkit_iOS_16.3.1-worktree-20260412-004539.patch` |
+| [`releases/Apple/Safari-16.4-iOS-16.4.1`](https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.4-iOS-16.4.1) | 16.4.1 | 14.3.1 | 16.4 | `webkit_iOS_16.4.1-worktree-20260411-143740.patch` |
+| [`releases/Apple/Safari-16.5-iOS-16.5`](https://github.com/WebKit/WebKit/releases/tag/releases/Apple/Safari-16.5-iOS-16.5) | 16.5, 16.5.1 | 14.3.1 | 16.4 | `webkit_iOS_16.4.1-worktree-20260411-143740.patch` |
+
+The `Patch File` column names a whole-worktree dump: 21 files for the 16.3.1 one, 17 for the 16.4.1
+one, each recorded against a single tag and matching no other. The two dumps also carry the
+`WKDebugUA/1.0` User-Agent suffix that `Verify the replacement` below looks for; the incremental patch
+set does not.
+
+### Cross-generation replacement
+
+WebKit comes from a newer tree and runs under the 16.1 UI process. A bridge patch makes the two
+generations talk.
+
+| WebKit source | Commit | WebKit version | Xcode | iOS SDK | Runs on |
+| --- | --- | --- | --- | --- | --- |
+| `releases/Apple/Safari-18.3.1-iOS-18.3.2` | `1b670a0c038dd7c909cca0c46346670f43c6334d` | `620.2.4.10.8` | 16.4 | 18.5 | 16.1 |
+| WebKit `main` at the 626 generation | `2c78fb2b073dfc40602c0080f4707063b543b8d0` | `626.1.6` | 27.2 | 27.2 | 16.1 |
+
+Both rows build from `patches/ios16-*` plus `patches/ios18-public-sdk-*`; the 18.3 row also needs
+`patches/ios18-xpc-*`. The 626 commit stands in for Safari 27.3, whose sources are not in the WebKit
+repository: `MAJOR_VERSION` 626 stops at 626.1.6 there, which is why the table names a commit rather
+than a tag.
 
 CoreIPC message numbers come from enumeration order, so two generations assign the same message
-different numbers. A 18.3 helper launched by a 16.1 UI process sends the connection handshake under
+different numbers. An 18.3 helper launched by a 16.1 UI process sends the connection handshake under
 a number the UI process does not know as `InitializeConnection`. The receiving branch compares
 numbers, does not match, and leaves `m_isConnected` false, so the UI process never sends anything to
 that helper. The same message is then dispatched under whichever name that number carries in 16.1's
 enumeration, which usually terminates the helper. Both outcomes look alike from outside: the helper
-process starts and produces nothing, and the page stays blank instead of raising an error.
+starts and produces nothing, and the page stays blank instead of raising an error.
 
 `patches/ios16-ipc-message-number-translation.patch` supplies the missing translation. It renumbers
-messages on the single connection a helper opens to the UI process, where the two ends are from
-different generations, and leaves same-generation connections byte for byte unchanged. The patch is
-generated against `Safari-18.3.1-iOS-18.3.2`. Every source file it modifies already exists at
-`Safari-18.2-iOS-18.2` and is byte-identical between the two tags, its new header is created by the
-patch in either tree, and `WebKit.xcodeproj/project.pbxproj` differs between the tags while its hunk
-still applies with a line offset. **A 18.2 tree therefore accepts the patch too.** Such a run gets
-18.3.1's numbering tables against 18.2's enumeration. The tables resolve against that enumeration,
-but a `case` in the same translation unit that names a message 18.2 does not carry is an undeclared
-enumerator there, so the compiler rejects it. The 16.x, 17.x, 18.0 and 18.1 tags reject the patch
-and keep building without it.
+messages on the single connection a helper opens to the UI process, where the two ends come from
+different generations, and leaves same-generation connections byte for byte unchanged. It was
+generated against 18.3.1 and is applied to any ref that needs it, including a 626 commit. The 16.x,
+17.x, 18.0 and 18.1 tags reject it and build without it. `Safari-18.2-iOS-18.2` accepts the text but
+does not compile it, because the numbering tables name enumerators 18.2 lacks; 18.2 is not a target
+these tables were generated for.
 
-`.github/workflows/build-webkit.yml` covers whether the patch reached the build with two checks. One
-is inside `Apply worktree patch` and only runs when `apply_patch` is `true`: it stops the run when the
-patch stops applying to a ref the gate names, and fails when the patch applies but
-`translateOutgoingMessageName` is absent from `Source/WebKit/Platform/IPC/Encoder.cpp`. The other is
-`Refuse a build that ships 18.3 without the message number translation`, which carries no
-`apply_patch` condition and runs on every dispatch. Both read the same ref gate, computed once by
-`Decide whether the ref needs the message number translation`, so neither can pick a different set of
-refs. The two consumers differ on a missing value: `Apply worktree patch` defaults the variable to
-`0`, while the assertion fails. That asymmetry is unreachable, because the decision step carries no
-`if:` and a failed step aborts the job, so the variable is always set before either one runs. The gate
-itself names 18.3 alone, so a 18.2 run with `apply_patch=true` is applied with no stop and no warning;
-the compile failure in the paragraph above is what catches that combination.
+The numbering difference and the translation layer are designed in
+[`docs/ios16-ipc-message-number-translation.md`](docs/ios16-ipc-message-number-translation.md).
 
-The second check is what makes `apply_patch=false` fail instead of skip on a 18.3 ref. Without it an
-unpatched 18.3 run stays green, builds for about five hours, and uploads a deb with no translation
-layer; under a 16.1 UI process that deb starts its helpers and leaves the page blank. So on a 18.3 ref
-`apply_patch=false` is an error, not a no-op. On every other ref `apply_patch=false` still passes,
-because those refs do not need this patch: the 16.x, 17.x, 18.0 and 18.1 tags reject it outright, and
-18.2 is not a generation these tables were generated for. Within that set 18.2 is the one tree that
-accepts the patch, so its two inputs behave differently: `apply_patch=true` fails at compile time in
-`Build` on the undeclared enumerator described above, and `apply_patch=false` builds without the
-translation layer, exactly as every ref the gate does not name does. This check covers 18.3 alone; a
-run on another ref that needs the translation would not be caught here. The cross-generation
-combination this covers is 18.3 helpers under a 16.1 UI process; the patch has not been tried on any
-other pair.
+## Build it
 
-The message numbering difference and the translation layer that closes it are designed in
-`docs/ios16-ipc-message-number-translation.md`.
-
-## CI device build artifacts
-
-The [WebKit workflow](.github/workflows/build-webkit.yml) defaults to the Safari 18.3.1 tag with
-patches enabled and builds for arm64e with an iOS 16.1 deployment target. A successful run publishes
-`webkit-rootless.deb` and `webkit-rootless.build-info` in the `webkit-rootless-deb` artifact. The
-build info records the archive SHA-256, the WebKit and workflow revisions, and the build inputs.
-The upload uses the exact archive that passed the package checks and requires the complete build
-info to match the verified inputs. The package checks require every slice of each required
-framework and `libwebrtc.dylib` to be a Mach-O dynamic library. The required files and their parent
-directories within the archive cannot be symlinks. The cache report lists which archive was restored
-separately from the hit rate measured during compilation.
-
-## How to use
-
-1. We need to [patch dyld](https://github.com/Lessica/Dopamine/blob/rh2.x_modify_white/BaseBin/dyldhook/src/roothider.c) to allow `DYLD_FRAMEWORK_PATH` to work on top of DSC
-2. Check out source code of WebKit and **apply patches**
-3. Compile WebKit with the following command:
-
-```shell
-Tools/Scripts/build-webkit --ios-device --release --use-ccache \
-WK_USE_CCACHE=YES \
-ARCHS='arm64 arm64e' \
-ONLY_ACTIVE_ARCH=NO \
-GCC_TREAT_WARNINGS_AS_ERRORS=NO \
-OTHER_CFLAGS='$(inherited) -Wno-error' \
-OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error'
-```
-
-4. Push compiled frameworks to `/Library/Frameworks` or `$JBROOT/Library/Frameworks` (RootHide).
-
-## Verify Replacement
-
-Use `User-Agent` to verify that replaced WebKit is active:
-
-1. Build/apply the patch and deploy frameworks to target device.
-2. Open Safari (or any `WKWebView` host app) and visit a UA echo page (for example: `https://httpbin.org/user-agent`).
-3. Confirm the returned `User-Agent` contains `WKDebugUA/1.0`.
-
-If `WKDebugUA/1.0` is present, traffic is using the replaced WebKit build from this repo.
-
-## Package the override for a jailbroken device
-
-`packaging/` builds a `dpkg`-managed deb that puts the 18.3 frameworks in
-`/var/jb/Library/WebKitOverride` and lets each app opt in through a settings pane:
-
-```bash
-bash packaging/build-override-deb.sh      # builds artifacts/net.sunoaki.webkit-override_<version>_iphoneos-arm64.deb
-bash packaging/test-override-deb.sh       # six-case regression in an isolated root, must end with 失败 0 项
-```
-
-Install with `dpkg -i`, remove with `dpkg -r`, clean up with `dpkg --purge`.
-The total switch writes `DisableJBFrameworkPath` and `UISearchPathProcesses` in
-`/var/jb/basebin/config.plist`; turning it off does not move or delete any file.
-Uninstalling restores that plist byte for byte from a baseline taken at install time.
-
-- User-facing guide: [`docs/webkit-override.md`](docs/webkit-override.md)
-- Command-by-command runbook with pass/fail criteria: [`docs/webkit-override-agent.md`](docs/webkit-override-agent.md)
-
-Known issue with the override active: Safari's share sheet stops working. Chrome
-and WeChat load the 18.3 tree in both their UI process and their WebContent
-helpers, and both stay up; a Chrome UI process measured on 2026-12-07 held two
-framework generations at once and had been running for 58 minutes. The share
-sheet failure is documented in the guide above.
-
-## Version range probe site
-
-`pages/` holds a static site that fingerprints a running engine and maps the
-result to a Safari / iOS / iPadOS range. The site ships 51 Safari versions and 51
-iOS versions from 9 to 27.3, and 63 runtime probes across JS, WebAssembly and
-DOM APIs. Feature data comes from `@mdn/browser-compat-data`:
-
-```bash
-bash packaging/publish-pages.sh                        # dry run: prints the orphan commit sha
-PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push   # force-pushes that commit to gh-pages
-```
-
-The publish script takes the remote name from `PAGES_REMOTE` (default `origin`). This
-repository's `origin` is an HTTPS URL without workflow scope, so pushing there fails;
-publish through the `sshpush` SSH remote as shown above.
-
-Every probe reports three states: `true`, `false`, or `null`. `null` means the probe
-itself could not run in this environment — it needs `document`, or an engine
-constructor to build the object under test — so no reading is possible. A `null`
-reading is skipped on both sides of the comparison, never folded to `false`.
-
-An object the engine simply does not have is a reading, and reports `false`: on
-engines that predate `Iterator`, `Temporal` or `Float16Array`, the probe sees the
-container is absent and records `false`, which is the genuine capability gap. Only
-`intlSupportedValuesOf` and `durationFormat` record `null` when an engine global is
-absent: both go through `guarded`, which records `null` when `Intl` does not exist.
-The WASM probes and `cssPositionTry` still record `null` when `WebAssembly` or the
-DOM is unavailable, for the reasons in the first paragraph.
-
-`pages/catalog.json` carries the reference table: `probes` describes the 63 probes,
-`safari` and `safariIos` each hold 51 rows with `version`, `webkit`, `releaseDate`,
-`status` and a `features` map. Adjacent versions with identical feature vectors are
-compressed into one segment before matching, which is why an exact hit usually
-names a range rather than a single version.
-
-The probe set was checked against a real device: an iPad Pro on iPadOS 16.1 ran the
-63 probes inside `JavaScriptCore` directly, and the 35 probes that do not need DOM
-APIs matched the iOS 16.0 through 16.3 rows with zero differences. iOS 15.6 differs
-by one probe (`toSorted`), iOS 16.4 by four.
-
-The macOS column comes from `pages/macos-availability.json`, which is transcribed
-by hand from the Safari release notes on `developer.apple.com` and quoted verbatim.
-One Safari version ships on up to three macOS majors at once (Safari 16.1 covers Big
-Sur, Monterey and Ventura), so the column lists platforms instead of a range.
-
-## Troubleshooting
-
-### iOS 16.1 required cherry-picks
-
-When building `releases/Apple/Safari-16.1-iOS-16.1` for iOS device, apply these 4 commits first:
+For `releases/Apple/Safari-16.1-iOS-16.1`, apply four cherry-picks first:
 
 ```bash
 git cherry-pick --no-gpg-sign \
@@ -232,41 +91,387 @@ b594a5e7e91a \
 d09b8b302cad
 ```
 
-### Patch Xcode SDK
-
-If build fails with `'objc/objc-runtime.h' file not found`, run:
+For every other ref, apply the patches the CI section describes, or the worktree dump for the 16.x
+tags. Then build, as root or with administrator rights:
 
 ```bash
-sudo Tools/Scripts/configure-xcode-for-embedded-development
+Tools/Scripts/build-webkit --ios-device --release --use-ccache \
+WK_USE_CCACHE=YES \
+ARCHS='arm64 arm64e' \
+ONLY_ACTIVE_ARCH=NO \
+GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+OTHER_CFLAGS='$(inherited) -Wno-error' \
+OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error'
 ```
 
-A build against tag `Safari-18.3.1-iOS-18.3.2` also hits that error when `IPHONEOS_DEPLOYMENT_TARGET`
-is below 17, because `Configurations/WebKitProjectPaths.xcconfig:98` names the additions-SDK directory
-after the deployment target's major version and `WebKitLibraries/SDKs` only ships
-`iphoneos17.0-additions.sdk` and `iphoneos18.0-additions.sdk`. See the `Link the additions SDK the
-deployment target derives` step in `.github/workflows/build-webkit.yml`.
+`$(inherited)` is not optional in the two flag variables. Products land in
+`WebKitBuild/Release-iphoneos`. Do not pass `--only-webkit`: it breaks the dependency order and
+leaves generated sources unfinished.
 
-### Build parallelism
+### Additions SDK
 
-If you want to increase compile/build parallelism globally in Xcode, run:
+`WebKitLibraries/SDKs` belongs to the WebKit checkout, not to this repository.
+`Configurations/WebKitProjectPaths.xcconfig:98` names the additions-SDK directory after the
+deployment target's major version, so `IPHONEOS_DEPLOYMENT_TARGET=16.1` asks for
+`WebKitLibraries/SDKs/iphoneos16.0-additions.sdk`. No tag ships that directory, and the miss is not
+an error: `xcodebuild` prints `warning: can't find additional SDK`, no `-isystem` reaches the
+compiler, and the build dies in `Source/JavaScriptCore/API/JSWrapperMap.h:28` on
+`<objc/objc-runtime.h>`.
+
+Which trees exist depends on the ref. `Safari-18.3.1-iOS-18.3.2` carries `iphoneos17.0-additions.sdk`
+and `iphoneos18.0-additions.sdk`; the 626 tree carries `iphoneos26.0-additions.sdk` and
+`iphoneos27.0-additions.sdk` and nothing older. The 18.x trees include `usr/local/include` and the
+objc headers, so they can stand in under another name; the 26.0 and 27.0 trees hold
+`SDKSettings.plist`, two xcfilelists and `System/Library/PrivateFrameworks/*.tbd` only, and are used
+under their own name.
+
+A local build therefore links the additions tree the checkout ships under the name the deployment
+target derives — for an 18.3.1 checkout:
+
+```bash
+ln -s iphoneos18.0-additions.sdk WebKitLibraries/SDKs/iphoneos16.0-additions.sdk
+```
+
+The workflow does this itself in the runner's clone, after picking the highest numbered tree the
+checkout carries unless `additions_sdk_tree` names one. A 27.0 tree additionally declares
+`MacOSX27.0.sdk`, which Xcode 27.2 does not ship; `scripts/provide-macos-sdk-for-additions-tree.sh`
+reads that name from `SymlinkedHeaders.xcfilelist` and adds a same-named symlink, without which the
+`Symlink public SDK headers` phase fails with `FileNotFoundError`.
+
+## Install on a device
+
+1. The 18.3 frameworks as a deb. `scripts/package-webkit-device-deb.sh --rootless` packs a build into
+   `com.82flex.custom-webkit`: the frameworks under `Library/Frameworks` inside the jailbreak root, the
+   dylibs under `usr/lib`, with load paths rewritten to `@rpath/<Name>.framework/<Name>` plus the two
+   `LC_RPATH` entries that resolve them inside the install prefix. Absolute paths would keep dyld on
+   the shared cache, so the rewrite is what makes the package load its own copies. The same script
+   refuses to package when the three source literals for the override directory disagree: the one in
+   `scripts/install-webkit-override.sh`, the one in `dopamine-basebin/0001-systemhook-set-search-paths.patch`
+   and the one in `patches/ios18-public-sdk-xpc-main.patch`.
+2. The override package. `packaging/build-override-deb.sh` builds
+   `net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb` into `artifacts/`: the `BrowserEngineCore`
+   shim whose `be_memory_inline_jit_*` symbols make JavaScriptCore use the comm page switch and
+   therefore allow JIT and WebAssembly, five framework symlinks into the framework package's
+   directories, the settings pane, a `LaunchDaemon`, and the status tool at
+   `/var/jb/usr/libexec/sunoaki/webkit-override-status`. It depends on `firmware (>= 16.0)` and on an
+   installed 18.3 framework package.
+
+```bash
+bash packaging/build-override-deb.sh
+bash packaging/test-override-deb.sh    # cases 0, 1, 2, 3, 3b, 4, 5, 6 in an isolated root; must end "失败 0 项"
+scp artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb mobile@<device>:/tmp/
+ssh mobile@<device> 'sudo dpkg -i /tmp/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb'
+```
+
+`postinst` creates `/var/jb/Library/WebKitOverride/usr/lib` and links the two dylibs into it; the five
+framework entries the deb installs are relative symlinks to `../Frameworks/<name>.framework`, so the
+override directory stays one set of bytes with the framework package. `scripts/install-webkit-override.sh`
+does the other thing, a full copy of each framework directory, for a device where the package is not
+installed; it reads only from the two installed directories and writes only inside the override
+directory.
+
+The package takes effect at once, with no reboot and no re-jailbreak. It writes two keys in
+`/var/jb/basebin/config.plist`, which `launchdhook` reads at every process spawn:
+
+| Key | Override off | Override on |
+| --- | --- | --- |
+| `DisableJBFrameworkPath` | `true` | `false` |
+| `UISearchPathProcesses` | empty array | about 400 absolute paths, `/var` and `/private/var` spellings of every installed app |
+
+`systemhook` injects the search path only into the helpers listed in `WebKitHelperProcesses`, which
+the same package writes with the four WebKit helper paths. Every app is enabled by default; an empty
+list means every app falls back to 16.1, and so does the master switch, and neither moves or deletes a
+file. A change applies to the next spawn: an app that is already running keeps the framework it
+loaded.
+
+The settings pane is at **Settings → WebKit 覆盖**, with a master switch, a Polyfills row, and one row
+per application. `postinst` records a baseline of `config.plist` and of the Polyfills key in
+`com.apple.UIKit.plist`; `dpkg -r` restores both, and `dpkg --purge` in addition deletes the baseline
+directory and the two preference files. Both also delete `/var/jb/Library/WebKitOverride`, so
+reinstalling the package is what puts the override back.
+
+## Verify the replacement
+
+On the device:
+
+```bash
+sudo /var/jb/usr/libexec/sunoaki/webkit-override-status   # master switch, run state, both keys, list size, per-app hits
+sh /var/mobile/check-webkit-override.sh                   # read-only; size, mtime and arm64e for each of the seven files
+```
+
+`check-webkit-override.sh` needs no root and exits 0 only when all seven files are present and carry
+an arm64e slice, so it can gate a scripted install.
+
+That a process actually received the search path is a separate question, and the only honest reading
+is its environment. `scripts/inspect-process-env.py <pid>` prints the real `envp` entries beginning
+with `DYLD` or `__XPC_`, and `--check` counts the bare and `__XPC_`-prefixed spellings separately: an
+app launched by `runningboardd` carries only the prefixed one, and `launchctl print` shows its domain
+environment rather than its process environment. `scripts/probe-webkit-override-endpoints.sh` runs the
+seven-step endpoint experiment over `ssh`, bracketing every step with a CrashReporter listing so a
+report is attributed to the step that produced it; a new report in namespace `DYLD` or `PAC_EXCEPTION`
+marks that step INVALID, because the process died before it could ask launchd for anything.
+
+For the two 16.x worktree dumps, the User-Agent alone is enough: open
+`https://httpbin.org/user-agent` in any `WKWebView` host and look for `WKDebugUA/1.0`. A build from
+the incremental patch set has no such marker; use the commands above.
+
+A device measurement on 2026-12-07: Chrome and WeChat load the 18.3 tree in both their UI process and
+their WebContent helpers and stay up; a Chrome UI process held two framework generations at once and
+had been running for 58 minutes.
+
+### Version range probe site
+
+`pages/` holds a static site that fingerprints a running engine and maps the result to a Safari / iOS
+/ iPadOS range. It ships 51 Safari versions and 51 iOS versions from 9 to 27.3, and 63 runtime probes
+across JS, WebAssembly and DOM APIs; feature data comes from `@mdn/browser-compat-data` 8.1.12.
+
+```bash
+bash packaging/publish-pages.sh                                # dry run: prints the orphan commit sha
+PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push    # force-pushes that commit to gh-pages
+```
+
+The script takes the remote name from `PAGES_REMOTE` (default `origin`). This repository's `origin` is
+an HTTPS URL without workflow scope, so pushing there fails; publish through the `sshpush` SSH remote
+as shown. `pages/catalog.json` carries the reference table: `probes` describes the 63 probes, `safari`
+and `safariIos` each hold 51 rows with `version`, `webkit`, `releaseDate`, `status` and a `features`
+map, and adjacent versions with identical feature vectors are compressed into one segment before
+matching, which is why an exact hit usually names a range.
+
+Every probe reports `true`, `false` or `null`. `null` means the probe could not run — it needs
+`document`, or an engine constructor to build the object under test — so no reading is possible, and a
+`null` is skipped on both sides of the comparison rather than folded to `false`. An object the engine
+simply lacks is a reading and reports `false`. Only `intlSupportedValuesOf` and `durationFormat` record
+`null` when an engine global is absent: both go through `guarded`, which records `null` when `Intl`
+does not exist. The WASM probes and `cssPositionTry` also record `null` without `WebAssembly` or the
+DOM.
+
+The probe set was checked against a real device: an iPad Pro on iPadOS 16.1 ran all 63 probes inside
+`JavaScriptCore`, and the 35 that need no DOM API matched the iOS 16.0 through 16.3 rows with zero
+differences. iOS 15.6 differs by one probe (`toSorted`), iOS 16.4 by four. The macOS column comes from
+`pages/macos-availability.json`, transcribed by hand from the Safari release notes on
+`developer.apple.com`; one Safari version ships on up to three macOS majors at once, so that column
+lists platforms rather than a range.
+
+## CI
+
+[`build-webkit.yml`](.github/workflows/build-webkit.yml) is dispatch-only and takes five inputs.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `webkit_ref` | `releases/Apple/Safari-18.3.1-iOS-18.3.2` | Tag or branch to build; leave empty when `webkit_commit` is set |
+| `webkit_commit` | empty | 40-character lowercase sha to build instead of a ref |
+| `additions_sdk_tree` | empty | Directory name under `WebKitLibraries/SDKs`; empty picks the highest numbered tree the checkout carries |
+| `apply_patch` | `true` | Apply `patches/*.patch`; a 16.x tag needs its worktree dump instead and this must be `false` |
+| `xcode` | `Xcode_16.4` | App bundle name |
+
+`runs-on` follows the `xcode` input: a value starting with `Xcode_27` selects the `xcode-27` runner,
+anything else `macos-15`. No image carries every bundle: `macos-15` has Xcode 16.0–16.4 and 26.0.1–26.3,
+`xcode-27` has 27.0–27.2 and nothing older. A bundle the image lacks fails at `Select Xcode`. The job
+ceiling is 360 minutes; `WK_BUILD_DEPLOYMENT_TARGET` is `16.1` and `WK_BUILD_ARCH` is `arm64e`.
+
+For the 626 tree the combination is `webkit_ref` empty, `webkit_commit=2c78fb2b073dfc40602c0080f4707063b543b8d0`,
+`xcode=Xcode_27.2`, `additions_sdk_tree=iphoneos27.0-additions.sdk`, `apply_patch=true`. The probe
+workflow [`build-jsc-27-probe.yml`](.github/workflows/build-jsc-27-probe.yml) builds only the
+JavaScriptCore scheme at the same commit and deployment target, which exercises the compiler and SDK
+side of a 27.x port without the full WebKit target set.
+
+A run produces the `webkit-rootless-deb` artifact with `webkit-rootless.deb` and
+`webkit-rootless.build-info`; the build info records the archive SHA-256, the WebKit and workflow
+revisions and the build inputs, and the upload uses the exact archive that passed the package checks.
+Those checks require every slice of each required framework and `libwebrtc.dylib` to be a Mach-O
+dynamic library, and reject symlinks among the required files and their parent directories.
+
+Gates worth knowing before changing a patch, in the order a run meets them:
+
+- `Refuse a build that would ship XPC services iOS never selects` — the service bundle identifiers of
+  a ref whose `PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]` carries a `.Service` suffix.
+- `Link the additions SDK the deployment target derives` and `Provide the macOS SDK the additions tree
+  names` — the two symlinks described under `Additions SDK`.
+- `Decide whether the ref needs the message number translation` — answers 1 for any 40-character sha
+  and for an 18.3 tag, 0 otherwise.
+- `Apply worktree patch` — applies each patch, or skips it where a checkout-derived flag says the ref
+  needs nothing. A patch that stops applying on a ref that needs it stops the run with
+  `REQUIRED PATCH DOES NOT APPLY`; a name no `case` registers stops it with
+  `UNREGISTERED PATCH DOES NOT APPLY`; `webkit_iOS_16.*` dumps skip by design. After the loop it
+  checks that every declared `new file mode` exists on disk, that `translateOutgoingMessageName` is in
+  `Encoder.cpp`, that both ASC guard checkers exit 0 on the patched files, and that every include the
+  patches add resolves under `WebKit/Source` or `DerivedSources-output.xcfilelist`.
+- `Refuse a build that ships 18.3 without the message number translation` — carries no `apply_patch`
+  condition, so on such a ref `apply_patch=false` fails instead of quietly shipping a deb that leaves
+  every page blank under 16.1.
+- One checker per runtime gate: `Check that the translation switch sits on one guarded connection and
+  nowhere else`, `Refuse a build that ships a WebCore which cannot dlopen`, `Check the PAL Swift
+  include paths expand at the shipped deployment target`, `Check the ExtensionKit exclusion follows
+  the deployment-target switch`, `Check every corecrypto curve25519 symbol resolves at 16.1`, `Check
+  every WebKitSwift text-extraction type is gated for the types it references`, `Check the iOS 17
+  trait API is unreachable from the 16.1 build`, `Check the iOS 17 proxy configuration write is behind
+  a runtime guard`, then `Assert iOS 16.1 deployment gates` over the built images.
+
+## Patches
+
+`patches/` holds 30 files: 28 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
+from the checkout says the ref needs nothing from it.
+
+`ios16-*` — 9 patches for the runtime differences a 16.1 UI process causes:
+
+| Patch | Fault it prevents |
+| --- | --- |
+| `ios16-asc-presenter-login-choice-guards` | 16.x `AuthenticationServicesCore` implements the `identifier:` login-choice initializers only; the unguarded `userHandle:` send raises `doesNotRecognizeSelector:` in the UI process |
+| `ios16-asc-publickeycredential-selector-guards` | same for `setClientDataJSON:`, the six-argument `clientDataJSON:` assertion initializer and `setWindowSceneIdentifier:`, where 16.x has the `clientDataHash:` forms |
+| `ios16-corecrypto-curve25519-inline` | keeps WebCore from referencing `cccurve25519_make_*` externally, which 16.1 does not export and which makes the WebCore image fail to `dlopen` with `Symbol not found` |
+| `ios16-extensionkit-termination-compile-fix` | widens the `terminateWithReason` declaration to `#if !USE(EXTENSIONKIT)` so the watchdog compiles when the flag is 0; 626 only, skipped on 18.3.1 |
+| `ios16-ipc-message-number-translation` | the cross-generation message renumbering described above |
+| `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
+| `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
+| `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
+| `ios16-xpc-service-bundle-identifier` | drops the `.Service` suffix from the three service bundle identifiers, without which launchd never selects the service the UI process asks for |
+
+`ios18-public-sdk-*` — 17 patches for building an 18.3 or 626 tree against the public SDK at deployment
+target 16.1:
+
+| Patch | Fault it prevents |
+| --- | --- |
+| `ios18-public-sdk-avplayerlayer-metrics` | `LocalSampleBufferDisplayLayer` and the AVFoundation metrics API do not exist at 16.1 |
+| `ios18-public-sdk-daemon-xpc-activity` | `DaemonUtilities.mm` uses `xpc_activity`, which is macOS-only; the iOS side becomes a no-op |
+| `ios18-public-sdk-extensionkit-extension-exclusion` | excludes the ExtensionKit extension sources under the public SDK |
+| `ios18-public-sdk-iosurface-memory-ledger-tags` | SDK 17.4 and later already declare the same enum, so the local typedef redefines it |
+| `ios18-public-sdk-libpas-ulock-flags` | `os_unfair_lock_lock_with_flags` is not public at 16.1, so libpas pins `PAS_USE_ULOCK_FLAGS_API 0` |
+| `ios18-public-sdk-mediaplayermetrics` | the MediaSource metrics path has no 16.1 answer and returns `nullopt` |
+| `ios18-public-sdk-networkcontext-property` | `CFNetworkSPI.h` gates the `_networkContext` declaration on the maximum SDK and the consumer on the minimum; the patch declares it |
+| `ios18-public-sdk-pal-swift-include-paths` | restores the `pal/` and `PAL/pal` include paths that the `_IOS_BEFORE_17` branch drops |
+| `ios18-public-sdk-processlauncher-xpc-pid` | the public SDK does not declare `xpc_connection_get_pid`; the pid comes back through the helper's reply and reads 0 when absent, which the `ProcessAssertion` path already handles |
+| `ios18-public-sdk-remoteinspector` | `xpc_connection_create_mach_service` is unavailable, so the call logs instead |
+| `ios18-public-sdk-restricted-opener-domains` | `RestrictedOpenerDomainsController` exists only from iOS 18.0; the code moves behind `ENABLE(ADVANCED_PRIVACY_PROTECTIONS)` |
+| `ios18-public-sdk-text-extraction-availability` | `WKTextExtractionItem.swift` needs `@available(iOS 17.0)` |
+| `ios18-public-sdk-videoperformancemetrics` | `VideoMediaSampleRenderer` metrics are empty on iOS |
+| `ios18-public-sdk-webpushd-and-daemon-entry` | the `PCMDaemonEntryPoint` and `PushClientConnection` mach services are macOS-only |
+| `ios18-public-sdk-webpushtool-mach-service` | the same for `WebPushToolConnection` |
+| `ios18-public-sdk-xpc-main` | adds `WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride` and the rpath to `BaseXPCService.xcconfig`, so the helpers read the override directory too |
+| `ios18-public-sdk-xpc-pid-and-mach-service` | `ConnectionCocoa` and `DaemonConnectionCocoa` return 0 for the pid and mach service on iOS |
+
+`ios18-xpc-*` — 2 patches for the registered-port helper launch, without which JavaScriptCore dies as
+soon as it writes its first JIT page: `ios18-xpc-registered-port-helper` is the helper-side client,
+bootstrap reply and timeout logging; `ios18-xpc-registered-port-ui` is `launchWithRegisteredPort` on
+the UI side, using `posix_spawnattr_set_registered_ports_np` and marking the helper debugged. Both are
+generated against the 626 tree, and the apply loop has no `case` for this family.
+
+The two worktree dumps, `webkit_iOS_16.3.1-worktree-20260412-004539.patch` and
+`webkit_iOS_16.4.1-worktree-20260411-143740.patch`, are snapshots of a whole working tree and match
+only their own tag. The apply loop skips them by name, which is why a build from one sets
+`apply_patch=false`.
+
+`dopamine-basebin/` holds five patches to Dopamine's `BaseBin`, built by
+[`basebin-build.yml`](.github/workflows/basebin-build.yml) from a `dopamine_ref` and a space-separated
+patch list: `0001-dyldhook-allow-framework-override` and `0004-systemhook-allow-ui-override` let dyld
+accept a framework tree outside the shared cache, `0001-systemhook-set-search-paths` and
+`0002-systemhook-limit-search-paths-to-webkit-helpers` hand the search path to the processes named in
+`config.plist`, and `0003-launchdhook-mark-webkit-helpers-debugged` marks the helpers debugged.
+
+## Documentation
+
+`docs/` holds 30 records, grouped by what they answer.
+
+Using and installing the override (5):
+
+- [`webkit-override.md`](docs/webkit-override.md) — what the package does, the settings pane, and the
+  keys it writes.
+- [`webkit-override-agent.md`](docs/webkit-override-agent.md) — step-by-step runbook with a pass/fail
+  criterion per step.
+- [`webkit-override-install.md`](docs/webkit-override-install.md) — install manual for a fresh device.
+- [`rootless-deb-override-invariant.md`](docs/rootless-deb-override-invariant.md) — the three source
+  literals that must all resolve to `/var/jb/Library/WebKitOverride`.
+- [`device-deb-helper-spawn-check.md`](docs/device-deb-helper-spawn-check.md) — scanning a packaged
+  binary for the helper-spawn markers before installing it.
+
+The whole-18.3 route (5):
+
+- [`ios16-whole-18.3-deployment-path.md`](docs/ios16-whole-18.3-deployment-path.md) — replacing all
+  seven images with 18.3, each claim marked proven, disproved or untested.
+- [`ios16-branch-a-deployment-path.md`](docs/ios16-branch-a-deployment-path.md) — what to do after the
+  endpoint probe answers (A), and where (A) and (B) merge.
+- [`ios16-override-path-alignment.md`](docs/ios16-override-path-alignment.md) — which `WebKit` a helper
+  loads when the `.xpc` and basebin name different directories.
+- [`ios16-next-build-go-no-go.md`](docs/ios16-next-build-go-no-go.md) — the decision book for the next
+  build.
+- [`ios16-translation-payload-gaps.md`](docs/ios16-translation-payload-gaps.md) — what remains after
+  the translation layer, checked section by section.
+
+IPC and XPC (8):
+
+- [`ios16-ipc-layer-audit.md`](docs/ios16-ipc-layer-audit.md) — why a 16.1 UI process and an 18.3
+  helper terminate on the first message.
+- [`ios16-ipc-message-number-translation.md`](docs/ios16-ipc-message-number-translation.md) — the design
+  of the renumbering layer and where its one hook may live.
+- [`ios16-bootstrap-contract.md`](docs/ios16-bootstrap-contract.md) — key-by-key comparison of the
+  bootstrap message both generations read.
+- [`ios16-all-18.3-xpc-endpoint-audit.md`](docs/ios16-all-18.3-xpc-endpoint-audit.md) — why the four
+  WebKit endpoints leave the per-pid domain, and the minimal fix list.
+- [`ios16-xpc-listener-artifact-verification.md`](docs/ios16-xpc-listener-artifact-verification.md) —
+  whether the listener patch reached a shipped deb, read from the binary.
+- [`ios16-launchd-xpc-resolution-gap.md`](docs/ios16-launchd-xpc-resolution-gap.md) — why an app's own
+  `XPCServices` resolves and one under `/var/jb` does not.
+- [`ios16-override-endpoint-probe.md`](docs/ios16-override-endpoint-probe.md) — the probe script's two
+  verdicts and the meaning of each step.
+- [`ios16-webprocess-creation-parameters-diff.md`](docs/ios16-webprocess-creation-parameters-diff.md) —
+  16.1 versus 18.3 `WebProcessCreationParameters`, against a `PAC_EXCEPTION` crash.
+
+dyld, basebin and the load chain (7):
+
+- [`ios16-dyld-identity-and-load-conditions.md`](docs/ios16-dyld-identity-and-load-conditions.md) —
+  dyld's identity test and the two conditions that decide whether a `/var/jb` image loads.
+- [`ios16-framework-load-chain.md`](docs/ios16-framework-load-chain.md) — the dependency edges between
+  the seven 18.3 images, measured one by one.
+- [`ios16-webkit-chain-uuid-read-through-the-preboot-symlink.md`](docs/ios16-webkit-chain-uuid-read-through-the-preboot-symlink.md)
+  — why a seven-step chain reported `loaded=true` with empty uuids.
+- [`ios16-patched-dyld-install-and-verify.md`](docs/ios16-patched-dyld-install-and-verify.md) —
+  installing a dyld carrying the two hooks, reversibly.
+- [`ios16-basebin-dyld-signature-25600.md`](docs/ios16-basebin-dyld-signature-25600.md) — where the
+  25600-byte signature body of `gen/dyld` comes from.
+- [`ios16-basebin-helper-decouple-20261207.md`](docs/ios16-basebin-helper-decouple-20261207.md) — why
+  the helper list stopped being derived from path shape.
+- [`dopamine-basebin-webkit-override.md`](docs/dopamine-basebin-webkit-override.md) — what the two
+  `BaseBin` hooks change, with build, install, rollback and the reason the route is closed.
+
+Runtime dependencies and API surface (4):
+
+- [`ios16-runtime-dependency-audit.md`](docs/ios16-runtime-dependency-audit.md) — every dylib the five
+  shipped binaries load, and which of them 16.1 has.
+- [`ios16-host-api-availability.md`](docs/ios16-host-api-availability.md) — the `WKWebView` selectors
+  host apps send that 18.3 no longer implements.
+- [`ios17-api-audit.md`](docs/ios17-api-audit.md) — ObjC messages above iOS 16.1 in a shipped deb,
+  from compiler diagnostics and disassembly.
+- [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
+  dependency paths and where each one fails today.
+
+Building (1):
+
+- [`ios16-ccache-cross-run-reuse.md`](docs/ios16-ccache-cross-run-reuse.md) — why ccache looks like it
+  never hits across runs, and how the cache layers.
+
+## Known limitations and troubleshooting
+
+- The two ASC guard patches are anchored on the 626 tree, which spells the soft-link class getters
+  differently. A dispatch on the default `Safari-18.3.1-iOS-18.3.2` ref stops in
+  `Apply worktree patch` with `REQUIRED PATCH DOES NOT APPLY` on the first of them. Behind it,
+  `ios18-xpc-registered-port-helper` also stops applying there, and no `case` in the loop registers
+  the `ios18-xpc-*` family, so that one reports `UNREGISTERED PATCH DOES NOT APPLY`. Re-anchoring the
+  ASC pair, or retiring that default, is an open decision.
+- With the override active, Safari's share sheet stops working. The failure is recorded in
+  [`docs/webkit-override.md`](docs/webkit-override.md).
+- Turning on the Polyfills row for `http`/`https` crashes Safari on 18.3, which is why it ships off.
+- Dopamine deletes the whole `/var/jb/basebin` tree on every jailbreak and rebuilds it, so a patched
+  basebin does not survive one. `tools/basebin-persist/` restores three files from a copy the
+  jailbreak never touches, once per boot; `tools/basebin-restore/` rebuilds `gen/dyld` the way
+  `basebin_generate_internal()` does; `tools/basebin-resign/` reproduces the 25600-byte signature
+  body, which `ldid -S` does not (it produces about 7744).
+- `'objc/objc-runtime.h' file not found` without an additions-SDK warning usually means Xcode lacks
+  the embedded-development headers: run `sudo Tools/Scripts/configure-xcode-for-embedded-development`.
+- Build parallelism is a global Xcode setting and reaches only Xcode-driven builds:
 
 ```bash
 defaults write com.apple.dt.Xcode IDEBuildOperationMaxNumberOfConcurrentCompileTasks 48
 defaults write com.apple.Xcode PBXNumberOfParallelBuildSubtasks 48
 ```
 
-What they do:
-
-- `IDEBuildOperationMaxNumberOfConcurrentCompileTasks`: controls the max number of concurrent compile tasks.
-- `PBXNumberOfParallelBuildSubtasks`: controls the number of parallel PBX build subtasks in the build graph.
-
-Notes:
-
-- These are global user defaults and affect Xcode-driven builds on this machine.
-- Restart Xcode after changing these values.
-- To restore defaults:
-
-```bash
-defaults delete com.apple.dt.Xcode IDEBuildOperationMaxNumberOfConcurrentCompileTasks
-defaults delete com.apple.Xcode PBXNumberOfParallelBuildSubtasks
-```
+  Restart Xcode afterwards, and restore with `defaults delete` on the same two keys.
