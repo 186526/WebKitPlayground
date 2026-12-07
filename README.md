@@ -351,7 +351,7 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 32 files: 30 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 33 files: 31 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
