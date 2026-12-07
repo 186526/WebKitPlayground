@@ -1,0 +1,58 @@
+diff --git a/Source/WebKit/Platform/cocoa/XPCUtilities.h b/Source/WebKit/Platform/cocoa/XPCUtilities.h
+index d7a132e..54ed20a 100644
+--- a/Source/WebKit/Platform/cocoa/XPCUtilities.h
++++ b/Source/WebKit/Platform/cocoa/XPCUtilities.h
+@@ -39,7 +39,10 @@ enum class ReasonCode : uint64_t {
+     MessageCheckKilled,
+ };
+ 
+-#if !USE(EXTENSIONKIT_PROCESS_TERMINATION)
++// Callers guard this on !USE(EXTENSIONKIT), and the watchdog in AuxiliaryProcessProxyCocoa.mm
++// takes its xpc_connection arm whenever ExtensionKit is off, so the declaration has to cover
++// that case too; USE(EXTENSIONKIT_PROCESS_TERMINATION) alone is 1 for every iOS build here.
++#if !USE(EXTENSIONKIT) || !USE(EXTENSIONKIT_PROCESS_TERMINATION)
+ void terminateWithReason(xpc_connection_t, ReasonCode, const char* reason, std::optional<IPC::MessageName> invalidMessageName = std::nullopt);
+ #endif
+ 
+diff --git a/Source/WebKit/Platform/cocoa/XPCUtilities.mm b/Source/WebKit/Platform/cocoa/XPCUtilities.mm
+index 74590c0..631f3ca 100644
+--- a/Source/WebKit/Platform/cocoa/XPCUtilities.mm
++++ b/Source/WebKit/Platform/cocoa/XPCUtilities.mm
+@@ -30,7 +30,10 @@
+ 
+ namespace WebKit {
+ 
+-#if !USE(EXTENSIONKIT_PROCESS_TERMINATION)
++// Same widening as the declaration in XPCUtilities.h: callers guard on !USE(EXTENSIONKIT),
++// so the definition has to exist whenever ExtensionKit is off, not only when
++// USE(EXTENSIONKIT_PROCESS_TERMINATION) is 0.
++#if !USE(EXTENSIONKIT) || !USE(EXTENSIONKIT_PROCESS_TERMINATION)
+ void terminateWithReason(xpc_connection_t connection, ReasonCode reasonCode, const char* reason, std::optional<IPC::MessageName> invalidMessageName)
+ {
+     if (!connection)
+@@ -58,6 +61,6 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+     xpc_connection_kill(connection, SIGKILL);
+ ALLOW_DEPRECATED_DECLARATIONS_END
+ }
+-#endif // !USE(EXTENSIONKIT_PROCESS_TERMINATION)
++#endif // !USE(EXTENSIONKIT) || !USE(EXTENSIONKIT_PROCESS_TERMINATION)
+ 
+ }
+diff --git a/Source/WebKit/UIProcess/Cocoa/AuxiliaryProcessProxyCocoa.mm b/Source/WebKit/UIProcess/Cocoa/AuxiliaryProcessProxyCocoa.mm
+index 83d9a4d..8b06042 100644
+--- a/Source/WebKit/UIProcess/Cocoa/AuxiliaryProcessProxyCocoa.mm
++++ b/Source/WebKit/UIProcess/Cocoa/AuxiliaryProcessProxyCocoa.mm
+@@ -101,7 +101,12 @@ void AuxiliaryProcessProxy::platformStartConnectionTerminationWatchdog()
+     // If 30s is insufficient for any outstanding activity to complete cleanly, then it will be killed.
+     static constexpr ASCIILiteral reason = "XPCConnectionTerminationWatchdog"_s;
+ 
+-#if USE(EXTENSIONKIT_PROCESS_TERMINATION)
++    // USE(EXTENSIONKIT_PROCESS_TERMINATION) is 1 for every iOS build in this tree, while the
++    // workflow links ExtensionKit out with -DUSE_EXTENSIONKIT=0. The ExtensionKit arm calls the
++    // extensionProcess accessor and the five-argument ProcessAndUIAssertion::create, and both
++    // exist only under USE(EXTENSIONKIT), so require that macro here and fall back to the
++    // xpc_connection arm when ExtensionKit is off.
++#if USE(EXTENSIONKIT) && USE(EXTENSIONKIT_PROCESS_TERMINATION)
+     auto maybeExtensionProcess = extensionProcess();
+     if (!maybeExtensionProcess)
+         return;
