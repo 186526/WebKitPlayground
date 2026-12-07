@@ -456,7 +456,7 @@ if (RefPtr pageClient = webPageProxy->pageClient())
 
 ### 18.3.1 路径上还有别的阻塞项
 
-按文件名顺序在干净的 18.3.1 副本上串行应用全部 30 个补丁，25 个应用成功。被拒绝的五个里，三个是设计上跳过的（`ios16-extensionkit-termination-compile-fix.patch` 与两个 `webkit_iOS_16.*` worktree dump），剩下两个就是本节的两个补丁。
+按文件名顺序在干净的 18.3.1 副本上串行应用全部 30 个补丁，24 个应用成功。被拒绝的六个是本节的两个补丁、`ios16-ipc-message-number-translation.patch`（下一段单独说明）、`ios16-extensionkit-termination-compile-fix.patch` 与两个 `webkit_iOS_16.*` worktree dump；后三个是设计上跳过的，本节这两个补丁由本任务处理，IPC 补丁由另一个任务处理。
 
 `patches/ios16-ipc-message-number-translation.patch` 在 626 上返回 0，在 18.3.1 上有 8 处拒绝：`Source/WebKit/Platform/IPC/Connection.cpp:30`、`Decoder.h:89`、`Encoder.cpp:28`、`Encoder.h:94`、`cocoa/ConnectionCocoa.mm:31`、`Shared/AuxiliaryProcess.cpp:31`、`Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm:94`、`WebKit.xcodeproj/project.pbxproj:11141`。在它修好之前，18.3.1 树到不了 `Build` 阶段。换句话说，当前唯一能构建的跨代路径是 626。
 
