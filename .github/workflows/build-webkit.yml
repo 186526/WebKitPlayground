@@ -4,9 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       webkit_ref:
-        description: 'WebKit tag or branch to build'
-        required: true
+        description: 'WebKit tag or branch to build; leave empty when webkit_commit is set'
+        required: false
         default: 'releases/Apple/Safari-18.3.1-iOS-18.3.2'
+      webkit_commit:
+        description: 'WebKit commit sha to build instead of a tag or branch; leave webkit_ref empty when set'
+        required: false
+        default: ''
+      additions_sdk_tree:
+        description: 'additions SDK directory name under WebKitLibraries/SDKs; empty keeps iphoneos18.0-additions.sdk'
+        required: false
+        default: ''
       apply_patch:
         description: 'Apply the worktree patches (required for the 18.3 ref; 16.x tags need their own worktree dumps)'
         required: true
@@ -43,7 +51,9 @@ jobs:
       # change leave the pre-build assertion checking a path the build no longer reads.
       WK_BUILD_DEPLOYMENT_TARGET: '16.1'
       WK_BUILD_ARCH: arm64e
-      WK_CCACHE_KEY: ccache-${{ inputs.webkit_ref }}-${{ inputs.xcode }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # The fetch step accepts either a tag/branch or a commit sha, so the resolved identity is
+      # not known until that step runs; the cache key only needs to be stable per run.
+      WK_CCACHE_KEY: ccache-${{ inputs.webkit_commit || inputs.webkit_ref }}-${{ inputs.xcode }}-${{ github.run_id }}-${{ github.run_attempt }}
       # patches/ios18-public-sdk-extensionkit-extension-exclusion.patch makes BaseExtension.xcconfig
       # read this switch and, when it is YES, exclude every source and blank the bridging header of
       # the four ExtensionKit targets (WebContentExtension, WebContentCaptivePortalExtension,
@@ -148,21 +158,65 @@ jobs:
           path: ~/.ccache
           key: ${{ env.WK_CCACHE_KEY }}
           restore-keys: |
-            ccache-${{ inputs.webkit_ref }}-${{ inputs.xcode }}-
-            ccache-${{ inputs.webkit_ref }}-
+            ccache-${{ inputs.webkit_commit || inputs.webkit_ref }}-${{ inputs.xcode }}-
+            ccache-${{ inputs.webkit_commit || inputs.webkit_ref }}-
 
       - name: Fetch WebKit source
         id: webkit-source
         env:
           WEBKIT_REF: ${{ inputs.webkit_ref }}
+          WEBKIT_COMMIT_INPUT: ${{ inputs.webkit_commit }}
         run: |
           set -euo pipefail
-          time git clone --depth 1 --single-branch \
-            --branch "$WEBKIT_REF" \
-            https://github.com/WebKit/WebKit.git WebKit
-          cd WebKit
+          # Two ways in, and exactly one of them may be used. A tag or branch name is what
+          # `git clone --branch` takes, and the 18.3 ref still goes that way. A commit sha is
+          # not: --branch rejects an object id, and the 626 generation has no releases/Apple
+          # tag at all (the newest of all 295 tags is Safari-18.3.1-iOS-18.3.2), so that tree
+          # can only be named by commit. The sha path is the one the JSC probe already uses:
+          # init, add the remote, fetch the single object at depth 1, check out FETCH_HEAD.
+          if [ -n "$WEBKIT_REF" ] && [ -n "$WEBKIT_COMMIT_INPUT" ]; then
+            echo "::error::webkit_ref and webkit_commit are both set; leave webkit_ref empty to build a commit"
+            exit 1
+          fi
+          if [ -z "$WEBKIT_REF" ] && [ -z "$WEBKIT_COMMIT_INPUT" ]; then
+            echo "::error::neither webkit_ref nor webkit_commit is set, so there is no source to fetch"
+            exit 1
+          fi
+          if [ -n "$WEBKIT_COMMIT_INPUT" ]; then
+            # git fetch names an object id only at full length: an abbreviated sha is not a
+            # valid want for upload-pack and the fetch fails with "couldn't find remote ref"
+            # rather than resolving it, so a short input is refused here where the message
+            # says what to do.
+            if ! printf '%s' "$WEBKIT_COMMIT_INPUT" | grep -qE '^[0-9a-f]{40}$'; then
+              echo "::error::webkit_commit must be a full 40-character lowercase sha, not '${WEBKIT_COMMIT_INPUT}'"
+              exit 1
+            fi
+            git init WebKit
+            cd WebKit
+            git remote add origin https://github.com/WebKit/WebKit.git
+            git fetch --depth 1 origin "$WEBKIT_COMMIT_INPUT"
+            git checkout FETCH_HEAD
+            # HEAD has to be the commit the input names, so the build measures that tree and
+            # nothing else.
+            head_sha=$(git rev-parse HEAD)
+            if [ "$head_sha" != "$WEBKIT_COMMIT_INPUT" ]; then
+              echo "::error::checked out ${head_sha}, which is not the requested commit ${WEBKIT_COMMIT_INPUT}"
+              exit 1
+            fi
+            # Everything after this step reads one identity, the same way it read the tag before.
+            # For a commit the ref IS the resolved sha, so a message that names WEBKIT_REF names
+            # the commit the build actually used rather than an empty input.
+            resolved_ref="$head_sha"
+          else
+            time git clone --depth 1 --single-branch \
+              --branch "$WEBKIT_REF" \
+              https://github.com/WebKit/WebKit.git WebKit
+            cd WebKit
+            resolved_ref="$WEBKIT_REF"
+          fi
           commit=$(git rev-parse HEAD)
           printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+          printf 'ref=%s\n' "$resolved_ref" >> "$GITHUB_OUTPUT"
           git log -1 --format='%H %ad %s'
           grep -E '^(MAJOR|MINOR|TINY)_VERSION' Configurations/Version.xcconfig || \
             grep -E '^(MAJOR|MINOR|TINY)_VERSION' Source/WebKit/Configurations/Version.xcconfig || true
@@ -221,6 +275,8 @@ jobs:
           echo "${configurations} has no sdk=iphone* .Service gate at this ref, so this ref needs no patch"
 
       - name: Link the additions SDK the deployment target derives
+        env:
+          ADDITIONS_SDK_TREE_INPUT: ${{ inputs.additions_sdk_tree }}
         run: |
           set -euo pipefail
           # Configurations/WebKitProjectPaths.xcconfig:98 turns the deployment target into the
@@ -242,46 +298,111 @@ jobs:
           # 16.1 and keeps setting the shipped minos. The symlink below is the load-bearing fix: the
           # derived name then resolves for every target that reads WK_ADDITIONAL_SDKS, with no dependence
           # on build-setting precedence. It exists only in the runner's clone, never in the repository.
-          additions_tree=iphoneos18.0-additions.sdk
+          #
+          # The tree name is an input because the generations do not ship the same trees, and no single
+          # default names one that both carry. The 18.3 ref's SDKs directory holds iphoneos17.0 and
+          # iphoneos18.0; the 626 tree holds iphoneos26.0 and iphoneos27.0 and nothing older. An empty
+          # input therefore picks the highest iphoneos<major>.0-additions.sdk the checkout carries, which
+          # is iphoneos18.0-additions.sdk on the 18.3 ref -- the literal this step used before -- and
+          # iphoneos27.0-additions.sdk on 626. A ref whose SDKs directory has no such tree at all falls
+          # back to the 18.0 literal so the failure message still names the path that was expected.
           deployment_target=$WK_BUILD_DEPLOYMENT_TARGET
           derived_name="iphoneos${deployment_target%%.*}.0-additions.sdk"
           sdk_root="$GITHUB_WORKSPACE/WebKit/WebKitLibraries/SDKs"
+          additions_tree="$ADDITIONS_SDK_TREE_INPUT"
+          additions_origin="named by the input"
+          if [ -z "$additions_tree" ]; then
+            additions_origin="derived from WebKitLibraries/SDKs"
+            # Compare the version numerically field by field; the runner's BSD sort has no -V, and a
+            # lexical maximum would rank a future iphoneos100.0 below iphoneos27.0.
+            additions_major=0
+            for candidate in "$sdk_root"/iphoneos*-additions.sdk; do
+              [ -d "$candidate" ] || continue
+              tree_major="${candidate##*/iphoneos}"
+              tree_major="${tree_major%%.*}"
+              case "$tree_major" in ''|*[!0-9]*) continue ;; esac
+              if [ "$tree_major" -gt "$additions_major" ]; then
+                additions_major=$tree_major
+              fi
+            done
+            if [ "$additions_major" -gt 0 ]; then
+              additions_tree="iphoneos${additions_major}.0-additions.sdk"
+              # The 18.3 ref derives the same literal this step used before, and its run is meant to
+              # be unchanged, so the message is printed only when the derivation picked something
+              # else -- which is the 626 case worth seeing in the log.
+              if [ "$additions_tree" != "iphoneos18.0-additions.sdk" ]; then
+                echo "derived additions SDK tree from WebKitLibraries/SDKs: ${additions_tree}"
+              fi
+            else
+              additions_tree=iphoneos18.0-additions.sdk
+            fi
+          else
+            echo "additions SDK tree named by the input: ${additions_tree}"
+          fi
 
+          # Every additions tree carries a SDKSettings.plist; that file is what makes the directory
+          # an SDK at all, and it is the one fact both tree shapes share.
           assert_additions_sdk() {
             local path=$1 what=$2
             if [ ! -d "$path" ]; then
-              echo "::error::missing additions SDK for IPHONEOS_DEPLOYMENT_TARGET=${deployment_target}: looked for ${path} (${what})"
+              echo "::error::missing additions SDK ${additions_tree} (${what}): looked for ${path}"
               echo "WebKitLibraries/SDKs at this ref contains:"
               ls -1 "$sdk_root" 2>/dev/null || true
               exit 1
             fi
-            if [ ! -d "$path/usr/local/include" ]; then
-              echo "::error::additions SDK at ${path} (${what}) has no usr/local/include, so the objc headers cannot be produced"
+            if [ ! -f "$path/SDKSettings.plist" ]; then
+              echo "::error::additions SDK at ${path} (${what}) has no SDKSettings.plist, so it is not an additions tree"
               exit 1
             fi
           }
 
-          assert_additions_sdk "$sdk_root/$additions_tree" "18.0 tree used as the link target"
-          # -d follows symlinks, so an existing derived path that does not resolve lands here as a
-          # dangling link rather than as a confusing ln failure; -L catches the dangling case, for
-          # which test -e is false.
-          if [ ! -d "$sdk_root/$derived_name" ] && { [ -e "$sdk_root/$derived_name" ] || [ -L "$sdk_root/$derived_name" ]; }; then
-            echo "::error::${sdk_root}/${derived_name} exists but does not resolve to a directory"
-            ls -l "$sdk_root/$derived_name"
-            exit 1
-          fi
-          if [ "$derived_name" = "$additions_tree" ] || [ -d "$sdk_root/$derived_name" ]; then
-            echo "derived additions SDK already present: $sdk_root/$derived_name"
+          assert_additions_sdk "$sdk_root/$additions_tree" "${additions_origin}"
+          # Two shapes appear in WebKitLibraries/SDKs. The 18.x trees carry usr/local/include and the
+          # objc headers JSWrapperMap.h needs; the 26.0 and 27.0 trees carry SDKSettings.plist, the
+          # two xcfilelists and System/Library/PrivateFrameworks/*.tbd, and no usr/local/include at
+          # all. Only the first shape can stand in for a differently named directory, because only it
+          # supplies headers; the second is used under its own name, which is what its generation
+          # derives.
+          if [ -d "$sdk_root/$additions_tree/usr/local/include" ]; then
+            assert_additions_sdk "$sdk_root/$additions_tree" "header tree used as the link target"
+            # -d follows symlinks, so an existing derived path that does not resolve lands here as a
+            # dangling link rather than as a confusing ln failure; -L catches the dangling case, for
+            # which test -e is false.
+            if [ ! -d "$sdk_root/$derived_name" ] && { [ -e "$sdk_root/$derived_name" ] || [ -L "$sdk_root/$derived_name" ]; }; then
+              echo "::error::${sdk_root}/${derived_name} exists but does not resolve to a directory"
+              ls -l "$sdk_root/$derived_name"
+              exit 1
+            fi
+            if [ "$derived_name" = "$additions_tree" ] || [ -d "$sdk_root/$derived_name" ]; then
+              echo "derived additions SDK already present: $sdk_root/$derived_name"
+            else
+              ln -s "$additions_tree" "$sdk_root/$derived_name"
+              echo "linked $sdk_root/$derived_name -> $additions_tree"
+            fi
+            if [ ! -d "$sdk_root/$derived_name/usr/local/include" ]; then
+              echo "::error::additions SDK at $sdk_root/$derived_name (derived path the build reads) has no usr/local/include, so the objc headers cannot be produced"
+              exit 1
+            fi
+            if grep -qxF '$(SDK_DIR_macosx)/usr/include/objc/objc-runtime.h' \
+                "$sdk_root/$derived_name/SymlinkedHeaders.xcfilelist" \
+              || grep -qxF '$(WK_SDK_DIR_macosx)/usr/include/objc/objc-runtime.h' \
+                "$sdk_root/$derived_name/SymlinkedHeaders.xcfilelist"; then
+              echo "objc/objc-runtime.h is listed in SymlinkedHeaders.xcfilelist"
+            else
+              echo "::warning::SymlinkedHeaders.xcfilelist under $derived_name does not list objc/objc-runtime.h"
+            fi
           else
-            ln -s "$additions_tree" "$sdk_root/$derived_name"
-            echo "linked $sdk_root/$derived_name -> $additions_tree"
-          fi
-          assert_additions_sdk "$sdk_root/$derived_name" "derived path the build reads"
-          if grep -qxF '$(SDK_DIR_macosx)/usr/include/objc/objc-runtime.h' \
-              "$sdk_root/$derived_name/SymlinkedHeaders.xcfilelist"; then
-            echo "objc/objc-runtime.h is listed in SymlinkedHeaders.xcfilelist"
-          else
-            echo "::warning::SymlinkedHeaders.xcfilelist under $derived_name does not list objc/objc-runtime.h"
+            # The 626 shape. Nothing is linked under the deployment-target-derived name: that name
+            # does not exist in this generation's xcconfig, which derives the directory from the SDK
+            # version, and the Build step passes this tree's path explicitly through
+            # WK_VERSIONED_SDK_ADDITIONS_PATH. The tree's own contents are asserted instead, so a
+            # directory that merely has the right name does not pass.
+            if [ ! -d "$sdk_root/$additions_tree/System/Library/PrivateFrameworks" ]; then
+              echo "::error::additions SDK at $sdk_root/$additions_tree has neither usr/local/include nor System/Library/PrivateFrameworks, so it holds no headers and no stub libraries"
+              ls -1 "$sdk_root/$additions_tree" 2>/dev/null || true
+              exit 1
+            fi
+            echo "${additions_tree} is a stub-library tree; the build reads it under its own name, not ${derived_name}"
           fi
           # The Build step names the same directory a second way, as a build setting rather than a
           # symlink; the path is computed from the clone so no runner-specific prefix is hardcoded.
@@ -322,16 +443,31 @@ jobs:
 
       - name: Decide whether the ref needs the message number translation
         env:
-          WEBKIT_REF: ${{ inputs.webkit_ref }}
+          WEBKIT_REF: ${{ steps.webkit-source.outputs.ref }}
         run: |
           set -euo pipefail
-          # Single source of truth for the ref gate on
-          # patches/ios16-ipc-message-number-translation.patch. Two steps need this answer: Apply
-          # worktree patch treats a patch that stops applying as stale on a ref the gate names, and
-          # Refuse a build that ships 18.3 without the message number translation stops the run
-          # before the build when the gate names the ref and apply_patch is false. Both read the
-          # value written here, so the awk program has exactly one copy and changing the gate cannot
-          # leave one caller behind.
+          # This step and the two that follow read WEBKIT_REF, which is the tag for a tag run and the
+          # resolved commit sha for a commit run. A gate that parses a Safari tag name alone would
+          # answer "no" on a sha, so every gate that can read the fact out of the checkout does
+          # instead (Apply worktree patch, below), and this step is the one exception with no file to
+          # read. What each shape gets on a 626 commit:
+          #
+          #   - This gate answers 1: a 16.1 build talks to the shipped 16.1 UI process whatever tree
+          #     it came from, and that process numbers messages its own way.
+          #   - Refuse a build that ships 18.3 without the message number translation therefore fails
+          #     a 626 run with apply_patch=false, which is the same judgement it makes for 18.3 and
+          #     for the same reason. Its message names 18.3 because that is the generation the patch
+          #     was written against; the condition it enforces is the deployment target.
+          #   - Apply worktree patch reads every one of its flags from the checkout, so each patch is
+          #     decided by the file it edits rather than by the ref name.
+          #   - Refuse a build that ships a WebCore which cannot dlopen reads PlatformHave.h, not the
+          #     ref, so it keeps working unchanged.
+          #
+          # apply_patch for a 626 run is a decision for that run, not a default. With apply_patch
+          # true that run currently stops inside Apply worktree patch, because the message number
+          # translation and the two ios18-xpc patches do not apply to the 626 tree; with apply_patch
+          # false this step stops it first. Neither is a silent path, and both name the patch that
+          # has to be regenerated before that generation can be built.
           #
           # The answer is exported through GITHUB_ENV rather than a step output because the Apply
           # step is skipped entirely when apply_patch is false, and a skipped step publishes no
@@ -343,7 +479,19 @@ jobs:
           # every source file it touches is byte-identical between those tags, so git apply --check
           # is not by itself a statement that the ref is a target generation. The 16.x tags, 17.x,
           # 18.0 and 18.1 do not take it.
-          if awk -F'[-.]' '
+          #
+          # A commit sha is a later IPC generation than 18.3, so this patch is required there and the
+          # gate answers 1. That is a statement about the deployment target, not about the tag: a
+          # helper built from any tree at 16.1 talks to the shipped 16.1 UI process, which numbers
+          # messages its own way, so a build without the translation layer leaves the page blank on
+          # that topology whatever tree it came from. Whether the patch can still be applied to that
+          # tree is a separate question the apply loop answers: measured on 2c78fb2b073, it cannot,
+          # because that tree's IPC enumeration was rewritten, so a 626 run with apply_patch=true
+          # stops at "REQUIRED PATCH DOES NOT APPLY" until the patch is regenerated for that
+          # generation. The gate says what the build needs; it does not claim the patch exists yet.
+          if printf '%s' "${WEBKIT_REF}" | grep -qE '^[0-9a-f]{40}$'; then
+            ref_needs_message_name_translation=1
+          elif awk -F'[-.]' '
               $1 != "Safari" { exit 1 }
               { major = $2; minor = $3 }
               END {
@@ -358,7 +506,7 @@ jobs:
       - name: Apply worktree patch
         if: inputs.apply_patch == 'true'
         env:
-          WEBKIT_REF: ${{ inputs.webkit_ref }}
+          WEBKIT_REF: ${{ steps.webkit-source.outputs.ref }}
         run: |
           set -euo pipefail
           pwd
@@ -441,61 +589,51 @@ jobs:
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
-          ref_name="${WEBKIT_REF##*/}"
-          if awk -F'[-.]' '
-              $1 != "Safari" { exit 1 }
-              { major = $2; minor = $3 }
-              END {
-                  if (major == "" || minor == "") exit 1
-                  exit !((major + 0) > 18 || ((major + 0) == 18 && (minor + 0) >= 2))
-              }' <<< "${ref_name}"; then
+          # Read from the file, not the tag: PAS_USE_ULOCK_FLAGS_API first appears in
+          # Safari-18.2 (18.0, 18.1 and 18.1.1 have no such macro, 18.2 and 18.3.1 have four
+          # lines of it), and a 626 sha has it too. Reading the macro keeps a tag and a sha on
+          # the same footing.
+          if grep -q 'PAS_USE_ULOCK_FLAGS_API' \
+              "WebKit/Source/bmalloc/libpas/src/libpas/pas_lock.h" 2>/dev/null; then
             ref_needs_ulock_flags_api=1
           fi
-          if awk -F'[-.]' '
-              $1 != "Safari" { exit 1 }
-              { major = $2 }
-              END {
-                  if (major == "") exit 1
-                  exit !((major + 0) >= 18)
-              }' <<< "${ref_name}"; then
+          # OTHER_SWIFT_FLAGS first appears in Safari-18.0 (16.6, 17.2, 17.4 and 17.6 have no
+          # such key) and stays in 18.0, 18.1 and 18.3.1, so the key's presence is the fact the
+          # tag boundary encoded. A 626 sha has the key as well, so the patch is considered there
+          # too; whether it applies is then the apply loop's decision.
+          if grep -q 'OTHER_SWIFT_FLAGS' \
+              "WebKit/Source/WebCore/PAL/Configurations/PAL.xcconfig" 2>/dev/null; then
             ref_has_pal_swift=1
           fi
-          if awk -F'[-.]' '
-              $1 != "Safari" { exit 1 }
-              { major = $2 }
-              END {
-                  if (major == "") exit 1
-                  exit !((major + 0) >= 17)
-              }' <<< "${ref_name}"; then
+          # _networkContext first appears in Safari-17.0; 17.2, 17.4, 17.6, 18.3.1 and the 626
+          # tip all carry the declaration, so its presence in CFNetworkSPI.h is the fact the
+          # tag boundary encoded.
+          if grep -q '_networkContext' \
+              "WebKit/Source/WebCore/PAL/pal/spi/cf/CFNetworkSPI.h" 2>/dev/null; then
             ref_needs_networkcontext_property=1
           fi
-          if awk -F'[-.]' '
-              $1 != "Safari" { exit 1 }
-              { major = $2 }
-              END {
-                  if (major == "") exit 1
-                  exit !((major + 0) >= 18)
-              }' <<< "${ref_name}"; then
+          # RestrictedOpenerDomainsController first appears in Safari-18.0; 17.2, 17.4, 17.6 and
+          # 16.6 have neither the class nor the call, while 18.3.1 and the 626 tip both do. The
+          # call site is what the patch rewrites, so its presence decides.
+          if grep -q 'RestrictedOpenerDomainsController' \
+              "WebKit/Source/WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm" 2>/dev/null; then
             ref_needs_restricted_opener_domains=1
           fi
           # Safari-17.6 is the first tag whose BaseExtension.xcconfig keys the exclusion on sdk=.
-          if awk -F'[-.]' '
-              $1 != "Safari" { exit 1 }
-              { major = $2; minor = $3 }
-              END {
-                  if (major == "" || minor == "") exit 1
-                  exit !((major + 0) > 17 || ((major + 0) == 17 && (minor + 0) >= 6))
-              }' <<< "${ref_name}"; then
+          # Read from the file rather than from a tag so a commit sha decides the same question as
+          # a tag: the 626 tree carries the sdk=iphone* line at
+          # Source/WebKit/Configurations/BaseExtension.xcconfig:48, so it needs this patch even
+          # though its name parses as no Safari tag at all. The grep is the same fact the tag
+          # boundary encoded: 18.3.1 and 17.6 answer yes, 17.4 and 16.6 answer no.
+          if grep -qF 'EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]' \
+              "WebKit/Source/WebKit/Configurations/BaseExtension.xcconfig" 2>/dev/null; then
             ref_needs_extensionkit_sdk_exclusion=1
           fi
-          # Safari-18.0 is the first tag that ships WebKitSwift/TextExtraction at all.
-          if awk -F'[-.]' '
-              $1 != "Safari" { exit 1 }
-              { major = $2 }
-              END {
-                  if (major == "") exit 1
-                  exit !((major + 0) >= 18)
-              }' <<< "${ref_name}"; then
+          # Safari-18.0 is the first tag that ships WebKitSwift/TextExtraction at all. Read the
+          # directory rather than the tag: the 626 tree has no WebKitSwift/TextExtraction, so its
+          # skip is the correct outcome, decided from the tree instead of from a name that parses
+          # as no Safari tag.
+          if [ -f "WebKit/Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift" ]; then
             ref_has_webkit_swift_text_extraction=1
           fi
           # A ref whose three service configs still carry the .Service gate needs this patch; a
@@ -509,14 +647,11 @@ jobs:
             fi
           done
           # Safari-17.4 is the first tag whose PlatformHave.h defines
-          # HAVE_CORE_CRYPTO_SIGNATURES_INT_RETURN_VALUE; 16.6 and 17.2 have no such block.
-          if awk -F'[-.]' '
-              $1 != "Safari" { exit 1 }
-              { major = $2; minor = $3 }
-              END {
-                  if (major == "" || minor == "") exit 1
-                  exit !((major + 0) > 17 || ((major + 0) == 17 && (minor + 0) >= 4))
-              }' <<< "${ref_name}"; then
+          # HAVE_CORE_CRYPTO_SIGNATURES_INT_RETURN_VALUE; 16.6 and 17.2 have no such block, and
+          # the 626 tip still defines it. Read the define itself, which is the same test the
+          # Refuse step below uses when apply_patch is false.
+          if grep -q '^#define HAVE_CORE_CRYPTO_SIGNATURES_INT_RETURN_VALUE ' \
+              "WebKit/Source/WTF/wtf/PlatformHave.h" 2>/dev/null; then
             ref_has_core_crypto_signatures_macro=1
           fi
           # 278011@main replaced the constructor's class-method merge with
@@ -936,28 +1071,29 @@ jobs:
       - name: Refuse a build that ships 18.3 without the message number translation
         env:
           APPLY_PATCH: ${{ inputs.apply_patch }}
-          WEBKIT_REF: ${{ inputs.webkit_ref }}
+          WEBKIT_REF: ${{ steps.webkit-source.outputs.ref }}
         run: |
           set -euo pipefail
           # patches/ios16-ipc-message-number-translation.patch is only applied when apply_patch is
           # true, and both checks that follow the patch into the tree live inside Apply worktree
           # patch, which that same flag skips entirely: the "REQUIRED PATCH DOES NOT APPLY" branch
           # never runs, and neither does the "PATCH APPLIED BUT HAS NO EFFECT" grep. An
-          # apply_patch=false run on a 18.3 ref therefore stays green, builds for about 5 hours, and
-          # uploads a deb with no translation layer. On 16.1 that deb starts its helpers and leaves
-          # the page blank: the handshake goes out under a number the 16.1 UI process does not know
-          # as InitializeConnection, so m_isConnected stays false and nothing is ever sent to the
-          # helper. This step is the unconditional check for that combination.
+          # apply_patch=false run on a ref this gate names therefore stays green, builds for about 5
+          # hours, and uploads a deb with no translation layer. On 16.1 that deb starts its helpers
+          # and leaves the page blank: the handshake goes out under a number the 16.1 UI process does
+          # not know as InitializeConnection, so m_isConnected stays false and nothing is ever sent
+          # to the helper. This step is the unconditional check for that combination.
           #
           # The ref gate is not restated here. It is computed once by "Decide whether the ref needs
           # the message number translation", which writes REF_NEEDS_MESSAGE_NAME_TRANSLATION to the
-          # job environment, and Apply worktree patch consumes the same value. A second awk program
-          # here would be a second place to keep in step with the one in that decision step.
+          # job environment, and Apply worktree patch consumes the same value. A second copy of that
+          # rule here would be a second place to keep in step with the one in that decision step.
           #
-          # apply_patch=false on any other ref is the designed outcome and passes: the 16.x tags,
-          # 17.x, 18.0 and 18.1 reject this patch, and 18.2 is not a generation these tables were
-          # generated for. Within that set 18.2 is the one tree that accepts it, and apply_patch=true
-          # there is what fails at compile time in Build, as its own README paragraph describes.
+          # The set the gate names is 18.3 and any commit sha. apply_patch=false on any other ref is
+          # the designed outcome and passes: the 16.x tags, 17.x, 18.0 and 18.1 reject this patch,
+          # and 18.2 is not a generation these tables were generated for. Within that set 18.2 is
+          # the one tree that accepts it, and apply_patch=true there is what fails at compile time
+          # in Build, as its own README paragraph describes.
           if [ -z "${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-}" ]; then
             echo "::error::REF_NEEDS_MESSAGE_NAME_TRANSLATION is unset, so the message number translation check cannot decide. The decision step above must run before this one."
             exit 1
@@ -970,7 +1106,7 @@ jobs:
             echo "apply_patch is true, so the message number translation patch is in place for ${WEBKIT_REF}"
             exit 0
           fi
-          echo "::error::apply_patch is false but ${WEBKIT_REF} is a 18.3 ref, which requires patches/ios16-ipc-message-number-translation.patch."
+          echo "::error::apply_patch is false but ${WEBKIT_REF} builds at deployment target ${WK_BUILD_DEPLOYMENT_TARGET}, which requires patches/ios16-ipc-message-number-translation.patch."
           echo "::error::This run would produce a deb with no message number translation layer. Installed under a 16.1 UI process, a helper's connection handshake carries a number that process does not know as InitializeConnection, so m_isConnected never becomes true and the page renders blank instead of reporting an error."
           echo "::error::Set apply_patch to true."
           exit 1
@@ -1398,7 +1534,7 @@ jobs:
         id: package
         env:
           WEBKIT_COMMIT: ${{ steps.webkit-source.outputs.commit }}
-          WEBKIT_REF: ${{ inputs.webkit_ref }}
+          WEBKIT_REF: ${{ steps.webkit-source.outputs.ref }}
           APPLY_PATCH: ${{ inputs.apply_patch }}
           XCODE: ${{ inputs.xcode }}
         run: |
@@ -1426,7 +1562,7 @@ jobs:
           EXPECTED_SHA: ${{ steps.package.outputs.sha256 }}
           PRODUCT: ${{ steps.package.outputs.product }}
           WEBKIT_COMMIT: ${{ steps.webkit-source.outputs.commit }}
-          WEBKIT_REF: ${{ inputs.webkit_ref }}
+          WEBKIT_REF: ${{ steps.webkit-source.outputs.ref }}
           APPLY_PATCH: ${{ inputs.apply_patch }}
           XCODE: ${{ inputs.xcode }}
         run: |
