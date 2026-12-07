@@ -1,17 +1,14 @@
 diff --git a/Source/WebKit/Configurations/BaseExtension.xcconfig b/Source/WebKit/Configurations/BaseExtension.xcconfig
-index 256ca678bb..96d85157ea 100644
 --- a/Source/WebKit/Configurations/BaseExtension.xcconfig
 +++ b/Source/WebKit/Configurations/BaseExtension.xcconfig
-@@ -37,3 +37,5 @@ SKIP_INSTALL[sdk=macos*] = YES;
- SWIFT_OBJC_BRIDGING_HEADER = ;
+@@ -41 +41,4 @@
 -SWIFT_OBJC_BRIDGING_HEADER[sdk=iphone*] = Shared/AuxiliaryProcessExtensions/AuxiliaryProcessExtensionBridge.h;
 +SWIFT_OBJC_BRIDGING_HEADER[sdk=iphone*] = $(SWIFT_OBJC_BRIDGING_HEADER_$(WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED));
 +SWIFT_OBJC_BRIDGING_HEADER_ = Shared/AuxiliaryProcessExtensions/AuxiliaryProcessExtensionBridge.h;
 +SWIFT_OBJC_BRIDGING_HEADER_YES = ;
- SWIFT_OBJC_BRIDGING_HEADER[sdk=iphone*17.0*] = ;
-@@ -51,3 +53,4 @@ TARGETED_DEVICE_FAMILY = 1,2,7;
- EXCLUDED_SOURCE_FILE_NAMES = *;
++SWIFT_OBJC_BRIDGING_HEADER_NO = Shared/AuxiliaryProcessExtensions/AuxiliaryProcessExtensionBridge.h;
+@@ -48 +51,3 @@
 -EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*] = ;
 +EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*] = $(EXCLUDED_SOURCE_FILE_NAMES_$(WK_EXTENSIONKIT_EXTENSIONS_EXCLUDED));
 +EXCLUDED_SOURCE_FILE_NAMES_YES = *;
- EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*17.0*] = *;
++EXCLUDED_SOURCE_FILE_NAMES_NO = ;
