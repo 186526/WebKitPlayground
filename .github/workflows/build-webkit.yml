@@ -482,12 +482,12 @@ jobs:
           #     ref, so it keeps working unchanged.
           #
           # apply_patch for a 626 run is a decision for that run, not a default. With apply_patch
-          # true that run currently stops inside Apply worktree patch, because several required
-          # patches are still anchored on the 18.3.1 text; with apply_patch false this step stops
-          # it first. Neither is a silent path: the apply loop names the patch that has to be
-          # regenerated, and this check names the requirement, so whichever runs first reports
-          # the gap rather than hiding it. Which patch the loop reaches first depends on how many
-          # of them have been retargeted, so no patch name belongs in this comment.
+          # true, a patch that fails --check is skipped only when a flag read from the checkout
+          # says the tree does not need it, or when it is a tag-specific worktree dump; anything
+          # else stops the loop and prints its name. Every patch that fails there on a 626
+          # checkout is one of those two cases, so the run reaches the end of the loop; with
+          # apply_patch false this step stops it first and names the requirement instead.
+          # Which patch a tree reaches first depends on retargeting, so no name belongs here.
           #
           # The answer is exported through GITHUB_ENV rather than a step output because the Apply
           # step is skipped entirely when apply_patch is false, and a skipped step publishes no
