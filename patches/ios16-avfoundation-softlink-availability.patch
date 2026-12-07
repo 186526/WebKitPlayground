@@ -1,0 +1,18 @@
+diff --git a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h
+--- a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h
++++ b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h
+@@ -82,1 +82,1 @@
+-SOFT_LINK_CLASS_FOR_HEADER(PAL, AVSampleBufferVideoRenderer)
++SOFT_LINK_CLASS_FOR_HEADER_WITH_AVAILABILITY(PAL, AVSampleBufferVideoRenderer, API_AVAILABLE(ios(17.0)))
+@@ -102,1 +102,1 @@
+-SOFT_LINK_CLASS_FOR_HEADER(PAL, AVVideoPerformanceMetrics)
++SOFT_LINK_CLASS_FOR_HEADER_WITH_AVAILABILITY(PAL, AVVideoPerformanceMetrics, API_AVAILABLE(ios(17.4)))
+diff --git a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm
+--- a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm
++++ b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm
+@@ -103,1 +103,1 @@
+-SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL_WITH_EXPORT(PAL, AVFoundation, AVSampleBufferVideoRenderer, PAL_EXPORT)
++SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL_WITH_EXPORT_AND_AVAILABILITY(PAL, AVFoundation, AVSampleBufferVideoRenderer, PAL_EXPORT, API_AVAILABLE(ios(17.0)))
+@@ -119,1 +119,1 @@
+-SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL_WITH_EXPORT(PAL, AVFoundation, AVVideoPerformanceMetrics, PAL_EXPORT)
++SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL_WITH_EXPORT_AND_AVAILABILITY(PAL, AVFoundation, AVVideoPerformanceMetrics, PAL_EXPORT, API_AVAILABLE(ios(17.4)))
