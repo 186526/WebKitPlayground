@@ -363,10 +363,18 @@ only their own tag. The apply loop skips them by name, which is why a build from
 
 `dopamine-basebin/` holds five patches to Dopamine's `BaseBin`, built by
 [`basebin-build.yml`](.github/workflows/basebin-build.yml) from a `dopamine_ref` and a space-separated
-patch list: `0001-dyldhook-allow-framework-override` and `0004-systemhook-allow-ui-override` let dyld
-accept a framework tree outside the shared cache, `0001-systemhook-set-search-paths` and
-`0002-systemhook-limit-search-paths-to-webkit-helpers` hand the search path to the processes named in
-`config.plist`, and `0003-launchdhook-mark-webkit-helpers-debugged` marks the helpers debugged.
+patch list:
+
+- `0001-dyldhook-allow-framework-override` makes dyld accept a framework tree outside the shared
+  cache.
+- `0001-systemhook-set-search-paths` writes `DYLD_FRAMEWORK_PATH`, `__XPC_DYLD_FRAMEWORK_PATH`,
+  `DYLD_LIBRARY_PATH` and `__XPC_DYLD_LIBRARY_PATH` for every spawned process, unless the
+  `DisableJBFrameworkPath` boolean in `config.plist` turns it off.
+- `0002-systemhook-limit-search-paths-to-webkit-helpers` narrows that injection to the helpers named
+  in `WebKitHelperProcesses`.
+- `0004-systemhook-allow-ui-override` extends it to the UI processes named in
+  `UISearchPathProcesses`.
+- `0003-launchdhook-mark-webkit-helpers-debugged` marks the helpers debugged.
 
 ## Documentation
 
