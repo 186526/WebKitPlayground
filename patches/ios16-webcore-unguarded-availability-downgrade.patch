@@ -1,0 +1,6 @@
+diff --git a/Source/WebCore/Configurations/Base.xcconfig b/Source/WebCore/Configurations/Base.xcconfig
+--- a/Source/WebCore/Configurations/Base.xcconfig
++++ b/Source/WebCore/Configurations/Base.xcconfig
+@@ -90,1 +90,1 @@
+-WARNING_CFLAGS = $(inherited) -Wcast-qual -Wchar-subscripts -Wextra-tokens -Winit-self -Wmissing-noreturn -Wpacked -Wpointer-arith -Wredundant-decls -Wwrite-strings -Wexit-time-destructors -Wglobal-constructors -Wtautological-compare -Wimplicit-fallthrough -Wvla -Wno-unknown-warning-option -Wliteral-conversion -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin -Wunsafe-buffer-usage;
++WARNING_CFLAGS = $(inherited) -Wcast-qual -Wchar-subscripts -Wextra-tokens -Winit-self -Wmissing-noreturn -Wpacked -Wpointer-arith -Wredundant-decls -Wwrite-strings -Wexit-time-destructors -Wglobal-constructors -Wtautological-compare -Wimplicit-fallthrough -Wvla -Wno-unknown-warning-option -Wliteral-conversion -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin -Wunsafe-buffer-usage -Wno-error=unguarded-availability; // 626 树的 Configurations/CommonBase.xcconfig 把 -Werror=unguarded-availability 加进 WK_COMMON_WARNING_CFLAGS，16.1 部署目标下 WebCore 剩余的 iOS 17 软链接与 SPI 引用会直接报错；这一条把该组降回警告，只作用于 WebCore 工程，ANGLE 与 WebGPU 的降级各自留在自己的配置文件里。
