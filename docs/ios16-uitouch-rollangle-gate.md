@@ -21,7 +21,7 @@
 | `Source/WebKit/UIProcess/ios/WKTouchEventsGestureRecognizer.mm:239` | 把 `return touch.rollAngle;` 包进 `#if HAVE(UITOUCH_ROLLANGLE)` |
 | `Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml:2154` | `condition: HAVE(UITOUCH_ROLLANGLE)` 声明 `ExposeRollAngleAsTwistEnabled` 这个偏好 |
 
-工作流全文没有 `-DHAVE_UITOUCH_ROLLANGLE` 形式的命令行覆盖——`.github/workflows/build-webkit.yml` 里出现的 `-D` 只有 `-DUSE_BROWSERENGINEKIT=0` 和 `-DUSE_EXTENSIONKIT=0`——所以 `PlatformHave.h` 的这段块是唯一的开关。
+工作流全文没有 `-DHAVE_UITOUCH_ROLLANGLE` 形式的命令行覆盖——`.github/workflows/build-webkit.yml` 里出现的 `-D` 只有 `-DUSE_BROWSERENGINEKIT=0`、`-DUSE_EXTENSIONKIT=0` 和 `-DUSE_EXTENSIONKIT_PROCESS_TERMINATION=0`——所以 `PlatformHave.h` 的这段块是唯一的开关。
 
 ## 2. 触发条件是 17.5，判据有三条
 
