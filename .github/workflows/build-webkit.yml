@@ -627,6 +627,7 @@ jobs:
           ref_conditions_ios_vision=0
           ref_needs_avfoundation_softlink_availability=0
           ref_needs_cmtag_decode_gates=0
+          ref_needs_vector_data_gates=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -865,6 +866,26 @@ jobs:
                 "WebKit/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h" 2>/dev/null; then
             ref_needs_cmtag_decode_gates=1
           fi
+          # patches/ios16-vector-data-private-callers.patch rewrites the one WebCore caller that
+          # writes a Vector through data(). The 626 tree moved data() behind the private: at
+          # Source/WTF/wtf/Vector.h:959, so WebMAudioUtilitiesCocoa.mm:397 stops compiling with
+          # "'data' is a private member of 'WTF::Vector<unsigned char>'" and no other error in the
+          # log; the 18.3.1 tree still declares data() in its public section and compiles the same
+          # line.
+          #
+          # Both conditions read the unpatched tree. The first is the caller line the patch
+          # rewrites, which both trees spell identically, so it cannot decide a skip on its own. The
+          # second is the access section the patch works around: a `[[nodiscard]] T* data()` that
+          # sits after the last private: in Vector.h. That is the 626 shape and answers 0 on
+          # 18.3.1, which is the skip shape there. Neither condition names a ref, so a tag and a sha
+          # decide the same question the same way.
+          if grep -qF 'magicCookie.data()' \
+                "WebKit/Source/WebCore/platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm" 2>/dev/null && \
+              awk '/^private:/ { private = 1 } /^public:/ { private = 0 } \
+                private && /\[\[nodiscard\]\] T\* data\(\)/ { found = 1 } END { exit !found }' \
+                WebKit/Source/WTF/wtf/Vector.h 2>/dev/null; then
+            ref_needs_vector_data_gates=1
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -909,6 +930,7 @@ jobs:
           echo "the PlatformHave deployment-target gate patch is required in ${WEBKIT_REF}: ${ref_needs_platform_have_deployment_gates}"
           echo "bare AVFoundation soft-link declarations in ${WEBKIT_REF}: ${ref_needs_avfoundation_softlink_availability}"
           echo "unguarded iOS 17 CoreMedia tag declarations below a 17.0 deployment target in ${WEBKIT_REF}: ${ref_needs_cmtag_decode_gates}"
+          echo "the public Vector::data patch is required in ${WEBKIT_REF}: ${ref_needs_vector_data_gates}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1070,6 +1092,22 @@ jobs:
                   # target PAL the way run 47940702991 did, 71 minutes in.
                   if [ "$ref_needs_cmtag_decode_gates" != 1 ]; then
                     echo "${WEBKIT_REF} has no unguarded CoreMedia tag declaration to gate: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
+                ios16-vector-data-private-callers.patch)
+                  # A ref whose WebMAudioUtilitiesCocoa.mm still writes the magic cookie through
+                  # Vector::data() while its Vector.h keeps data() in the private section needs this
+                  # patch: that pair is what stopped run 48931727125 in target WebCore on a single
+                  # error, with no other error in the log. 18.3.1 carries the same caller line but
+                  # declares data() public, so it answers 0 and a skip there is correct. What must
+                  # not pass silently is a ref that still has the private accessor and the old
+                  # caller whose file no longer matches the hunk: that ref fails exactly the way
+                  # run 48931727125 did.
+                  if [ "$ref_needs_vector_data_gates" != 1 ]; then
+                    echo "${WEBKIT_REF} does not write a Vector through the private data(): $p"
                   else
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
