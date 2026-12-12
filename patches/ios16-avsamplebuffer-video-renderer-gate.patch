@@ -1,10 +1,8 @@
 diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
 --- a/Source/WTF/wtf/PlatformHave.h
 +++ b/Source/WTF/wtf/PlatformHave.h
-@@ -1540,3 +1540,13 @@
+@@ -1540,1 +1540,11 @@
 -#if !defined(HAVE_AVSAMPLEBUFFERVIDEORENDERER) && PLATFORM(COCOA)
--#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1
--#endif
 +// 18.3.1 用 __IPHONE_OS_VERSION_MAX_ALLOWED 判定这个宏，那只回答 SDK 是否认识该 API。
 +// 本树在 iOS 18.5 SDK 上编译，MAX_ALLOWED 恒 >= 170000，宏会一直为 1，
 +// WebAVSampleBufferListener.mm 的 AVSampleBufferVideoRenderer 引用因此仍在 16.1 部署目标下报错。
@@ -16,20 +14,19 @@ diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
 +    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 170000) \
 +    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 100000) \
 +    || PLATFORM(VISION))
-+#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1
-+#endif
-diff --git a/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h b/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h
---- a/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h
-+++ b/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h
-@@ -33,1 +33,7 @@
--- (nullable AVVideoPerformanceMetrics *)videoPerformanceMetrics;
-+// AVVideoPerformanceMetrics 在 iOS 17.4 才可用，16.1 部署目标下书写该类型触发
-+// -Wunguarded-availability-new。调用方 VideoMediaSampleRenderer.mm:455 与 :1139 都按
-+// 具体类型读取属性，改成 id 会让这两处的点语法访问直接编译失败，因此保留原签名，
-+// 只在声明处压掉这一条诊断。
-+ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-+- (nullable AVVideoPerformanceMetrics *)videoPerformanceMetrics;
-+ALLOW_NEW_API_WITHOUT_GUARDS_END
+diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
+--- a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
++++ b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
+@@ -340,0 +341,3 @@
++    // AVSampleBufferVideoRenderer 在 iOS 17.0 才可用；:48 的 @class 前置声明不改变可用性，
++    // 模板实参点名该类型仍会报错。只包住这两处成员声明，.mm 中的使用处无需改动。
++    ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
+@@ -341,0 +345,1 @@
++    ALLOW_NEW_API_WITHOUT_GUARDS_END
+@@ -342,0 +347,1 @@
++    ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
+@@ -343,0 +349,1 @@
++    ALLOW_NEW_API_WITHOUT_GUARDS_END
 diff --git a/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm b/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm
 --- a/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm
 +++ b/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm
@@ -43,56 +40,64 @@ diff --git a/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferList
 diff --git a/Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm b/Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm
 --- a/Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm
 +++ b/Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm
-@@ -447,1 +447,4 @@
--    auto gatherSampleVideoMetricsIfNeeded = [&] -> RetainPtr<AVVideoPerformanceMetrics> {
+@@ -446,0 +447,3 @@
 +    // lambda 的显式返回类型点名了 iOS 17.4 才可用的类，与 :33 同源。
 +    // 返回类型本身无法改写：改成 RetainPtr<id> 后 :463 的 get() 点语法访问会编译失败。
 +ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-+    auto gatherSampleVideoMetricsIfNeeded = [&] -> RetainPtr<AVVideoPerformanceMetrics> {
-@@ -457,1 +457,2 @@
--    };
-+    };
+@@ -457,0 +461,1 @@
 +ALLOW_NEW_API_WITHOUT_GUARDS_END
+diff --git a/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.h b/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.h
+--- a/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.h
++++ b/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.h
+@@ -94,3 +94,1 @@
+-#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)
+     Ref<GenericPromise> changeRenderer(WebSampleBufferVideoRendering *);
+-#endif
 diff --git a/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm b/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm
 --- a/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm
 +++ b/Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm
-@@ -455,1 +455,4 @@
--        auto numberOfDroppedVideoFrames = [renderer videoPerformanceMetrics].numberOfDroppedVideoFrames;
+@@ -157,0 +158,1 @@
++#endif
+@@ -158,0 +160,2 @@
++// changeRenderer 是唯一把新渲染器交给监听器并写入 m_displayLayer 的地方，宏为 0 时也必须编译进来。
++// 换渲染器的判定与解码队列上的交接各有一段只属于宏为 1 的形态，其余步骤两种形态共用。
+@@ -166,0 +170,1 @@
++#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)
+@@ -169,0 +174,6 @@
++#else
++    // 宏为 0 时 m_mainRenderer 与 m_renderer 都不存在，renderer() 读到的就是 m_displayLayer，
++    // 因此是否换了渲染器改为直接比较指针。
++    if (previousRenderer == renderer)
++        return GenericPromise::createAndResolve();
++#endif
+@@ -182,0 +193,1 @@
++#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)
+@@ -199,1 +210,4 @@
+-}
++#else
++    // 宏为 0 时 isRendererThreadSafe 恒返回 false，dispatcher() 就是主线程派发器，
++    // decodedFrameAvailable 也在主线程读 m_displayLayer，接管在上一段已经完成。
++    return GenericPromise::createAndResolve();
+@@ -200,0 +215,1 @@
++}
+@@ -454,0 +470,2 @@
 +        // 点语法会把 videoPerformanceMetrics 的返回类型展开成对 iOS 17.4 类的引用。
 +        ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-+        auto numberOfDroppedVideoFrames = [renderer videoPerformanceMetrics].numberOfDroppedVideoFrames;
+@@ -455,0 +473,1 @@
 +        ALLOW_NEW_API_WITHOUT_GUARDS_END
-@@ -1139,1 +1139,4 @@
--    RetainPtr metrics = [renderer videoPerformanceMetrics];
+@@ -1138,0 +1157,2 @@
 +    // RetainPtr 的模板实参由方法返回值推断，推断过程同样点名该类型。
 +    ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-+    RetainPtr metrics = [renderer videoPerformanceMetrics];
+@@ -1139,0 +1160,1 @@
 +    ALLOW_NEW_API_WITHOUT_GUARDS_END
-diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
---- a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
-+++ b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
-@@ -341,3 +341,9 @@
-+    // AVSampleBufferVideoRenderer 在 iOS 17.0 才可用；:48 的 @class 前置声明不改变可用性，
-+    // 模板实参点名该类型仍会报错。只包住这两处成员声明，.mm 中的使用处无需改动。
-+    ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-     RetainPtr<AVSampleBufferVideoRenderer> m_sampleBufferVideoRenderer;
-+    ALLOW_NEW_API_WITHOUT_GUARDS_END
-     RefPtr<VideoMediaSampleRenderer> m_videoRenderer;
-+    ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-     Vector<RetainPtr<AVSampleBufferVideoRenderer>> m_expiringSampleBufferVideoRenderers;
-+    ALLOW_NEW_API_WITHOUT_GUARDS_END
-diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
---- a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
-+++ b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
-@@ -1665,1 +1665,10 @@
--    return videoRenderer->changeRenderer(renderer)->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, rendererToExpire = WTF::move(rendererToExpire), flushRequired]() {
-+    // changeRenderer 的声明与定义都只在 HAVE(AVSAMPLEBUFFERVIDEORENDERER) 为 1 时存在，
-+    // 16.1 部署目标下该宏为 0，直接调用会报 no member named 'changeRenderer'。
-+    // 低版本没有可切换的 video renderer，用一个已完成的 promise 顶替，
-+    // 下面的回调照常执行清理与刷新通知，rendererToExpire 与 flushRequired 保持原用途。
-+#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)
-+    Ref<GenericPromise> promise = videoRenderer->changeRenderer(renderer);
-+#else
-+    Ref<GenericPromise> promise = GenericPromise::createAndResolve();
-+#endif
-+    return promise->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, rendererToExpire = WTF::move(rendererToExpire), flushRequired]() {
+diff --git a/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h b/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h
+--- a/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h
++++ b/Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h
+@@ -32,0 +33,5 @@
++// AVVideoPerformanceMetrics 在 iOS 17.4 才可用，16.1 部署目标下书写该类型触发
++// -Wunguarded-availability-new。调用方 VideoMediaSampleRenderer.mm:455 与 :1139 都按
++// 具体类型读取属性，改成 id 会让这两处的点语法访问直接编译失败，因此保留原签名，
++// 只在声明处压掉这一条诊断。
++ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
+@@ -33,0 +39,1 @@
++ALLOW_NEW_API_WITHOUT_GUARDS_END
