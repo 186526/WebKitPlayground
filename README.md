@@ -351,11 +351,11 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 40 files: 38 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 41 files: 39 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 17 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 18 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |

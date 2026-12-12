@@ -71,7 +71,7 @@ run `48939417381` 的 `build.log` 共 134895 行，`WebAVSampleBufferListener.o`
 | 不带组名的 `-Wno-error` | 162 |
 | 不带组名的 `-Wno-error` | 169 |
 
-同一份日志里另外两个 target 的编译行对照（取各自的 `CompileC` 行之后第二行）：
+同一份日志里另外三个 target 的编译行对照（取各自的 `CompileC` 行之后第二行）：
 
 | target | `CompileC` 行 | 组级 `-Werror` | 组级 `-Wno-error` | 裸 `-Wno-error` |
 | --- | --- | --- | --- | --- |
@@ -152,7 +152,7 @@ PY
 
 两棵树的这几个文件内容不同，行号只在本节这种「同一条诊断落在哪一行」的对照里有意义；判据不读行号，只读文件名与 `:90` 那一行的内容。
 
-target `PAL` 在 18.3.1 里真正的四个站点是 `AVFoundationSPI.h:257` 与 `AVFoundationSoftLink.h:69`、`:91`、`:108`，合计 14 条（`AVFoundationSPI.h:257` 2 条，另三行各 4 条）。这四行都不在上表的八行里，上表也从不声称它们是 PAL 编入的。
+target `PAL` 在 18.3.1 里报出这类诊断的四个站点是 `AVFoundationSPI.h:257` 与 `AVFoundationSoftLink.h:69`、`:91`、`:108`，合计 14 条（`AVFoundationSPI.h:257` 2 条，另三行各 4 条）。`AVFoundationSoftLink.h` 的三行不在上表里；`AVFoundationSPI.h:257` 就是上表第 4 行，那一行的 target 列已经写明它同时落在 `PAL`（2）与 `WebCore`（18）两个 target 上。
 
 PAL 是独立工程：`Source/WebCore/PAL/Configurations/Base.xcconfig:24` 自己 `#include "../../../../Configurations/CommonBase.xcconfig"`，然后 `:87` 另起一个 `WARNING_CFLAGS` 赋值，该行同样以 `$(inherited)` 开头、不含任何 `unguarded-availability` 项。所以 WebCore 工程里追加的降级不带进 PAL 工程。
 
@@ -230,7 +230,7 @@ $CC -x objective-c++ -target arm64e-apple-ios16.1 -fmodules -fno-cxx-modules -fs
 
 因此本机无法确认 PAL 侧 0 条诊断由 modules 条件造成：守卫是否在 Apple clang 下生效、PAL 侧零诊断由哪一步造成，本节都没有验证，只记录上文的读数与这条反证。
 
-截至本节，626 上能确证的只有两件事：PAL 侧 0 条这类诊断（原因见上，本机未复现）；WebCore 侧这次编了 27 个不同单元，三条 `error:` 位于 `WebSampleBufferVideoRendering.h:33`、`WebAVSampleBufferListener.mm:56` 与 `:249`，这三处由 `patches/ios16-avsamplebuffer-video-renderer-gate.patch` 处理。这三条错误没有让 target WebCore 立刻停下，`:134768` 与 `:134772` 之后仍编完了 `WebAVPlayerLayerView.o` 与 `WebAVPlayerLayer.o`；它的 `warning:` 计数是 0，因为组级 `-Werror` 把每条这类诊断都变成了错误或随单元终止被丢弃。上表里属于 WebCore 的四条 `.mm`/`.cpp`，在 626 这次构建里 `CDMInstanceFairPlayStreamingAVFObjC.mm`、`GradientRendererCG.cpp`、`VideoMediaSampleRenderer.mm` 一次 `CompileC` 都没有，`IOSurface.mm` 只在 `WebGPU` target 里编了 `PresentationContextIOSurface.o`，不是 WebCore 工程的那一次。所以补丁覆盖的是这四条在 626 上尚未编到的位置，本节按 18.3.1 的日志推断它们会在 626 上以同样形态触发；626 上的直接读数是零，本补丁覆盖它们之后 626 的 WebCore 还剩哪些站点，要等一条越过那三条错误的构建才能回答。
+截至本节，626 上能确证的只有两件事：PAL 侧 0 条这类诊断（原因见上，本机未复现）；WebCore 侧这次编了 27 个不同单元，三条 `error:` 位于 `WebSampleBufferVideoRendering.h:33`、`WebAVSampleBufferListener.mm:56` 与 `:249`，这三处由 `patches/ios16-avsamplebuffer-video-renderer-gate.patch` 处理。这三条错误没有让 target WebCore 立刻停下，`:134768` 与 `:134772` 之后仍编完了 `WebAVPlayerLayerView.o` 与 `WebAVPlayerLayer.o`；它的 `warning:` 计数是 0，因为组级 `-Werror` 把每条这类诊断都变成了错误或随单元终止被丢弃。上表里属于 WebCore 的四条 `.mm`/`.cpp`，在 626 这次构建里 `CDMInstanceFairPlayStreamingAVFObjC.mm`、`GradientRendererCG.cpp`、`VideoMediaSampleRenderer.mm` 一次 `CompileC` 都没有，WebCore 的 `platform/graphics/cocoa/IOSurface.mm` 也没有；626 日志里 `cocoa/IOSurface.mm` 出现 0 次。日志里名为 `PresentationContextIOSurface.o` 的那条来自 `Source/WebGPU/WebGPU/PresentationContextIOSurface.mm`，是 WebGPU 工程的另一个文件，不是 WebCore 的 `IOSurface.mm`。所以补丁覆盖的是这四条在 626 上尚未编到的位置，本节按 18.3.1 的日志推断它们会在 626 上以同样形态触发；626 上的直接读数是零，本补丁覆盖它们之后 626 的 WebCore 还剩哪些站点，要等一条越过那三条错误的构建才能回答。
 
 ## 8. 判据：从树读两个文件，626 答 1，18.3.1 答 0
 
@@ -275,18 +275,18 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 ## 10. README 与索引
 
-`README.md:354` 说 `patches/` 有 40 个文件（38 张增量补丁加 2 份 worktree dump），`:358` 说 `ios16-*` 有 17 个，这两行与本文所在的树一致：
+`README.md:354` 说 `patches/` 有 41 个文件（39 张增量补丁加 2 份 worktree dump），`:358` 说 `ios16-*` 有 18 个，这两行与本文所在的树一致：
 
 ```bash
 cd /home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-74
-git ls-tree --name-only HEAD patches/ | wc -l                 # 40
-git ls-tree --name-only HEAD patches/ | grep -c ios16-        # 17
+git ls-tree --name-only HEAD patches/ | wc -l                 # 41
+git ls-tree --name-only HEAD patches/ | grep -c ios16-        # 18
 git ls-tree --name-only HEAD patches/ | grep -c worktree      # 2
 ```
 
-本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 已由另一条提交写进 `patches/`，计数里已经包含它；本分支只增加 `README.md` 的一行表格与本文，不新增补丁文件，所以两个计数保持 40 与 17 不变。`:376` 在 `ios16-vector-data-private-callers` 之后按字母序插入本补丁的一行。
+本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 已由另一条提交写进 `patches/`，计数里已经包含它；本分支只增加 `README.md` 的一行表格与本文，不新增补丁文件。相对本分支的起点，多出来的那一个文件是 `patches/ios16-avsamplebuffer-video-renderer-gate.patch`，它由 main 上的合并 `b85f7d7` 带入（该文件由 `6e29e1c` 新增，M72 的 `ec354b1` 负责在 workflow 里按名注册它），所以合入 main 后两个计数从 40 与 17 变成 41 与 18。`:376` 在 `ios16-vector-data-private-callers` 之后按字母序插入本补丁的一行。
 
-`docs/` 索引那行现在写 `docs/ holds 34 records`，与磁盘上的 34 个 `.md` 一致。本次改动把四个此前未登记的文件补进了 `Building (1)` 这一组：`ios16-cm-tagged-buffer-group-gates.md`、`ios16-vector-data-private-data.md`、`ios16-avsamplebuffer-video-renderer-gate.md` 与本文。校验脚本按 `README.md` 里声明的数字、各分组条目数、链接条数三处核对：
+`docs/` 索引那行现在写 `docs/ holds 34 records`，与磁盘上的 34 个 `.md` 一致。本次改动把四个此前未登记的文件补进了 `Building (5)` 这一组：`ios16-cm-tagged-buffer-group-gates.md`、`ios16-vector-data-private-data.md`、`ios16-avsamplebuffer-video-renderer-gate.md` 与本文。校验脚本按 `README.md` 里声明的数字、各分组条目数、链接条数三处核对：
 
 ```bash
 cd /home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-74
