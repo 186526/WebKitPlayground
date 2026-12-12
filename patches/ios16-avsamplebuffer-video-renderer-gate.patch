@@ -81,3 +81,18 @@ diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVF
 +    ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
      Vector<RetainPtr<AVSampleBufferVideoRenderer>> m_expiringSampleBufferVideoRenderers;
 +    ALLOW_NEW_API_WITHOUT_GUARDS_END
+diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
+--- a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
++++ b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
+@@ -1665,1 +1665,10 @@
+-    return videoRenderer->changeRenderer(renderer)->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, rendererToExpire = WTF::move(rendererToExpire), flushRequired]() {
++    // changeRenderer 的声明与定义都只在 HAVE(AVSAMPLEBUFFERVIDEORENDERER) 为 1 时存在，
++    // 16.1 部署目标下该宏为 0，直接调用会报 no member named 'changeRenderer'。
++    // 低版本没有可切换的 video renderer，用一个已完成的 promise 顶替，
++    // 下面的回调照常执行清理与刷新通知，rendererToExpire 与 flushRequired 保持原用途。
++#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)
++    Ref<GenericPromise> promise = videoRenderer->changeRenderer(renderer);
++#else
++    Ref<GenericPromise> promise = GenericPromise::createAndResolve();
++#endif
++    return promise->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, rendererToExpire = WTF::move(rendererToExpire), flushRequired]() {
