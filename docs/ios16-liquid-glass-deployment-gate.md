@@ -248,9 +248,11 @@ requires = ["HAVE_LIQUID_GLASS"]
 
 **第二件：调用点的门。** `unguarded_sends()` 逐行扫描 `SEND_SOURCES` 列出的文件，维护 `#if/#elif/#else/#endif` 的分支栈；分支栈里没有任何一个分支既提到 `HAVE(LIQUID_GLASS)`/`HAVE_LIQUID_GLASS`、又不是以否定形式打开时，出现该文件的 token 就报一条失败。token 列表按文件写死：`WKWebView.mm` 七个滚动口袋 selector、`WKWebViewIOS.mm` 与 `WKContentViewInteraction.mm` 各一个 `_usesHardTopScrollEdgeEffect`，另外六个文件是 `isLiquidGlassEnabled()` 或 `setLiquidGlassEnabled(` 的消费者。
 
-判据的极性由 `fences()` 决定。分支以 `#if !HAVE(LIQUID_GLASS)`、`#if !defined(HAVE_LIQUID_GLASS)`、`#ifndef HAVE_LIQUID_GLASS`、`#elif !HAVE(LIQUID_GLASS)` 这类否定形态打开时不算门，因为那正是宏为 0 的分支，发送照样进编译。只是因为宏名出现就算门的裸匹配会把这种分支误判成已保护。`#if HAVE(LIQUID_GLASS) && ENABLE(...)` 仍算门：只读第一个项，后面 `||` 连接的条件只能扩大正分支，不会把宏关掉。正分支里的 `#else` 也仍算门：分支栈里保留着同一层的 `#if HAVE(LIQUID_GLASS)`，`#else` 自身不含宏名，不会单独匹配。
+判据的极性由 `fences()` 决定。分支以 `#if !HAVE(LIQUID_GLASS)`、`#if !HAVE_LIQUID_GLASS`、`#if !defined(HAVE_LIQUID_GLASS)`、`#ifndef HAVE_LIQUID_GLASS`、`#elif !HAVE(LIQUID_GLASS)` 这类否定形态打开时不算门，因为那正是宏为 0 的分支，发送照样进编译。只是因为宏名出现就算门的裸匹配会把这种分支误判成已保护。裸拼写 `HAVE_LIQUID_GLASS` 必须和前两种一起列进否定形态：`GUARD` 接受这种拼写，漏掉它时 `#if !HAVE_LIQUID_GLASS` 会同时被当成门。`#if HAVE(LIQUID_GLASS) && ENABLE(...)` 仍算门：只读第一个项，后面 `||` 连接的条件只能扩大正分支，不会把宏关掉。正分支里的 `#else` 也仍算门：分支栈里保留着同一层的 `#if HAVE(LIQUID_GLASS)`，`#else` 自身不含宏名，不会单独匹配。
 
-否定形态的合成用例实测过：修复前 `#if !HAVE(LIQUID_GLASS)` 里的调用返回 `Result: PASS`（rc=0），修复后返回 rc=1 并逐行点名；四种否定形态各一条，全部命中。正向形态（`#if HAVE(...)`、`#if HAVE(...) && ...`、正分支 `#elif`、正分支 `#else`）仍返回 rc=0。
+`SEND_SOURCES` 里 `WKWebView.mm` 的 SPI setter 词元是 `_setPrefersSolidColorHardPocket:useSolidColor`，与 `:3766` 的真实行一致。`_setPrefersSolidColorHardPocket:forEdge:` 这种写法在该行里从不出现，用它作词元会让「getter 在宏内、setter 在宏外」的树通过检查。
+
+否定形态的合成用例实测过：修复前 `#if !HAVE(LIQUID_GLASS)` 里的调用返回 `Result: PASS`（rc=0），修复后返回 rc=1 并逐行点名；五种否定形态各一条，全部命中。正向形态（`#if HAVE(...)`、`#if HAVE(...) && ...`、正分支 `#elif`、正分支 `#else`、`#ifdef`）仍返回 rc=0。setter 同理：旧词元下 getter 内 / setter 外的树返回 rc=0，新词元下返回 rc=1 并点名 setter 所在行。这些用例落在 `scripts/test-check-liquid-glass-gate.py`。
 
 退出码：`0` 需要门、`1` 无法判断、`3` 不需要。`--needs-gate` 时 0 与 3 的含义互换。
 
@@ -258,14 +260,14 @@ requires = ["HAVE_LIQUID_GLASS"]
 
 | 场景 | 命令参数 | 退出码 | 输出 |
 | --- | --- | --- | --- |
-| 未打补丁 626 | `--needs-gate` | 0 | 7 条宏 FAIL，15 条 send FAIL |
+| 未打补丁 626 | `--needs-gate` | 0 | 7 条宏 FAIL，16 条 consumer FAIL |
 | 未打补丁 626 | 无 | 1 | 同上，作为失败汇总 |
 | 已打补丁 626 | 无 | 0 | `Result: PASS` |
 | 已打补丁 626 | `--needs-gate` | 3 | `not needed` 两条 |
 | 18.3.1 | 无 | 0 | `SKIP ... Result: PASS (skipped)` |
 | 18.3.1 | `--needs-gate` | 3 | 从未定义宏，跳过 |
 | `PlatformHave.h` 缺失 | 无 | 1 | `Error: ... not found` |
-| 只改宏、不改 send | 无 | 1 | 15 条 send FAIL |
+| 只改宏、不改 send | 无 | 1 | 16 条 consumer FAIL |
 
 18.3.1 树整棵 `grep -rn HAVE_LIQUID_GLASS Source` 命中 0 行，所以该树必然跳过。
 
@@ -283,10 +285,10 @@ git apply --check --unidiff-zero /path/to/patches/ios16-liquid-glass-deployment-
 
 `.github/workflows/build-webkit.yml` 有五处：
 
-1. **计划检测**（`:635` 的 flag 初始化，`:1032` 起的检测块）。`ref_needs_liquid_glass_gate` 先置 0；`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。flag 在 `:1109` 随其它 flag 一起回显。
-2. **跳过分支**（`:1399`）。`git apply --check` 失败时进入 `case` 臂：flag 不为 1 打印 `<ref> has no HAVE_LIQUID_GLASS deployment-target test to add` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
-3. **应用后检查**（`:1554`）。补丁应用成功后，以 plain 模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。这一步防的是「hunk 落了但没加门」：`--needs-gate` 的 0 无法排除这种形态。
-4. **独立门禁步骤**（`:1873` 起的 `Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target`）。`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
+1. **计划检测**（`:638` 的 flag 初始化，`:1099` 起的检测块）。`ref_needs_liquid_glass_gate` 先置 0；`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。flag 在 `:1179` 随其它 flag 一起回显。
+2. **跳过分支**（`:1513`）。`git apply --check` 失败时进入 `case` 臂：flag 不为 1 打印 `<ref> has no HAVE_LIQUID_GLASS deployment-target test to add` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
+3. **应用后检查**（`:1695`）。补丁应用成功后，以 plain 模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。这一步防的是「hunk 落了但没加门」：`--needs-gate` 的 0 无法排除这种形态。
+4. **独立门禁步骤**（`:2075` 起的 `Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target`）。`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
 5. 检测块的四种形态都做过真实演练：未打补丁 626 → flag 1；已打补丁 626 → flag 0；18.3.1 → flag 0；无 `PlatformHave.h` → flag 0。
 
 ## 9. 没有执行的部分

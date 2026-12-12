@@ -231,7 +231,7 @@ SEND_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "_usesHardTopScrollEdgeEffect",
             "_setInternalTopPocketColor:",
-            "_setPrefersSolidColorHardPocket:forEdge:",
+            "_setPrefersSolidColorHardPocket:useSolidColor",
             "_wk_topEdgeEffect",
             "_wk_leftEdgeEffect",
             "_wk_rightEdgeEffect",
@@ -257,12 +257,16 @@ CONDITIONAL = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 # the second, and a patch is free to write either inside an #if or an #elif arm.
 GUARD = re.compile(r"HAVE\s*\(\s*" + MACRO.removeprefix("HAVE_") + r"\s*\)|\b" + MACRO + r"\b")
 # The same two spellings behind a leading negation open the arm where the macro is off, which is
-# exactly the arm that compiles the sends on a 16.1 target, so such an arm must not fence. Only the
-# first term is read: a later `|| !HAVE(...)` widens a positive arm instead of turning it off.
+# exactly the arm that compiles the sends on a 16.1 target, so such an arm must not fence. The bare
+# HAVE_LIQUID_GLASS spelling is matched too, because GUARD accepts it and otherwise an arm opens
+# with `!HAVE_LIQUID_GLASS` while still reading as a gate. Only the first term is read: a later
+# `|| !HAVE(...)` widens a positive arm instead of turning it off.
 NEGATED_GUARD = re.compile(
     r"^#(?:if|elif)\s*!\s*(?:HAVE\s*\(\s*"
     + MACRO.removeprefix("HAVE_")
     + r"\s*\)|defined\s*\(?\s*"
+    + MACRO
+    + r"\b|"
     + MACRO
     + r"\b)"
 )
