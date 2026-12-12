@@ -631,6 +631,7 @@ jobs:
           ref_needs_avsamplebuffer_video_renderer_gate=0
           ref_needs_avsamplebuffer_layer_arm_conversion=0
           ref_needs_webcore_unguarded_availability_downgrade=0
+          ref_needs_spi_audit_legacy_split=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1008,6 +1009,25 @@ jobs:
               ! sed -n '90p' WebKit/Source/WebCore/Configurations/Base.xcconfig 2>/dev/null | grep -qF -- '-Wno-error=unguarded-availability'; then
             ref_needs_webcore_unguarded_availability_downgrade=1
           fi
+          # patches/ios16-spi-audit-legacy-allowlist-split.patch moves four names out of the one
+          # 765-line [[legacy]] block in Source/WebCore/Configurations/AllowedSPI-legacy.toml into
+          # three blocks gated with requires-os = ["iOS >= 17.00"]. At a 16.1 deployment target the
+          # audit compiled every reference to them out and reported each one as unused, which is
+          # what stopped run 49002233461 at PhaseScriptExecution "Audit SPI use". The checker
+          # answers exit 3 when the file already satisfies the split, which is the skip case, 0 when
+          # the file still holds an ungated name, and 1 when it cannot read the file. A file whose
+          # entry was dropped instead of gated answers 0 as well, so the answer alone does not skip;
+          # the apply loop re-runs the checker on the patched file and fails the run if the patch
+          # landed without gating anything.
+          #
+          # The 18.3.1 tree has no Source/WebCore/Configurations/AllowedSPI-legacy.toml and no
+          # WK_AUDIT_SPI in its WebCore.xcconfig, so the checker prints SKIP and answers 3 there,
+          # and the file-missing test below keeps that case out of the decision entirely.
+          if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ] && \
+              python3 scripts/check-allowedspi-legacy-split.py --needs-patch \
+                --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml; then
+            ref_needs_spi_audit_legacy_split=1
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -1056,6 +1076,7 @@ jobs:
           echo "the AVSampleBufferVideoRenderer gate patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_video_renderer_gate}"
           echo "the AVSampleBufferVideoRenderer Layer arm conversion patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_layer_arm_conversion}"
           echo "the WebCore unguarded-availability downgrade patch is required in ${WEBKIT_REF}: ${ref_needs_webcore_unguarded_availability_downgrade}"
+          echo "the WebCore SPI audit allowlist split is required in ${WEBKIT_REF}: ${ref_needs_spi_audit_legacy_split}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1326,6 +1347,21 @@ jobs:
                   fi
                   echo "skipping $p: ref has none of the unguarded login-choice sends"
                   ;;
+                ios16-spi-audit-legacy-allowlist-split.patch)
+                  # A ref whose AllowedSPI-legacy.toml still holds one of the four names in a block
+                  # without a version clause needs this patch: at a 16.1 deployment target the audit
+                  # sees no import for the name and stops PhaseScriptExecution "Audit SPI use", which
+                  # is run 49002233461's failure. 18.3.1 has no such file at all (and no
+                  # WK_AUDIT_SPI in WebCore.xcconfig), so a skip there is correct. What must not
+                  # pass silently is a ref that still carries an ungated name and whose file no
+                  # longer matches the hunks: that ref fails exactly the way run 49002233461 did.
+                  if [ "$ref_needs_spi_audit_legacy_split" != 1 ]; then
+                    echo "${WEBKIT_REF} has no ungated legacy WebCore SPI name to split: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
@@ -1448,6 +1484,20 @@ jobs:
             if [ "$(basename "$p")" = ios16-asc-presenter-login-choice-guards.patch ]; then
               if ! python3 scripts/check-asc-selector-guards.py \
                   --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The SPI audit split has the same failure shape, and the exit code of --needs-patch
+            # above cannot rule it out: a ref whose four names were dropped from the file rather
+            # than gated leaves nothing for the checker to find, so the gate keeps its flag at 1
+            # (the file is still there and fails the split), the patch applies to whatever else
+            # the file holds, and the build ships without the gate. When the patch does apply, the
+            # plain run against the patched file is the proof it landed: it requires every one of
+            # the four names to sit in its own block with requires-os = ["iOS >= 17.00"].
+            if [ "$(basename "$p")" = ios16-spi-audit-legacy-allowlist-split.patch ]; then
+              if ! python3 scripts/check-allowedspi-legacy-split.py \
+                  --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -1736,6 +1786,32 @@ jobs:
           # 16.x tag, which has no such function at all, prints SKIP here.
           python3 scripts/check-network-session-proxy-configurations.py \
             --source WebKit/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm
+
+      - name: Check the WebCore SPI allowlist gates the four legacy names behind iOS 17.0
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-spi-audit-legacy-allowlist-split.patch is what keeps the WebCore SPI audit
+          # from stopping at PhaseScriptExecution "Audit SPI use". Run 49002233461 stopped there with
+          # four errors, one per entry the audit could not find an import for at a 16.1 deployment
+          # target:
+          #
+          #   error: allowed class "PKDisbursementPaymentRequest" is not used
+          #   error: allowed selector "initWithMediaEnvironment:" is not used
+          #   error: allowed symbol "UIAccessibilityAcceptedInlineTextCompletion" is not used
+          #   error: allowed symbol "UIAccessibilityInlineTextCompletion" is not used
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's own post-apply check too, and that is the run that needs the answer most.
+          # The reason is the same one the two steps above give for their patches: at 16.1 the
+          # references to all four are preprocessed out, so an ungated allowlist entry is exactly
+          # the unused name the audit reports as an error.
+          #
+          # The file the audit reads is the patched one in the tree. A ref with no such file (the
+          # 18.3.1 tree, which also has no WK_AUDIT_SPI in WebCore.xcconfig) has no WebCore SPI
+          # audit to pass, so the checker prints SKIP and exits 0.
+          python3 scripts/check-allowedspi-legacy-split.py \
+            --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true
