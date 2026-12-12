@@ -6,7 +6,7 @@
 
 ## 1. 高级隐私保护宏在 626 树对所有 COCOA 平台恒为 1
 
-626 树的定义在 `Source/WTF/wtf/PlatformHave.h:1354-1357`，只有一条平台条件：
+626 树的定义在 `Source/WTF/wtf/PlatformHave.h:1355-1358`，只有一条平台条件：
 
 ```c
 #if !defined(HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS) \
@@ -28,7 +28,7 @@
 #endif
 ```
 
-两棵树在 `Source/` 里各只有一处 `#define`，工作流全文没有 `-DHAVE_` 形式的命令行覆盖（`grep -c '\-DHAVE_' .github/workflows/build-webkit.yml` 得 0），所以 626 树在 iOS 上的宏恒为定义。
+两棵树在 `Source/` 里各只有一处 `#define`，工作流全文没有 `-DHAVE_...=` 形式的命令行覆盖（`grep -c -- '-DHAVE_[A-Z_]*=' .github/workflows/build-webkit.yml` 在 626 与 main 上都得 0；宽匹配 `grep -c '\-DHAVE_'` 的唯一命中在本分支自己加的注释 `:1980` 里，不是编译定义），所以 626 树在 iOS 上的宏恒为定义。
 
 宏在 626 树 `Source/` 里命中 14 行、六个文件。带 `HAVE_` 前缀的写法命中 3 行、两个文件：`Source/WTF/wtf/PlatformHave.h:1355`（`#if !defined(...)`）与 `:1357`（`#define ... 1`），以及 `Source/WebKit/Configurations/AllowedSPI.toml:211`（临时用法条目的 `requires = ["HAVE_..."]`）。真正发出消息的四行如下：
 
@@ -190,7 +190,7 @@ PhaseScriptExecution Audit\ SPI\ use ... Script-DDFD2AD22C93BD2700ACE884.sh
 
 ### 6.1 `ios16-advanced-privacy-protections-deployment-gate.patch`
 
-一个文件、一个 hunk，`@@ -1352,8 +1352,18 @@`。把 626 树的两行平台条件换成 18.3.1 的五平台版本，并在前面加九行注释说明设备读数与可达性。改写后的条件：
+一个文件、一个 hunk，`@@ -1352,8 +1352,18 @@`。把 626 树的两行平台条件换成 18.3.1 的五平台版本，并在前面加六行注释说明设备读数与可达性。改写后的条件：
 
 ```c
 #if !defined(HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS) \
@@ -309,7 +309,7 @@ git -C "$T" status --porcelain
 | --- | --- | --- | --- |
 | 626 未打补丁 | 1 / 0 | 1 / 0 | 1 / 0 |
 | 626 打四个补丁 | 0 / 3 | 0 / 3 | 0 / 3 |
-| 18.3.1（无宏、无块） | 0（SKIP）/ 3 | 0（SKIP）/ 3 | 0（SKIP）/ 3 |
+| 18.3.1（隐私列有宏，几何与滚动条无宏无块） | 0 / 3 | 0（SKIP）/ 3 | 0（SKIP）/ 3 |
 
 legacy 白名单的 checker 在前两棵树上的读数是 `1 / 0` 与 `0 / 3`，在 18.3.1 树上普通模式打印 `SKIP` 返回 0、`--needs-patch` 打印 `not needed` 返回 3；细节见 `docs/ios16-spi-audit-legacy-allowlist-split.md`。
 
