@@ -55,8 +55,8 @@ DEB_UNPACK_DIR=""
 typeset -a DEB_FAILURES=()
 typeset -a DEB_WARNINGS=()
 
-# The device deb installs these four; a minos above the running OS or a strong
-# link to a framework the OS lacks is exactly what made the shipped deb unusable.
+# Build directories may omit WebKitLegacy. The strict rootless package layout
+# requires it as well as WebGPU.
 typeset -a CHECKED_BINARIES=(
     "WebKit.framework/WebKit"
     "WebCore.framework/WebCore"
@@ -94,8 +94,9 @@ Both modes require iOS device arm64 or arm64e slices with minos at most
 --max-minos (default 16.1). With --arch, every slice must match the requested
 architecture. --deb checks every Mach-O and reports
 weak ${FORBIDDEN_FRAMEWORK} links without failing. --require-webkit-layout
-also requires the four rootless WebKit framework binaries and libwebrtc at
-paths without symlinks, with every slice of each required image an MH_DYLIB.
+also requires the rootless WebKit, WebCore, JavaScriptCore, WebKitLegacy,
+WebGPU and libwebrtc binaries at paths without symlinks, with every slice
+of each required image an MH_DYLIB.
 --require-xpc-main-run-loop requires the rootless WebKit dylib to import
 _CFRunLoopRun and not _dispatch_main in every architecture slice.
 
@@ -459,7 +460,7 @@ validated_layout_paths() {
         printf 'Error: the extraction root is not a real directory\n' >&2
         return 1
     fi
-    for framework in "${CHECKED_BINARIES[@]}" "${OPTIONAL_BINARIES[@]}"; do
+    for framework in "${CHECKED_BINARIES[@]}" "${OPTIONAL_BINARIES[@]}" "WebGPU.framework/WebGPU"; do
         required_paths+=("var/jb/Library/Frameworks/${framework}")
     done
     required_paths+=(var/jb/usr/lib/libwebrtc.dylib)
