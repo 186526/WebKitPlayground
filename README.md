@@ -379,7 +379,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
-| `ios16-liquid-glass-deployment-gate` | conditions `HAVE_LIQUID_GLASS` on a 26.0 deployment target on all five platforms and fences the nine scroll-pocket sends behind it; 626 opens the macro for every iOS build, so a 16.1 target compiles `topEdgeEffect`, `_setPocketColor:forEdge:` and `_setPrefersSolidColorHardPocket:forEdge:`, each of which raises `doesNotRecognizeSelector:` on a 16.1 device |
+| `ios16-liquid-glass-deployment-gate` | conditions `HAVE_LIQUID_GLASS` on a 26.0 deployment target on all five platforms, fences the nine scroll-pocket sends behind it, and wraps the four unguarded `isLiquidGlassEnabled()` callers in `WKFormAccessoryView.mm` and `WebPreferencesDefaultValuesCocoa.mm` so the macro-off build compiles; 626 opens the macro for every iOS build, so a 16.1 target compiles `topEdgeEffect`, `_setPocketColor:forEdge:` and `_setPrefersSolidColorHardPocket:forEdge:`, each of which raises `doesNotRecognizeSelector:` on a 16.1 device |
 | `ios16-spi-audit-legacy-allowlist-split` | moves six names out of the one ungated `[[legacy]]` block in `AllowedSPI-legacy.toml` into four blocks carrying `requires-os = ["iOS >= 17.00"]`; at a 16.1 deployment target the audit sees no import for any of them and stops `PhaseScriptExecution "Audit SPI use"`, which is run 49002233461's failure. The four names it recorded are `PKDisbursementPaymentRequest`, `initWithMediaEnvironment:`, and the two `UIAccessibility` inline-completion symbols; the two privacy selectors join them because the privacy gate turns off their only send sites |
 | `ios16-ui-window-scene-geometry-coordinate-space-gate` | puts an `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000` clause on `HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE`, so a 16.1 build takes the `#elif PLATFORM(IOS) || PLATFORM(MACCATALYST)` arm and records `CGSizeZero` instead of sending `coordinateSpace`, which neither `UIWindowSceneGeometry` nor `UIScene` implements on 16.1; it also adds a `respondsToSelector:` test in front of the `isInteractivelyResizing` read at `WKWebViewIOS.mm:1247`, which 16.1 does not implement either |
 | `ios16-uiscrollview-scroll-indicator-color-guard` | wraps the four `-_setHorizontal/VerticalScrollIndicatorColor:` sends in `WKWebViewIOS.mm` behind one `respondsToSelector:` test on both setters; the 16.1 `UIScrollView` implements neither, and the block is not inside `BEGIN_BLOCK_OBJC_EXCEPTIONS`, so an ungated send throws uncaught |
@@ -544,8 +544,8 @@ Building (8):
   — 626 promotes the group to an error for every target, and the patch downgrades it for the WebCore
   project alone.
 - [`ios16-liquid-glass-deployment-gate.md`](docs/ios16-liquid-glass-deployment-gate.md) — the three
-  scroll-pocket selectors that terminate a 16.1 UI process, and why `HAVE_LIQUID_GLASS` belongs at a
-  26.0 deployment target.
+  scroll-pocket selectors that terminate a 16.1 UI process, the four `isLiquidGlassEnabled()` call
+  sites the macro has to wrap, and why `HAVE_LIQUID_GLASS` belongs at a 26.0 deployment target.
 
 ## Known limitations and troubleshooting
 

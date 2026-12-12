@@ -240,12 +240,42 @@ SEND_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("WebKit/UIProcess/API/ios/WKWebViewIOS.mm", ("_usesHardTopScrollEdgeEffect",)),
     ("WebKit/UIProcess/ios/WKContentViewInteraction.mm", ("_usesHardTopScrollEdgeEffect",)),
+    ("WebKit/UIProcess/ios/forms/WKFormAccessoryView.mm", ("isLiquidGlassEnabled()",)),
+    (
+        "WebKit/Shared/Cocoa/WebPreferencesDefaultValuesCocoa.mm",
+        ("return isLiquidGlassEnabled();",),
+    ),
+    ("WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm", ("isLiquidGlassEnabled()",)),
+    ("WebKit/UIProcess/ios/forms/WKFormSelectPicker.mm", ("isLiquidGlassEnabled()",)),
+    ("WebKit/UIProcess/ios/forms/WKFormSelectPopover.mm", ("isLiquidGlassEnabled()",)),
+    ("WebKit/UIProcess/mac/WebDataListSuggestionsDropdownMac.mm", ("isLiquidGlassEnabled()",)),
+    ("WebKit/WebProcess/cocoa/WebProcessCocoa.mm", ("setLiquidGlassEnabled(",)),
 )
 
 CONDITIONAL = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 # The macro may be spelled HAVE(LIQUID_GLASS) or HAVE_LIQUID_GLASS; Platform.h expands the first to
 # the second, and a patch is free to write either inside an #if or an #elif arm.
 GUARD = re.compile(r"HAVE\s*\(\s*" + MACRO.removeprefix("HAVE_") + r"\s*\)|\b" + MACRO + r"\b")
+# The same two spellings behind a leading negation open the arm where the macro is off, which is
+# exactly the arm that compiles the sends on a 16.1 target, so such an arm must not fence. Only the
+# first term is read: a later `|| !HAVE(...)` widens a positive arm instead of turning it off.
+NEGATED_GUARD = re.compile(
+    r"^#(?:if|elif)\s*!\s*(?:HAVE\s*\(\s*"
+    + MACRO.removeprefix("HAVE_")
+    + r"\s*\)|defined\s*\(?\s*"
+    + MACRO
+    + r"\b)"
+)
+
+
+def fences(branch: str) -> bool:
+    """Return True when `branch` is an arm in which the macro can be 1.
+
+    `#ifndef HAVE_LIQUID_GLASS` is the canonical off arm, so it never fences either.
+    """
+    if branch.startswith("#ifndef"):
+        return False
+    return GUARD.search(branch) is not None and NEGATED_GUARD.match(branch) is None
 
 
 def find_clang() -> str:
@@ -310,13 +340,15 @@ def evaluate_block(block: str, defines: dict[str, str], work: Path, clang: str) 
 
 
 def unguarded_sends(source_root: Path) -> list[str]:
-    """Return each send of a macro-guarded WKScrollView method that is not under HAVE(LIQUID_GLASS).
+    """Return each line that consumes a macro-guarded symbol without sitting under HAVE(LIQUID_GLASS).
 
     The walk tracks the condition of the branch each line sits in, not merely the outer #if, so a
     send placed in an `#elif HAVE(LIQUID_GLASS)` arm counts as guarded and one placed in the
-    `#if PLATFORM(MAC)` arm it replaces does not match a send token anyway. A missing caller file is
-    not an error: the 18.3.1 tree has none of these sends, and a ref that renamed a file is caught
-    by the audit and the compile rather than by a path this script would have to keep current.
+    `#if PLATFORM(MAC)` arm it replaces does not match a send token anyway. A branch that opens by
+    negating the macro is the arm where it is off, so it does not fence; without that check a send
+    under `#if !HAVE(LIQUID_GLASS)` would pass as guarded. A missing caller file is not an error:
+    the 18.3.1 tree has none of these sends, and a ref that renamed a file is caught by the audit
+    and the compile rather than by a path this script would have to keep current.
     """
     findings: list[str] = []
     for relative, tokens in SEND_SOURCES:
@@ -341,7 +373,7 @@ def unguarded_sends(source_root: Path) -> list[str]:
                 continue
             if not any(token in line for token in tokens):
                 continue
-            if not any(GUARD.search(branch) for branch in branches):
+            if not any(fences(branch) for branch in branches):
                 findings.append(f"{relative}:{number}: {line.strip()}")
     return findings
 
@@ -370,25 +402,28 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
     skip and build for hours before the device aborts.
     """
     block = extract_block(header)
+    macro_failures: list[str] = []
     if block is not None:
         with tempfile.TemporaryDirectory(prefix="liquid-glass-gate-") as tmp:
-            failures, _ = compare_cases(block, clang, Path(tmp))
-        if failures:
-            for failure in failures:
-                print(f"needed: {failure}")
-            return NEEDED
+            macro_failures, _ = compare_cases(block, clang, Path(tmp))
+    send_findings: list[str] = []
     if source_root is not None:
-        findings = unguarded_sends(source_root)
-        if findings:
-            for finding in findings:
-                print(f"needed: unguarded scroll-pocket send at {finding}")
-            return NEEDED
+        send_findings = unguarded_sends(source_root)
+    # Both groups are reported before the answer is returned: a ref that fails both is the shape
+    # that reaches the build, and stopping at the macro would hide the call sites the caller has to
+    # fix in the same pass.
+    for failure in macro_failures:
+        print(f"needed: {failure}")
+    for finding in send_findings:
+        print(f"needed: unguarded HAVE(LIQUID_GLASS) consumer at {finding}")
+    if macro_failures or send_findings:
+        return NEEDED
     if block is None:
         print(f"not needed: {header} never defines {MACRO}")
     else:
         print("not needed: every deployment-target case already answers the way iOS 26 asks")
     if source_root is not None:
-        print("not needed: every scroll-pocket send already sits behind HAVE(LIQUID_GLASS)")
+        print("not needed: every guarded send already sits behind HAVE(LIQUID_GLASS)")
     return NOT_NEEDED
 
 
@@ -446,12 +481,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ok   {passed}")
 
     if args.source_root is not None:
-        print(f"== scroll-pocket sends under {args.source_root}")
+        print(f"== {MACRO} consumers under {args.source_root}")
         for finding in findings:
-            failures.append(f"unguarded scroll-pocket send at {finding}")
-            print(f"FAIL unguarded scroll-pocket send at {finding}")
+            failures.append(f"unguarded {MACRO} consumer at {finding}")
+            print(f"FAIL unguarded {MACRO} consumer at {finding}")
         if not findings:
-            print(f"ok   every send sits behind {MACRO}")
+            print(f"ok   every consumer sits behind {MACRO}")
 
     if failures:
         print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)

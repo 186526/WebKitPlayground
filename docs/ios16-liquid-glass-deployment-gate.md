@@ -1,6 +1,6 @@
-# 626 树把 Liquid Glass 的滚动口袋 API 编进 16.1 产物，以及只给 `HAVE_LIQUID_GLASS` 加 26.0 版本门的补丁
+# 626 树把 Liquid Glass 的滚动口袋 API 编进 16.1 产物，以及给 `HAVE_LIQUID_GLASS` 加 26.0 版本门、补齐四个调用点保护的补丁
 
-`patches/ios16-liquid-glass-deployment-gate.patch` 把 `Source/WTF/wtf/PlatformHave.h` 的 `HAVE_LIQUID_GLASS` 从「所有 iOS 构建都为 1」改成「部署目标到 26.0 才为 1」，并在四个文件里把九个发送点放进 `#if HAVE(LIQUID_GLASS)`。本文记录这九个发送点在 16.1 UIKit 上为什么会让进程终止、门槛为什么定在 26.0、`AllowedSPI.toml` 的条目为什么不报未使用、以及工作流按什么条件跳过这条补丁。
+`patches/ios16-liquid-glass-deployment-gate.patch` 把 `Source/WTF/wtf/PlatformHave.h` 的 `HAVE_LIQUID_GLASS` 从「所有 iOS 构建都为 1」改成「部署目标到 26.0 才为 1」，在四个文件里把九个发送点放进 `#if HAVE(LIQUID_GLASS)`，并给 `isLiquidGlassEnabled()` 的四个未保护调用点补上同一个宏。本文记录这九个发送点在 16.1 UIKit 上为什么会让进程终止、四个调用点为什么在宏关闭后编译失败、门槛为什么定在 26.0、`AllowedSPI.toml` 的条目为什么不报未使用、以及工作流按什么条件跳过这条补丁。
 
 行号取自两棵未打补丁的检出：`/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树，HEAD `2c78fb2b07`）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）。
 
@@ -12,7 +12,7 @@
 - 向 `UIScrollView` 实例分别发送 `topEdgeEffect`、`_setPocketColor:forEdge:`、`_setPrefersSolidColorHardPocket:forEdge:`，每条都抛 `NSInvalidArgumentException`（`unrecognized selector sent to instance`）并终止进程。
 - 对照组向同一实例发送 `setBounces:` 成功返回，说明接收者本身有效，问题在 selector。
 
-`-[UIScrollView topEdgeEffect]` 是这三个里唯一公开文档化的一个；另外两个是 SPI。三者的可用版本在 SDKDB 里一致，见第 3 节。
+`-[UIScrollView topEdgeEffect]` 是这三个里唯一公开文档化的一个；另外两个是 SPI。26.0 这个门槛对两个 SPI 由设备实测支撑（第 1 节的三条 `NSInvalidArgumentException`），对 `topEdgeEffect` 与 `UIScrollEdgeEffect` 由 SDKDB 支撑（第 3 节）。`WebKitLibraries/` 下没有 `setPrefersSolidColorHardPocket` 与 `setPocketColor` 的任何记录，两个 SPI 的版本只能从设备行为读出。
 
 ## 2. 626 树为什么把三者的发送编进 16.1 产物
 
@@ -59,18 +59,20 @@
 
 ## 3. 门槛定在 26.0 的依据
 
-626 树的 SDKDB 直接给出可用版本。`WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb` 里：
+626 树的 SDKDB 直接给出两个公开名字的可用版本。`WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb` 里：
 
 - `:13577` 的 `topEdgeEffect` 属性带 `"introduced": "26"`。
 - `:13492` 的 `UIScrollEdgeEffect` 接口带 `"introduced": "26"`。
+
+两个 SPI 不在 `WebKitLibraries/` 的任何文件里（`grep -rn 'setPrefersSolidColorHardPocket\|setPocketColor' WebKitLibraries/` 无命中），它们的 26.0 门槛来自第 1 节的设备实测，不来自 SDKDB。
 
 上游自己给 macOS 分支写的就是 `>= 260000`（`PlatformHave.h:1770`）。把五个平台统一到 26.0，与 macOS 的现成写法一致。
 
 17.0 这个阈值会漏掉 17.0 到 25.x 的部署目标：这些版本的 UIKit 同样没有这三个 selector，同样会在发送时终止进程。
 
-## 4. 补丁的四个段落
+## 4. 补丁的六个段落
 
-顺序是 `PlatformHave.h`、`WKWebView.mm`、`WKWebViewIOS.mm`、`WKContentViewInteraction.mm`，共四个 `diff --git` 段。
+顺序是 `PlatformHave.h`、`WebPreferencesDefaultValuesCocoa.mm`、`WKWebView.mm`、`WKWebViewIOS.mm`、`WKContentViewInteraction.mm`、`WKFormAccessoryView.mm`，共六个 `diff --git` 段。
 
 ### 4.1 `PlatformHave.h`：五个平台各加部署目标测试
 
@@ -144,6 +146,68 @@ error: no visible @interface for 'WKScrollView' declares the selector '_usesHard
 
 补丁在 `ENABLE` 内再套 `#if HAVE(LIQUID_GLASS)`/`#else`，宏关时只执行 remove。`shouldHideSoftTopScrollEdgeEffect` 字段本身在 `Source/WebKit/Shared/FocusedElementInformation.h:167` 无条件声明，不需要额外门；`Source/WebKit/WebProcess/WebPage/ios/WebPageIOS.mm:2831` 会按 quirk 把它置真，所以 16.1 上必须把这个 reason 清掉，否则后续 `_shouldHideTopScrollPocket` 会一直读到它。
 
+### 4.5 `isLiquidGlassEnabled()` 的四个调用点
+
+`WebKit::isLiquidGlassEnabled()` 本身只声明在 `Source/WebKit/Shared/WebPreferencesDefaultValues.h:81-84` 的 `#if HAVE(LIQUID_GLASS)` 内，定义在 `WebPreferencesDefaultValuesCocoa.mm:100-119` 的同一个宏内。宏一关，这个 C++ 自由函数就不存在，未加保护的调用是编译期硬错误，不是能用 `-Wno-error` 吸收的警告。626 树里有四个调用点落在别的条件里：
+
+| 文件 | 行号 | 外层条件 | 该条件在 iOS 上 |
+| --- | --- | --- | --- |
+| `WebPreferencesDefaultValuesCocoa.mm` | 191 | `#if ENABLE(CONTENT_INSET_BACKGROUND_FILL)` | 无条件为 1（`PlatformEnableCocoa.h:1156-1161`） |
+| `WebPreferencesDefaultValuesCocoa.mm` | 200 | `#if HAVE(MATERIAL_HOSTING)` | 无条件为 1（`PlatformHave.h:1730-1734`，iOS 与 macCatalyst 分支不带版本测试） |
+| `WKFormAccessoryView.mm` | 102 | `#if PLATFORM(IOS_FAMILY)` | 1 |
+| `WKFormAccessoryView.mm` | 184 | `#if PLATFORM(IOS_FAMILY)` | 1 |
+
+四个位置都改成宏开时调用、宏关时回落到原 `else` 分支或 `false`/`0`：
+
+```
+- (CGFloat)_toolbarMargin
+{
+#if HAVE(LIQUID_GLASS)
+    return WebKit::isLiquidGlassEnabled() ? 10 : 0;
+#else
+    return 0;
+#endif
+}
+```
+
+```
+bool NODELETE defaultContentInsetBackgroundFillEnabled()
+{
+#if ENABLE(CONTENT_INSET_BACKGROUND_FILL) && HAVE(LIQUID_GLASS)
+    return isLiquidGlassEnabled();
+#else
+    return false;
+#endif
+}
+
+#if HAVE(MATERIAL_HOSTING)
+bool NODELETE defaultHostedBlurMaterialInMediaControlsEnabled()
+{
+#if HAVE(LIQUID_GLASS)
+    return isLiquidGlassEnabled();
+#else
+    return false;
+#endif
+}
+#endif
+```
+
+`_initForUniversalControlBar:` 里 `:184` 的 `if (WebKit::isLiquidGlassEnabled())` 整段（连同它内部的 `!PLATFORM(WATCHOS) && !PLATFORM(APPLETV)` 子块）放进 `#if HAVE(LIQUID_GLASS)`，`#else` 保留原来的 `UIBarButtonItemStylePlain` 分支，宏关闭时按钮外观与改动前一致。
+
+宏关闭时的编译错误用 626 原件的声明块与调用行拼成一个翻译单元实测（本机 clang 23.1.7，`-x objective-c++`）：
+
+```
+faithful.mm:13:12: error: use of undeclared identifier 'isLiquidGlassEnabled'
+   13 |     return isLiquidGlassEnabled();
+      |            ^~~~~~~~~~~~~~~~~~~~
+faithful.mm:22:12: error: use of undeclared identifier 'isLiquidGlassEnabled'
+   22 |     return isLiquidGlassEnabled();
+      |            ^~~~~~~~~~~~~~~~~~~~
+2 errors generated.
+```
+
+同一份文件把 `HAVE_LIQUID_GLASS` 置 1 后编译通过；补丁改写后的函数体在 0 和 1 两种取值下都通过。
+
 ## 5. `AllowedSPI.toml` 的条目不需要改
 
 `Source/WebKit/Configurations/AllowedSPI.toml:178-182` 是唯一相关条目：
@@ -182,7 +246,11 @@ requires = ["HAVE_LIQUID_GLASS"]
 
 14 条用例覆盖 iOS 16.1/17.0/18.4/25.0（期望 0）、iOS 26.0（期望 1）、macCatalyst 16.1（0）与 26.0（1）、macOS 15（0）与 26（1）、visionOS 26.0（1）、tvOS 25（0）与 26（1）、watchOS 25（0）与 26（1）。
 
-**第二件：调用点的门。** `unguarded_sends()` 逐行扫描三个文件，维护 `#if/#elif/#else/#endif` 的分支栈；分支栈里没有匹配 `HAVE(LIQUID_GLASS)` 或 `HAVE_LIQUID_GLASS` 的 `#if/#elif` 时，出现 `SEND_SOURCES` 里的 token 就报一条失败。token 列表按文件写死：`WKWebView.mm` 七个、`WKWebViewIOS.mm` 一个、`WKContentViewInteraction.mm` 一个。
+**第二件：调用点的门。** `unguarded_sends()` 逐行扫描 `SEND_SOURCES` 列出的文件，维护 `#if/#elif/#else/#endif` 的分支栈；分支栈里没有任何一个分支既提到 `HAVE(LIQUID_GLASS)`/`HAVE_LIQUID_GLASS`、又不是以否定形式打开时，出现该文件的 token 就报一条失败。token 列表按文件写死：`WKWebView.mm` 七个滚动口袋 selector、`WKWebViewIOS.mm` 与 `WKContentViewInteraction.mm` 各一个 `_usesHardTopScrollEdgeEffect`，另外六个文件是 `isLiquidGlassEnabled()` 或 `setLiquidGlassEnabled(` 的消费者。
+
+判据的极性由 `fences()` 决定。分支以 `#if !HAVE(LIQUID_GLASS)`、`#if !defined(HAVE_LIQUID_GLASS)`、`#ifndef HAVE_LIQUID_GLASS`、`#elif !HAVE(LIQUID_GLASS)` 这类否定形态打开时不算门，因为那正是宏为 0 的分支，发送照样进编译。只是因为宏名出现就算门的裸匹配会把这种分支误判成已保护。`#if HAVE(LIQUID_GLASS) && ENABLE(...)` 仍算门：只读第一个项，后面 `||` 连接的条件只能扩大正分支，不会把宏关掉。正分支里的 `#else` 也仍算门：分支栈里保留着同一层的 `#if HAVE(LIQUID_GLASS)`，`#else` 自身不含宏名，不会单独匹配。
+
+否定形态的合成用例实测过：修复前 `#if !HAVE(LIQUID_GLASS)` 里的调用返回 `Result: PASS`（rc=0），修复后返回 rc=1 并逐行点名；四种否定形态各一条，全部命中。正向形态（`#if HAVE(...)`、`#if HAVE(...) && ...`、正分支 `#elif`、正分支 `#else`）仍返回 rc=0。
 
 退出码：`0` 需要门、`1` 无法判断、`3` 不需要。`--needs-gate` 时 0 与 3 的含义互换。
 
@@ -190,14 +258,14 @@ requires = ["HAVE_LIQUID_GLASS"]
 
 | 场景 | 命令参数 | 退出码 | 输出 |
 | --- | --- | --- | --- |
-| 未打补丁 626 | `--needs-gate` | 0 | 7 条宏 FAIL，11 条 send FAIL |
+| 未打补丁 626 | `--needs-gate` | 0 | 7 条宏 FAIL，15 条 send FAIL |
 | 未打补丁 626 | 无 | 1 | 同上，作为失败汇总 |
 | 已打补丁 626 | 无 | 0 | `Result: PASS` |
 | 已打补丁 626 | `--needs-gate` | 3 | `not needed` 两条 |
 | 18.3.1 | 无 | 0 | `SKIP ... Result: PASS (skipped)` |
 | 18.3.1 | `--needs-gate` | 3 | 从未定义宏，跳过 |
 | `PlatformHave.h` 缺失 | 无 | 1 | `Error: ... not found` |
-| 只改宏、不改 send | 无 | 1 | 11 条 send FAIL |
+| 只改宏、不改 send | 无 | 1 | 15 条 send FAIL |
 
 18.3.1 树整棵 `grep -rn HAVE_LIQUID_GLASS Source` 命中 0 行，所以该树必然跳过。
 
@@ -206,7 +274,7 @@ requires = ["HAVE_LIQUID_GLASS"]
 ```bash
 cd /home/real186/project/ipad-pro-m2/.tmp626
 git apply --check --unidiff-zero /path/to/patches/ios16-liquid-glass-deployment-gate.patch
-# rc=0，四个文件全部 checking 通过
+# rc=0，六个文件全部 checking 通过
 ```
 
 同一份补丁在 18.3.1 树上 `git apply --check` 失败（`PlatformHave.h:1768` 起就没有这段宏），走跳过分支。
@@ -224,4 +292,5 @@ git apply --check --unidiff-zero /path/to/patches/ios16-liquid-glass-deployment-
 ## 9. 没有执行的部分
 
 - 补丁没有在真机 iOS 16.1 上跑过构建与启动，本文的设备证据只覆盖三个 selector 的运行时行为，不覆盖编译产物。
+- 四个 `isLiquidGlassEnabled()` 调用点在宏关闭后的编译验证是用 626 原件的声明块与调用行拼成一个翻译单元做的 `clang++ -fsyntax-only`，不是整棵树的构建；`WKFormAccessoryView.mm` 的 Objective-C 上下文只核到预处理与函数调用层级，没有编译整个文件。
 - 26.0 部署目标下的构建没有验证。该分支只影响宏是否为 1，`HAVE_LIQUID_GLASS` 为 1 时的代码路径与 626 树当前形态相同。
