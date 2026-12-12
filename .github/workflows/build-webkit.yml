@@ -919,12 +919,13 @@ jobs:
             fi
           fi
           # patches/ios16-uiscrollview-scroll-indicator-color-guard.patch guards the four
-          # -[_setHorizontal/VerticalScrollIndicatorColor:] sends in WKWebViewIOS.mm:1079 against a
-          # class that implements neither setter. HAVE(UIKIT_SCROLLBAR_COLOR_SPI) is keyed on the
-          # platform alone and the block is not inside BEGIN_BLOCK_OBJC_EXCEPTIONS, so the first
-          # color update throws in the UI process. The checker requires every send in the block to
-          # answer 0 (needs the patch) only while one is reachable, and 3 once all four sit behind a
-          # respondsToSelector: test; a ref with no such block (18.3.1) answers 3 as well.
+          # -[_setHorizontal/VerticalScrollIndicatorColor:] sends in WKWebViewIOS.mm at lines 1083,
+          # 1084, 1086 and 1087, inside the #if HAVE(UIKIT_SCROLLBAR_COLOR_SPI) block at 1079-1089. The
+          # block is not inside BEGIN_BLOCK_OBJC_EXCEPTIONS, so the first colour update throws in the
+          # UI process. The macro is keyed on the platform alone, so a 16.1 build compiles the block
+          # against a class that implements neither setter. The checker requires every send in the
+          # block to answer 0 (needs the patch) only while one is reachable, and 3 once all four sit
+          # behind a respondsToSelector: test; a ref with no such block (18.3.1) answers 3 as well.
           if [ -f WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm ]; then
             guard_status=0
             python3 scripts/check-uikit-scrollbar-color-guard.py --needs-guard \

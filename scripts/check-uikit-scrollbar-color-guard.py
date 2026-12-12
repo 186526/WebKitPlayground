@@ -3,8 +3,9 @@
 
 HAVE(UIKIT_SCROLLBAR_COLOR_SPI) in Source/WTF/wtf/PlatformHave.h is keyed on the platform alone
 (PLATFORM(IOS) || PLATFORM(MACCATALYST) || PLATFORM(WATCHOS) || PLATFORM(APPLETV)), with no
-deployment-target term, so at IPHONEOS_DEPLOYMENT_TARGET=16.1 the block at WKWebViewIOS.mm:1079
-compiles all four sends of -_setHorizontalScrollIndicatorColor: and -_setVerticalScrollIndicatorColor:.
+deployment-target term, so at IPHONEOS_DEPLOYMENT_TARGET=16.1 the block at WKWebViewIOS.mm:1079-1089
+compiles all four sends of -_setHorizontalScrollIndicatorColor: and -_setVerticalScrollIndicatorColor:
+(lines 1083, 1084, 1086 and 1087).
 The 16.1 device does not implement either (tower readings from 2026-12-13 on iPad14,4, Darwin 22.1.0,
 ctypes against /usr/lib/libobjc.A.dylib: class_copyMethodList lists 49 indicator-related UIScrollView
 methods and neither setter is among them; the positive controls -showsHorizontalScrollIndicator,

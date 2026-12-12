@@ -121,7 +121,7 @@ if (WTF::IOSApplication::isSafariViewService() && !self.window.windowScene.effec
 
 ## 4. 滚动条颜色用的两个 setter 在 16.1 上不存在
 
-`HAVE(UIKIT_SCROLLBAR_COLOR_SPI)` 在 626 树 `PlatformHave.h:1800-1805` 只按平台定义（`PLATFORM(IOS)`、`PLATFORM(MACCATALYST)`、`PLATFORM(WATCHOS)`、`PLATFORM(APPLETV)`），没有版本项。用到它的 `WKWebViewIOS.mm:1079-1090`：
+`HAVE(UIKIT_SCROLLBAR_COLOR_SPI)` 在 626 树 `PlatformHave.h:1800-1805` 只按平台定义（`PLATFORM(IOS)`、`PLATFORM(MACCATALYST)`、`PLATFORM(WATCHOS)`、`PLATFORM(APPLETV)`），没有版本项。用到它的 `WKWebViewIOS.mm:1079-1089`，即 `#if HAVE(UIKIT_SCROLLBAR_COLOR_SPI)` 在第 1079 行、配对的 `#endif` 在第 1089 行，四次发送在第 1083、1084、1086、1087 行：
 
 ```objc
 #if HAVE(UIKIT_SCROLLBAR_COLOR_SPI)
