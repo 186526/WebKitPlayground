@@ -1,6 +1,6 @@
-# 626 树在 16.1 部署目标下编译 AVSampleBufferVideoRenderer 相关代码的三条错误
+# 626 树在 iOS 16.1 部署目标下需要检查视频 API 和显示层就绪通知的可用性
 
-本文说明 CI run `48939417381` 在 16.1 部署目标下编译 626 基线树时，`WebAVSampleBufferListener.o` 报出的三条 `-Wunguarded-availability-new` 错误的来源，`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 七个文件二十六个 hunk 各自改掉哪一处，以及工作流按什么条件决定跳过这条补丁。行号取自 `/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树，HEAD `2c78fb2b07`）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）两棵未打补丁的检出，以及 run `48939417381` 的 `build-diagnostics` artifact 与 run `47167532813` 的构建日志。
+本文说明 CI run `48939417381` 在编译 `WebAVSampleBufferListener.o` 时报告的三条 `-Wunguarded-availability-new` 错误，以及运行时查找显示层就绪通知名的条件。`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 同时处理这两类问题，第 6 节说明改动，第 8 节说明工作流的跳过条件与验证结果。行号取自 `/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树，HEAD `2c78fb2b07`）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）两棵未打补丁的检出，以及 run `48939417381` 的 `build-diagnostics` artifact 与 run `47167532813` 的构建日志。
 
 文中 `build.log` 的读数都可用下面三条命令复算，`B` 指 run `48939417381` 的 `build-diagnostics` artifact 解包后的日志：
 
@@ -158,15 +158,17 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 把 `MIN_REQUIRED` 置 `160100` 代入补丁的新条件，五支逐一为假：`PLATFORM(MAC)` 为假；`PLATFORM(IOS)` 为真但 `160100 >= 170000` 为假；`PLATFORM(APPLETV)`、`PLATFORM(WATCHOS)`、`PLATFORM(VISION)` 都为假。宏不定义，`HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 取假，第二条诊断消失，第 3 节列出的另外 10 处引用一并从编译集合中退出。
 
-## 6. 补丁的七个文件二十六个 hunk
+## 6. 补丁在九个文件中修改了三十个代码块
 
-`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 改七个文件、二十六个 hunk（`grep -c '^diff --git'` 得 7，`grep -c '^@@'` 得 26）。逐条：
+`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 中 `grep -c '^diff --git'` 得 9，`grep -c '^@@'` 得 30。
 
 | 文件 | hunk | 改动 | 针对的错误 |
 | --- | --- | --- | --- |
 | `Source/WTF/wtf/PlatformHave.h` | `@@ -1540,1 +1540,11 @@` | 把无条件的 `#if !defined(...) && PLATFORM(COCOA)` 换成五平台的 `__*_OS_VERSION_MIN_REQUIRED` 条件 | 第二条 |
 | `Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h` | `@@ -32,0 +33,5 @@`、`@@ -33,0 +39,1 @@` | 在 `:33` 的声明前插四行中文注释与 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN`，在声明之后插 `_END` | 第一条 |
-| `Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm` | `@@ -249,1 +249,5 @@` | 把 `[layer isReadyForDisplay]` 改成 `NO` 默认值加 `if (@available(iOS 17.4, *))` | 第三条 |
+| `Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h` | `@@ -451,1 +451,1 @@` | 用 `SOFT_LINK_CONSTANT_MAY_FAIL_FOR_HEADER` 声明可选通知名 | 运行时查找 |
+| `Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm` | `@@ -311,1 +311,1 @@` | 用 `SOFT_LINK_CONSTANT_MAY_FAIL_FOR_SOURCE_WITH_EXPORT` 定义并导出查找函数 | 运行时查找 |
+| `Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm` | `@@ -124,1 +124,2 @@`、`@@ -140,1 +141,2 @@`、`@@ -249,1 +251,4 @@` | 注册与移除就绪通知前检查符号，回调中以 `NO` 为默认值，仅在 `@available(iOS 17.4, *)` 成立时读取属性 | 运行时查找与第三条 |
 | `Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm` | `@@ -446,0 +447,3 @@`、`@@ -457,0 +461,1 @@` | 用 `ALLOW_NEW_API_WITHOUT_GUARDS` 包住 `RetainPtr<AVVideoPerformanceMetrics>` 那个 lambda 的声明行与结尾 | 预防，未在 CI 出现 |
 | `Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.h` | `@@ -94,3 +94,1 @@` | 删掉 `changeRenderer` 声明前后的 `#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 与 `#endif`，声明变成无条件 | 见下文「把 changeRenderer 移出宏门」 |
 | `Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm` | 见下方分项 | 见下方分项 | 第一条、预防与运行时正确性 |
@@ -181,7 +183,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 | `@@ -454,0 +474,2 @@`、`@@ -455,0 +477,1 @@` | 用同样的宏包住 `[renderer videoPerformanceMetrics]` 那行点语法访问 | 预防，未在 CI 出现 |
 | `@@ -1138,0 +1161,2 @@`、`@@ -1139,0 +1164,1 @@` | 同上，包住 `RetainPtr metrics = [renderer videoPerformanceMetrics];` |
 
-`AudioVideoRendererAVFObjC.mm` 不在补丁的七个文件里。该文件里 `return videoRenderer->changeRenderer(renderer)->whenSettled(...)` 这一处调用保持 626 树原样，`changeRenderer` 被移出宏门之后它在宏为 0 时也能编译。
+`AudioVideoRendererAVFObjC.mm` 不在本补丁的修改范围内。该文件里 `return videoRenderer->changeRenderer(renderer)->whenSettled(...)` 这一处调用保持 626 树原样，`changeRenderer` 被移出宏门之后它在宏为 0 时也能编译。
 
 ### 把 changeRenderer 移出宏门
 
@@ -207,9 +209,15 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 它在 626 树 `Source/` 里已被 12 个 `.mm` 文件使用：`LanguageCocoa.mm`、`CDMInstanceFairPlayStreamingAVFObjC.mm`、`MediaPlayerPrivateAVFoundationObjC.mm`、`MediaPlayerPrivateMediaSourceAVFObjC.mm`、`VideoPresentationInterfaceAVKitLegacy.mm`、`ScreenCaptureKitCaptureSource.mm`、`CookieCocoa.mm`、`PaymentSetupConfigurationCocoa.mm`、`WebPaymentCoordinatorProxyCocoa.mm`、`WKWebViewMac.mm`、`ViewGestureControllerIOS.mm`、`WKAppKitGestureController.mm`。`Source/` 全树的 `.h` 文件里只有 `Compiler.h:543-544` 这一处出现该名字，那是它自己的定义；`Source/WebCore` 的 `.h` 文件里一处都没有。本补丁是仓库里第一次在头文件使用这组宏。
 
-`:249` 改法保留语义：低版本上 `AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification` 不会到来，`NO` 不会让回调提前触发；17.4 及以上仍读真实值。这里用 `@available` 而不是宏，是因为该方法在无条件代码里，宏能压掉诊断但会让 16.1 真的发送该消息，`@available` 保住了运行时安全。
-
 `AudioVideoRendererAVFObjC.h` 的四个 hunk 落在 626 原 `:340`、`:341`、`:342`、`:343` 四行之后：`:341` 前面插两行中文注释与 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN`，`:341` 之后插 `_END`，`:343` 前面再插 `_BEGIN`，`:343` 之后插 `_END`。两行成员声明 `m_sampleBufferVideoRenderer` 与 `m_expiringSampleBufferVideoRenderers` 本身不动，`:48` 的 `OBJC_CLASS AVSampleBufferVideoRenderer;` 前置声明不在这四个 hunk 的范围内。补丁作者判断模板实参点名该类型会触发诊断，本分支没有编译验证。
+
+### 监听器只在系统提供显示层就绪通知名时注册和移除观察者
+
+本机 iOS 16.2 SDK 的 `System/Library/Frameworks/AVFoundation.framework/AVFoundation.tbd` 未列出 `AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification`。这份文件列出 SDK 的导出符号，不能据此判定每台设备的实际导出。626 树 `WebAVSampleBufferListener.mm:124,140` 在注册和移除时都要先求出通知名。`Source/WTF/wtf/cocoa/SoftLinking.h:546-561` 的必需常量读取函数在 `dlsym` 查找失败时触发 `RELEASE_ASSERT_WITH_MESSAGE`，回调里的版本检查无法保护这两处读取。
+
+18.3.1 树的 `AVFoundationSoftLink.h:413`、`AVFoundationSoftLink.mm:299` 使用可选常量，`WebAVSampleBufferListener.mm:132-136,152-156` 在两处读取前都调用 `PAL::canLoad_AVFoundation_AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification()`。626 补丁沿用这两项做法，保留 626 的 `Singleton()` 取值函数后缀。626 树 `SoftLinking.h:580-612` 生成的 `canLoad` 函数在首次调用时查找符号并缓存结果，成功时还会保存通知名供取值函数读取。
+
+查找失败时，监听器跳过这一对操作，不向通知中心传入空名称。查找成功时，监听器仍用原来的 `renderer` 和 `layerReadyForDisplayChanged:` 注册，并按同一名称和对象移除。其余四条视频通知不受影响。回调仍单独检查 `@available(iOS 17.4, *)`，在属性可用时读取 `[layer isReadyForDisplay]`，低版本保留 `NO`。通知名的可用性检查没有引入警告抑制。
 
 ## 7. 未在 CI 出现的抑制没有编译读数
 
@@ -224,9 +232,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 ## 8. 本分支的实测：判据、应用与叠加
 
-`main` 上已有 `ec354b1` 登记了这条补丁与工作流判据，工作流 `:1150` 的 `case` 臂与 `README.md:365` 的条目都在；本分支在其上追加四个补丁提交与两个文档同步提交，共六个提交，把补丁本体与本节的行号读数收进来。因此本分支能验证判据、两棵树上的应用结果与叠加后的行号，不能验证编译效果：CI 的 626 构建只跑到 `WebAVSampleBufferListener.o`。
-
-判据读的是未打补丁的树的守卫块，不是 ref 名。`.github/workflows/build-webkit.yml:631` 初始化 `ref_needs_avsamplebuffer_video_renderer_gate=0`，`:903-921` 计算它，`:967` 回显，`:1150-1165` 是失败分支的 `case` 臂，紧随 `ios16-vector-data-private-callers.patch` 的臂之后。awk 先找到 `#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1` 所在行，再向上找最近的 `#if`，把区间原样打印；块非空且不含 `__IPHONE_OS_VERSION_MAX_ALLOWED` 时置 1。
+工作流根据未打补丁的树中的宏定义判定是否需要补丁。`.github/workflows/build-webkit.yml:631` 初始化 `ref_needs_avsamplebuffer_video_renderer_gate=0`，`:905-923` 计算它，`:1056` 回显，`:1241-1256` 在补丁无法应用时检查该值。awk 先找到 `#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1` 所在行，再向上找最近的 `#if`，把区间原样打印；块非空且不含 `__IPHONE_OS_VERSION_MAX_ALLOWED` 时置 1。
 
 | 树 | `#define` 行 | 最近的 `#if` 行 | 块内容 | flag |
 | --- | --- | --- | --- | --- |
@@ -253,7 +259,7 @@ done
 
 读数是 626 树 `flag=1`、18.3.1 树 `flag=0`。判据只看文件内容，所以一个 tag 与一个 sha 对同一棵树给出同一答案。
 
-`case` 臂的语义：`git apply --check` 失败时进入该臂；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`，flag 为 0 打印 `<ref> already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。工作流 `:973` 的 `for p in patches/*.patch` 是应用循环，`:996` 的 `if ! git -C WebKit apply --check --unidiff-zero -v` 是失败分支，兜底 `*)` 在 `:1244`，`UNREGISTERED PATCH DOES NOT APPLY` 在 `:1248`。
+`case` 臂的语义：`git apply --check` 失败时进入该臂；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`，flag 为 0 打印 `<ref> already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。工作流在 `:1064` 按 `patches/*.patch` 的顺序应用补丁，在 `:1087` 用 `git -C WebKit apply --check --unidiff-zero -v` 检查能否应用。
 
 补丁层面的实测：用工作流的同一条命令 `git apply --check --unidiff-zero` 在两棵未打补丁的树上试。
 
@@ -265,9 +271,18 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 `<仓库根>` 指本分支的检出，补丁就是它的 `patches/ios16-avsamplebuffer-video-renderer-gate.patch`。
 
-读数：`626 rc=0`、`183 rc=1`。18.3.1 树四处失败：`PlatformHave.h:1540`（守卫块文本不同）、`AudioVideoRendererAVFObjC.h` 文件不存在（`find Source -name 'AudioVideoRenderer*'` 无命中）、`VideoMediaSampleRenderer.h:94`（该树没有 `changeRenderer` 声明）、`VideoMediaSampleRenderer.mm:85`（该树没有 `isRendererThreadSafe` 这个函数，`grep -rn isRendererThreadSafe Source/` 得 0）。余下三块通过：`WebAVSampleBufferListener.mm` 的块 #1 成功应用于 `:261`（偏移 12 行），`LocalSampleBufferDisplayLayer.mm` 与 `WebSampleBufferVideoRendering.h` 都没有报错。两棵树执行后 `git status --porcelain | wc -l` 都是 0，`--check` 不落盘。
+626 树返回 0。18.3.1 树返回 1，两个 `AVFoundationSoftLink` 文件已经使用可选常量，`WebAVSampleBufferListener.mm` 已经检查通知名；`PlatformHave.h`、`AudioVideoRendererAVFObjC.h` 和两个 `VideoMediaSampleRenderer` 文件也不适用。执行工作流中的判定和 `case` 片段时，18.3.1 树输出 `already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version`，跳过整张补丁。
 
-同一棵 626 树上还有 6 张补丁改到与本补丁重叠的文件：`ios16-cm-tagged-buffer-group-decode`（`VideoMediaSampleRenderer.mm`）、`ios16-cm-tagged-buffer-group-gate`、`ios16-corecrypto-curve25519-inline`、`ios16-platform-have-deployment-gates`（三者都改 `PlatformHave.h`）、`ios18-public-sdk-avplayerlayer-metrics`（`LocalSampleBufferDisplayLayer.mm`）、`ios18-public-sdk-videoperformancemetrics`（`VideoMediaSampleRenderer.mm`）。按字母序把含本补丁在内的 7 张全部应用，实测七条全部成功（rc 都是 0），本补丁排第一。叠加后 `VideoMediaSampleRenderer.mm` 的 `#if !PLATFORM(WATCHOS)` 落在 `:473`，`#if PLATFORM(WATCHOS) || PLATFORM(IOS_FAMILY)` 落在 `:1159`。两个读数在只含 13 个补丁目标文件的副本上与 626 完整 `Source` 副本上一致。
+626 树另有 7 张补丁修改同一批文件。`ios16-avfoundation-softlink-availability` 先在两个 `AVFoundationSoftLink` 文件中标注类的可用性，本补丁随后修改通知常量。其余补丁为 `ios16-cm-tagged-buffer-group-decode`（`VideoMediaSampleRenderer.mm`）、`ios16-cm-tagged-buffer-group-gate`、`ios16-corecrypto-curve25519-inline`、`ios16-platform-have-deployment-gates`（三者都改 `PlatformHave.h`）、`ios18-public-sdk-avplayerlayer-metrics`（`LocalSampleBufferDisplayLayer.mm`）、`ios18-public-sdk-videoperformancemetrics`（`VideoMediaSampleRenderer.mm`）。在独立的 626 目标文件副本中按字母序逐张检查并应用，8 张均成功。叠加后 `WebAVSampleBufferListener.mm:124,141` 分别检查注册和移除条件。`VideoMediaSampleRenderer.mm` 的 `#if !PLATFORM(WATCHOS)` 位于 `:473`，`#if PLATFORM(WATCHOS) || PLATFORM(IOS_FAMILY)` 位于 `:1159`。
+
+在 Linux 上用 `clang++ -std=c++20 -Wall -Werror -fblocks -rdynamic` 编译临时 Objective-C++ 样例，取叠加后五条视频通知的 PAL 声明、定义、注册和移除语句，使用 626 的 `SoftLinking.h:541-612`，用本地通知中心替身计数。两个独立进程均通过 `dlsym` 查找符号，分别不导出和导出就绪通知名：
+
+| 进程导出就绪通知名 | 就绪通知注册 / 移除 | 其余四条注册 / 移除 | 退出码 |
+| --- | --- | --- | --- |
+| 否 | 0 / 0 | 4 / 4 | 0 |
+| 是 | 1 / 1 | 4 / 4 | 0 |
+
+另用 iOS 16.2 SDK 的 Foundation 与 AVFoundation 头文件对五条通知的声明、定义和监听语句执行 `clang++ -target arm64e-apple-ios16.1 -std=c++20 -fblocks -Wall -Werror -Werror=unguarded-availability -fsyntax-only`，语法检查通过。检查范围不含回调中的 iOS 17.4 属性，未运行 iOS 上的 AVFoundation，也未构建完整 WebCore。
 
 `#if !PLATFORM(WATCHOS)` 从 626 原 `:454` 推到 `:473` 是本补丁自身的净增行数决定的。本补丁在 `VideoMediaSampleRenderer.mm` 上有 15 个 hunk，落在 `:454` 之前的 11 个分两组：`isRendererThreadSafe` 一带四个 hunk（`@@ -82,0 +83,3 @@` 净 +3、`@@ -85,2 +87,0 @@` 净 -2、`@@ -87,0 +89,1 @@` 与 `@@ -89,0 +92,1 @@` 各 +1）合计 +3；`changeRenderer` 一带七个 hunk（`@@ -157`、`@@ -158`、`@@ -166`、`@@ -169`、`@@ -182`、`@@ -199`、`@@ -200`）分别 +1、+2、+1、+6、+1、+4、+1，合计 +16。两组相加 19，`:454` 那一行本身因此被推到 `:473`；随后 `@@ -454,0 +474,2 @@` 与 `@@ -455,0 +477,1 @@` 在它之后插三行，不影响它自己。`:1135` 推到 `:1157` 同理，`:1135` 之前的 13 个 hunk 累计净增 22 行（上面 19 行再加 `:454` 与 `:455` 那两块的 3 行），`:1138` 与 `:1139` 两处在它之后，不改变它的位置。`ios16-cm-tagged-buffer-group-decode` 的 `@@ -1038,6 +1038,7 @@` 与 `@@ -1062,6 +1063,7 @@` 各插一行且都在 `:1135` 之前，于是再 +2 到 `:1159`，它自己的 `@@ -1182` 与 `@@ -1190` 两处在 `:1135` 之后。`ios18-public-sdk-videoperformancemetrics` 那一行零上下文替换不改变任何行位置。
 
@@ -296,4 +311,4 @@ clang -E -P t1.mm    # ((void)(renderering)); return true;
 
 ## 9. README 与索引
 
-`README.md` 的 `patches/` 一节在 `:354` 把文件数从 39 改成 40（38 张增量补丁加 2 份 worktree dump）、在 `:358` 把 `ios16-*` 从 16 改成 17，并在 `:365` 于 `ios16-avfoundation-softlink-availability` 行之后按字母序插入本补丁的一行。`docs/` 索引那行（`:437`）仍写 `docs/ holds 30 records`，而磁盘上已有 33 个 `.md`，本文件也没有列进索引；`ios16-cm-tagged-buffer-group-gates.md` 与 `ios16-vector-data-private-data.md` 同样没有列进去。这三处是既有问题，不在本分支的修改范围内。
+`README.md:366` 列出本补丁，`README.md:522-524` 提供本文的索引。
