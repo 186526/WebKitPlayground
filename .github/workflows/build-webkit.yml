@@ -628,6 +628,7 @@ jobs:
           ref_needs_avfoundation_softlink_availability=0
           ref_needs_cmtag_decode_gates=0
           ref_needs_vector_data_gates=0
+          ref_needs_avsamplebuffer_video_renderer_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -886,6 +887,38 @@ jobs:
                 WebKit/Source/WTF/wtf/Vector.h 2>/dev/null; then
             ref_needs_vector_data_gates=1
           fi
+          # patches/ios16-avsamplebuffer-video-renderer-gate.patch replaces the 626 tree's
+          # unconditional HAVE_AVSAMPLEBUFFERVIDEORENDERER definition with the 18.3.1 guard and
+          # wraps the AVVideoPerformanceMetrics-returning protocol method in
+          # WebSampleBufferVideoRendering.h. At 2c78fb2b PlatformHave.h:1540-1542 defines the macro
+          # for every COCOA platform, so a 16.1 build compiles AVSampleBufferVideoRenderer,
+          # AVVideoPerformanceMetrics and -isReadyForDisplay against the 27.x SDK and stops in
+          # target WebCore on three -Wunguarded-availability-new errors (run 48939417381).
+          #
+          # The flag reads the guard shape, not the ref name: the macro's #define must exist and
+          # the #if block immediately above it must not carry __IPHONE_OS_VERSION_MAX_ALLOWED.
+          # 626 answers 1; 18.3.1, whose block at :1739-1746 already carries that condition,
+          # answers 0 and a skip is correct there. Older refs without the macro at all also answer
+          # 0, which is the shape the patch cannot apply to either.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            platform_have_video_renderer_block="$(
+              awk '
+                { line[++n] = $0 }
+                END {
+                  for (i = 1; i <= n; i++)
+                    if (line[i] ~ /^[[:space:]]*#define[[:space:]]+HAVE_AVSAMPLEBUFFERVIDEORENDERER[[:space:]]+1/) { d = i; break }
+                  if (!d) exit 0
+                  j = d - 1
+                  while (j >= 1 && line[j] !~ /^[[:space:]]*#if/) j--
+                  if (j < 1) exit 0
+                  for (i = j; i < d; i++) print line[i]
+                }' "WebKit/Source/WTF/wtf/PlatformHave.h" 2>/dev/null
+            )"
+            if [ -n "$platform_have_video_renderer_block" ] && \
+                ! printf '%s\n' "$platform_have_video_renderer_block" | grep -q '__IPHONE_OS_VERSION_MAX_ALLOWED'; then
+              ref_needs_avsamplebuffer_video_renderer_gate=1
+            fi
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -931,6 +964,7 @@ jobs:
           echo "bare AVFoundation soft-link declarations in ${WEBKIT_REF}: ${ref_needs_avfoundation_softlink_availability}"
           echo "unguarded iOS 17 CoreMedia tag declarations below a 17.0 deployment target in ${WEBKIT_REF}: ${ref_needs_cmtag_decode_gates}"
           echo "the public Vector::data patch is required in ${WEBKIT_REF}: ${ref_needs_vector_data_gates}"
+          echo "the AVSampleBufferVideoRenderer gate patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_video_renderer_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1108,6 +1142,22 @@ jobs:
                   # run 48931727125 did.
                   if [ "$ref_needs_vector_data_gates" != 1 ]; then
                     echo "${WEBKIT_REF} does not write a Vector through the private data(): $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
+                ios16-avsamplebuffer-video-renderer-gate.patch)
+                  # A ref whose PlatformHave.h defines HAVE_AVSAMPLEBUFFERVIDEORENDERER for every
+                  # COCOA platform needs this patch: that shape let a 16.1 target compile
+                  # AVSampleBufferVideoRenderer, AVVideoPerformanceMetrics and -isReadyForDisplay
+                  # against the 27.x SDK and stopped run 48939417381 in target WebCore on three
+                  # -Wunguarded-availability-new errors. 18.3.1 carries a version condition in the
+                  # same block, so it answers 0 and a skip there is correct. What must not pass
+                  # silently is a ref that still defines the macro bare and whose file no longer
+                  # matches the hunk: that ref fails exactly the way run 48939417381 did.
+                  if [ "$ref_needs_avsamplebuffer_video_renderer_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version: $p"
                   else
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
