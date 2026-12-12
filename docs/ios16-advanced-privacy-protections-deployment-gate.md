@@ -30,7 +30,7 @@
 
 两棵树在 `Source/` 里各只有一处 `#define`，工作流全文没有 `-DHAVE_` 形式的命令行覆盖（`grep -c '\-DHAVE_' .github/workflows/build-webkit.yml` 得 0），所以 626 树在 iOS 上的宏恒为定义。
 
-宏在 626 树 `Source/` 里命中 10 行、八个文件。真正发出消息的四行如下：
+宏在 626 树 `Source/` 里命中 14 行、六个文件。带 `HAVE_` 前缀的写法命中 3 行、两个文件：`Source/WTF/wtf/PlatformHave.h:1355`（`#if !defined(...)`）与 `:1357`（`#define ... 1`），以及 `Source/WebKit/Configurations/AllowedSPI.toml:211`（临时用法条目的 `requires = ["HAVE_..."]`）。真正发出消息的四行如下：
 
 | 文件:行 | 语句 | 消息 |
 | --- | --- | --- |
@@ -39,7 +39,7 @@
 | `Source/WebKit/NetworkProcess/cocoa/NetworkDataTaskCocoa.mm:92` | `request._useEnhancedPrivacyMode = YES;` | `-_setUseEnhancedPrivacyMode:` |
 | 同一文件 `:95` | `request._blockTrackers = YES;` | `-_setBlockTrackers:` |
 
-四条都在 `#if HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)` 段内（`ResourceRequestCocoa.mm:54`、`:253`，`NetworkDataTaskCocoa.mm:90`）。另外六行是声明与可选符号查找，不发送这两族消息：`CFNetworkSPI.h:126`、`:137`、`:273`、`:401`，`WebPrivacyHelpers.mm:63`、`:565`。
+四条都在 `#if HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)` 段内（`ResourceRequestCocoa.mm:54`、`:253`，`NetworkDataTaskCocoa.mm:90`）。剩下 8 行都不发送这两族消息：`CFNetworkSPI.h:126`、`:137`、`:273`、`:401` 是声明块的条件与结束注释，`NetworkDataTaskCocoa.mm:68`、`:86` 包住只读 `NSURLRequest` 的 `shouldBlockTrackersForThirdPartyCloaking`，`WebPrivacyHelpers.mm:63`、`:565` 包住可选软链接与地址解析助手。`PlatformHave.h` 的两行与 `AllowedSPI.toml` 的一行已在上文交代。
 
 这两族消息的声明也在同一宏内。`Source/WebCore/PAL/pal/spi/cf/CFNetworkSPI.h:273-276`：
 
@@ -109,7 +109,7 @@ tower 于 2026-12-13 在 iPad14,4（Darwin 22.1.0，iOS 16.1）上通过 ctypes 
 
 宏的定义在 `PlatformHave.h:1778-1784`，同样只有平台条件。18.3.1 树没有这个宏（`grep -c HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE` 在该树的 `PlatformHave.h` 得 0），它的 `WKWebViewIOS.mm:1941` 直接写 `scene.coordinateSpace.bounds.size`，那是针对 iOS 18 系统的代码，在 16.1 上不能照抄。
 
-`-_updateLastKnownWindowSizeAndOrientation` 的调用者是 `-didMoveToWindow`（626 树 `:1959`），没有条件，所以每一个加入窗口的 `WKWebView` 都会走到这两处读取。
+`-_updateLastKnownWindowSizeAndOrientation` 的调用者是 `-didMoveToWindow`（626 树方法签名在 `:1941`，调用在 `:1957`），没有条件，所以每一个加入窗口的 `WKWebView` 都会走到这两处读取。
 
 第二处读取与宏无关。626 树 `WKWebViewIOS.mm:1247`：
 
@@ -256,7 +256,7 @@ if ([_scrollView respondsToSelector:@selector(_setHorizontalScrollIndicatorColor
 
 ### 7.1 `scripts/check-advanced-privacy-protections-gate.py`
 
-用 clang 的预处理器对宏块求值，12 个用例覆盖 iOS 16.1、16.7、17.0，macCatalyst 16.1、17.0，macOS 13、14，visionOS，tvOS 16、17，watchOS 9、10。每个用例只提供 `PlatformLegacy.h` 对该平台确实会定义的 `WTF_PLATFORM_*` 宏，不求值宏所依赖的其它条件。切出宏块的方式是找 `#define` 所在行再向上找最近的 `#if`、向下找最近的 `#endif`，所以补丁改了条件写法仍然能切出正确的块。
+用 clang 的预处理器对宏块求值，12 个用例覆盖 iOS 16.1、16.7、17.0，macCatalyst 16.1、17.0，macOS 13、14，visionOS，tvOS 16、17，watchOS 9、10。每个用例只提供 `PlatformLegacy.h` 对该平台确实会定义的 `WTF_PLATFORM_*` 宏，不求值宏所依赖的其它条件。切出宏块的方式是找 `#define` 所在行再向上找最近的 `#if`、向下找最近的 `#endif`，所以补丁改了条件写法仍然能切出正确的块。块可以改写，但 `#if` 的条件（折合续行后）必须仍含 `!defined(HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)`，否则脚本报错退出 1：没有这条守卫时，先在其他位置定义过该宏的树会绕过整段版本判断，而那 12 个用例只提供平台与版本宏，看不出这个差别。
 
 `--needs-gate` 三码：0 表示需要补丁，1 表示块无法求值，3 表示不需要（已经按版本判断，或者树里根本没有这个宏）。
 
@@ -280,7 +280,30 @@ if ([_scrollView respondsToSelector:@selector(_setHorizontalScrollIndicatorColor
 
 ### 7.4 实测退出码
 
-三棵树各跑两种模式。打补丁的那一列用 `WebKitPlayground/.tmp/privgate85-apply`，由四个补丁依次 `git apply --unidiff-zero` 得到；未打补丁的那一列是 `/home/real186/project/ipad-pro-m2/.tmp626`，18.3.1 那一列是 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`。
+三棵树各跑两种模式。打补丁的那一列在仓库根的 `.tmp/privgate85-apply` 重建：四个补丁只改三个文件，所以从 626 树取这三个文件、提交成基线、按顺序 `git apply --unidiff-zero` 即可复现。命令在仓库根执行，末尾打印 `git status --porcelain`，三行 ` M` 表示四个补丁都落在预期文件上：
+
+```sh
+W=/home/real186/project/ipad-pro-m2/.tmp626
+T=.tmp/privgate85-apply
+rm -rf "$T"
+mkdir -p "$T"/Source/WTF/wtf "$T"/Source/WebCore/Configurations "$T"/Source/WebKit/UIProcess/API/ios
+cp "$W"/Source/WTF/wtf/PlatformHave.h "$T"/Source/WTF/wtf/
+cp "$W"/Source/WebCore/Configurations/AllowedSPI-legacy.toml "$T"/Source/WebCore/Configurations/
+cp "$W"/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm "$T"/Source/WebKit/UIProcess/API/ios/
+git -C "$T" init -q .
+git -C "$T" add -A
+git -C "$T" -c user.email=gate@example.invalid -c user.name=gate commit -qm baseline
+for p in ios16-advanced-privacy-protections-deployment-gate \
+         ios16-spi-audit-legacy-allowlist-split \
+         ios16-ui-window-scene-geometry-coordinate-space-gate \
+         ios16-uiscrollview-scroll-indicator-color-guard; do
+  git -C "$T" apply --unidiff-zero "$PWD/patches/$p.patch"
+  echo "applied $p"
+done
+git -C "$T" status --porcelain
+```
+
+这条命令本轮原样执行过，末尾命令的退出码为 0，输出为上面四次 `applied` 与三行 ` M`。未打补丁的那一列是 `/home/real186/project/ipad-pro-m2/.tmp626`，18.3.1 那一列是 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`。
 
 | 树 | privacy `check` / `--needs-gate` | geometry `check` / `--needs-gate` | scrollbar `check` / `--needs-guard` |
 | --- | --- | --- | --- |
@@ -292,7 +315,7 @@ legacy 白名单的 checker 在前两棵树上的读数是 `1 / 0` 与 `0 / 3`�
 
 ## 8. 工作流的注册位置与跳过条件
 
-四个 checker 各自在 `.github/workflows/build-webkit.yml` 里出现两次：一次在 `Apply worktree patch` 步骤的 `--needs-*` 预检里，一次在独立的 gate 步骤里。
+四个 checker 各自在 `.github/workflows/build-webkit.yml` 里出现三次：一次在 `Apply worktree patch` 步骤的 `--needs-*` 预检里（`:889`、`:911`、`:931`、`:1094`），一次在同一步骤的应用循环里、补丁应用成功后复检（`:1625`、`:1632`、`:1640`、`:1613`），一次在独立的 gate 步骤里（`:1985`、`:2000`、`:2015`、`:1964`）。
 
 预检把 `--needs-*` 的 0 记成对应 flag，3 视为跳过，其余退出码打出 `::error::` 并终止作业，避免把「读不出文件」当成「不需要补丁」。
 
@@ -314,4 +337,4 @@ legacy 白名单的 checker 在前两棵树上的读数是 `1 / 0` 与 `0 / 3`�
 
 三个补丁的套用只在 626 树上验证过：`patch -p1 --dry-run` 与 `git apply --check --unidiff-zero` 都返回 0。18.3.1 树上三个补丁都套不上，按设计走跳过分支。
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，全部 41 个 `run:` 块都通过 `bash -n`，三个 flag 的默认值、预检、echo、`case` 分支与 gate 步骤各就位。没有触发真实的 GitHub Actions 运行。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 41 个步骤，其中 36 个带 `run:` 块，36 个全部通过 `bash -n`；三个 flag 的默认值、预检、echo、`case` 分支与 gate 步骤各就位。没有触发真实的 GitHub Actions 运行。

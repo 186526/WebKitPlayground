@@ -15,7 +15,10 @@ The 18.3.1 tree carries the missing clause: it keys the macro on __IPHONE_OS_VER
 170000 for the iOS-family platforms. patches/ios16-advanced-privacy-protections-deployment-gate.patch
 restores that clause in the 626 tree, and this script evaluates the resulting #if block once per
 platform and deployment target so a ref that rewrites the block, or a patch that stops applying,
-fails here instead of as an unrecognized selector on the device.
+fails here instead of as an unrecognized selector on the device. The block's condition must also keep
+the !defined(HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS) guard the 18.3.1 tree and the patch
+both carry: without it a tree that defines the macro earlier would still arm the sends, and the
+per-platform cases below would not notice.
 
 The seam is the macro rather than the four send sites because resource request construction and the
 network data task both need one answer: ResourceRequest's NSURLRequest constructor runs for every
@@ -32,7 +35,8 @@ Usage:
     --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
 
   # exit 0: the macro is off below iOS 17 and on from 17.0, or the tree never defines it (SKIP)
-  # exit 1: the macro is still unconditional for a platform below iOS 17, or the block cannot be read
+  # exit 1: the macro is still unconditional for a platform below iOS 17, the block cannot be read,
+  #         or the block dropped the !defined(HAVE_...) guard
 
 A tree with no such block prints SKIP and exits 0: that is the shape of the pre-17.0 tags, where the
 macro never existed and the four sends do not compile at all, so the patch cannot apply and the
@@ -41,6 +45,7 @@ workflow skips it.
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -190,6 +195,35 @@ def find_clang() -> str:
     return resolved
 
 
+def if_condition(lines: list[str], start: int) -> str:
+    """Fold the #if at `start` and its backslash continuations into one line."""
+    parts: list[str] = []
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.endswith("\\"):
+            parts.append(stripped[:-1])
+            continue
+        parts.append(stripped)
+        break
+    return " ".join(parts)
+
+
+def require_not_defined_guard(condition: str, header: Path) -> None:
+    """Fail unless the block's condition keeps the "only define when not already defined" guard.
+
+    Without this assertion a header that gates the macro correctly on deployment target but drops
+    `!defined(...)` still passes: every case below evaluates as intended, yet a `-D` on the command
+    line or an earlier defining block would win. The patch and README both promise the guard, so the
+    checker has to see it. `#ifndef MACRO` is the same guard written the other way.
+    """
+    if f"!defined({MACRO})" in condition or f"#ifndef {MACRO}" in condition:
+        return
+    raise SystemExit(
+        f"Error: the #if block around {MACRO} in {header} no longer carries the "
+        f"!defined({MACRO}) guard: {condition}"
+    )
+
+
 def extract_block(header: Path) -> str | None:
     """Return the #if/#endif block that defines MACRO, or None when the header has no such macro.
 
@@ -197,6 +231,10 @@ def extract_block(header: Path) -> str | None:
     or a patch that rewords it, still yields the block the compiler would read. None is a legitimate
     answer: the tags before Safari-17.0 never define this macro, which is why the patch cannot apply
     there and the workflow skips it. The caller prints SKIP in that case instead of failing.
+
+    A block that exists but whose condition dropped `!defined(MACRO)` is a failure, not a skip: the
+    macro would then be defined on any tree that already set it, including the deployment targets
+    this gate is meant to keep it off.
     """
     lines = header.read_text(encoding="utf-8").splitlines()
     defines = [n for n, line in enumerate(lines) if line.strip().startswith(f"#define {MACRO} ")]
@@ -211,6 +249,8 @@ def extract_block(header: Path) -> str | None:
         end += 1
     if start < 0 or end >= len(lines):
         raise SystemExit(f"Error: could not find the #if/#endif block around {MACRO} in {header}")
+    condition = re.sub(r"/\*.*?\*/|//.*$", " ", if_condition(lines, start))
+    require_not_defined_guard(condition, header)
     return "\n".join(lines[start : end + 1]) + "\n"
 
 
