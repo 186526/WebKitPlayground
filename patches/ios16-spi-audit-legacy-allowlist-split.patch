@@ -1,0 +1,74 @@
+diff --git a/Source/WebCore/Configurations/AllowedSPI-legacy.toml b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+index 8479510..fdd2531 100644
+--- a/Source/WebCore/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+@@ -159,7 +159,6 @@ classes = [
+     "NEFilterSource",
+     "NSColor",
+     "NSURLFileTypeMappings",
+-    "PKDisbursementPaymentRequest",
+     "PKPaymentInstallmentConfiguration",
+     "PKPaymentInstallmentItem",
+     "PKPaymentSetupConfiguration",
+@@ -306,7 +305,6 @@ selectors = [
+     { name = "initWithDecisionQueue:", class = "?" },
+     { name = "initWithFileType:error:", class = "?" },
+     { name = "initWithFileWrapper:", class = "?" },
+-    { name = "initWithMediaEnvironment:", class = "?" },
+     { name = "initWithPlayerLayerView:", class = "?" },
+     { name = "initWithPublicKey:error:", class = "?" },
+     { name = "initWithRTF:documentAttributes:", class = "?" },
+@@ -708,8 +706,6 @@ symbols = [
+     "SecTrustDeserialize",
+     "SecTrustSerialize",
+     "SecTrustSetClientAuditToken",
+-    "UIAccessibilityAcceptedInlineTextCompletion",
+-    "UIAccessibilityInlineTextCompletion",
+     "UIAccessibilityTokenAttachment",
+     "UIAccessibilityTokenBlockquoteLevel",
+     "UIAccessibilityTokenBold",
+@@ -894,3 +890,44 @@ symbols = [
+     "vk_cgImageRemoveBackgroundWithDownsizing",
+     "CFStringGetRangeOfCharacterClusterAtIndex",
+ ]
++
++[[legacy]]
++# PKDisbursementPaymentRequest is iOS 17.0. Every reference to it sits inside
++# #if HAVE(PASSKIT_DISBURSEMENTS): PAL/pal/cocoa/PassKitSoftLink.h and .mm, and WebKit's
++# Shared/ApplePay/cocoa/DisbursementRequestCocoa.mm. patches/ios16-platform-have-deployment-gates.patch
++# raises that switch to __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000, so in a 16.1 build
++# neither the WebCore import nor the WebKit send exists. What this block fixes is the
++# WebCore audit: an ungated entry there is reported as "allowed class ... is not used"
++# and stops PhaseScriptExecution "Audit SPI use".
++# The gate is requires-os, not requires. The audit reads ENABLE_* from
++# GCC_PREPROCESSOR_DEFINITIONS only, so a -D passed in OTHER_CFLAGS (as this build passes
++# -DUSE_EXTENSIONKIT=0) is invisible to it, while __OS_VERSION_iOS comes from the binary's
++# own dyld platform minos, which is IPHONEOS_DEPLOYMENT_TARGET.
++classes = [
++    "PKDisbursementPaymentRequest",
++]
++requires-os = ["iOS >= 17.00"]
++
++[[legacy]]
++# -[AVCaptureSession initWithMediaEnvironment:] is iOS 17.0. Its only send is in
++# platform/mediastream/cocoa/AVVideoCaptureSource.mm inside #if ENABLE(EXTENSION_CAPABILITIES),
++# which PlatformEnable.h turns on from USE(EXTENSIONKIT). This build passes -DUSE_EXTENSIONKIT=0,
++# so the guarded block compiles out and the selector is never sent. It still reaches the audit,
++# because a -D in OTHER_CFLAGS is not in GCC_PREPROCESSOR_DEFINITIONS (see the block above).
++selectors = [
++    { name = "initWithMediaEnvironment:", class = "?" },
++]
++requires-os = ["iOS >= 17.00"]
++
++[[legacy]]
++# UIAccessibilityInlineTextCompletion and UIAccessibilityAcceptedInlineTextCompletion are
++# declared unconditionally with SOFT_LINK_CONSTANT at
++# accessibility/ios/AccessibilityObjectIOS.mm:63 and :65, but both uses, at :286 and :298,
++# sit inside #if HAVE(INLINE_PREDICTIONS). patches/ios16-platform-have-deployment-gates.patch
++# raises that switch to __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000, so a 16.1 build never
++# looks the two constants up through dlsym. Same requires-os reason as the block above.
++symbols = [
++    "UIAccessibilityAcceptedInlineTextCompletion",
++    "UIAccessibilityInlineTextCompletion",
++]
++requires-os = ["iOS >= 17.00"]
