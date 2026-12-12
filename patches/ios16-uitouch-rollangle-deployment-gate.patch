@@ -1,0 +1,22 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..ac4b1f0 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1833,7 +1833,16 @@
+ #define HAVE_CI_KERNEL 1
+ #endif
+ 
+-#if !defined(HAVE_UITOUCH_ROLLANGLE) && (PLATFORM(IOS) || PLATFORM(MACCATALYST) || PLATFORM(VISION))
++/* -[UITouch rollAngle] is iOS 17.5. UIKitCore.partial.sdkdb marks the UITouch property
++   "introduced": "17.5". A probe of the UITouch class on the 16.1 device lists 89 instance
++   methods and neither rollAngle nor setRollAngle: is among them, while force,
++   maximumPossibleForce, altitudeAngle, timestamp, type, locationInView: and
++   azimuthAngleInView: are all present in the same run. 626 keys this macro on the platform
++   alone, so a 16.1 deployment target compiles the read at
++   WKTouchEventsGestureRecognizer.mm:241 into the UI process. */
++#if !defined(HAVE_UITOUCH_ROLLANGLE) \
++    && (((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170500) \
++    || PLATFORM(VISION))
+ #define HAVE_UITOUCH_ROLLANGLE 1
+ #endif
+ 
