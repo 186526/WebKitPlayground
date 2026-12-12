@@ -629,6 +629,7 @@ jobs:
           ref_needs_cmtag_decode_gates=0
           ref_needs_vector_data_gates=0
           ref_needs_avsamplebuffer_video_renderer_gate=0
+          ref_needs_avsamplebuffer_layer_arm_conversion=0
           ref_needs_webcore_unguarded_availability_downgrade=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
@@ -920,6 +921,78 @@ jobs:
               ref_needs_avsamplebuffer_video_renderer_gate=1
             fi
           fi
+          # patches/ios16-avsamplebuffer-layer-arm-conversion.patch fences the
+          # AcceleratedVideoMode::Layer arm of AudioVideoRendererAVFObjC.mm behind
+          # HAVE(AVSAMPLEBUFFERVIDEORENDERER). That arm moves m_sampleBufferVideoRenderer, a
+          # RetainPtr<AVSampleBufferVideoRenderer>, into rendererToExpire, a
+          # RetainPtr<WebSampleBufferVideoRendering>. The category that makes the conversion
+          # viable sits inside #if HAVE(AVSAMPLEBUFFERVIDEORENDERER) in
+          # WebSampleBufferVideoRendering.h, so at macro 0 there is no candidate constructor and
+          # the compile stops in RetainPtr.h with "no matching constructor", instantiated from
+          # :1648 (run 48982199805). A ref needs this patch exactly when its tree carries that
+          # arm and something turns the macro off for a 16.1 build. 18.3.1 has no such file at
+          # all and answers 0, which is the skip shape. The flag therefore reads two things:
+          # the file and the unguarded exchange line, plus the gate that rewrites the macro it
+          # depends on. The third condition keeps the arm and the macro together: a ref whose
+          # category is already unconditioned (no gate patch needed) compiles the arm at macro 1
+          # and needs no fence, and the file's absence settles 18.3.1 before the line is read.
+          #
+          # Comments are stripped before any directive or target test, in one pass with a
+          # cross-line block state: a line whose first non-space characters are // becomes
+          # empty, a trailing // comment is cut at its first occurrence, and /* ... */ is
+          # removed with an in-block flag that survives to the next line. Neither form may
+          # hide a real target line, which would answer the silent-skip direction, and neither
+          # may raise a fake guard, which would answer the noisy one. String literals are not
+          # lexed: a // or /* inside one is treated as a comment too, and neither the four
+          # directives nor the exchange line this reads contains a string.
+          if [ -f WebKit/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm ] && \
+              [ "$ref_needs_avsamplebuffer_video_renderer_gate" = 1 ] && \
+              awk '
+                {
+                  line = $0
+                  code = ""
+                  while (length(line) > 0) {
+                    if (inComment) {
+                      at = index(line, "*/")
+                      if (at == 0) { line = ""; break }
+                      line = substr(line, at + 2)
+                      inComment = 0
+                      continue
+                    }
+                    blockAt = index(line, "/*")
+                    lineAt = index(line, "//")
+                    if (lineAt > 0 && (blockAt == 0 || lineAt < blockAt)) {
+                      code = code substr(line, 1, lineAt - 1)
+                      break
+                    }
+                    if (blockAt == 0) { code = code line; break }
+                    code = code substr(line, 1, blockAt - 1)
+                    line = substr(line, blockAt + 2)
+                    inComment = 1
+                  }
+                }
+                code ~ /^[[:space:]]*#[[:space:]]*if/ {
+                  depth++
+                  if (code ~ /HAVE\(AVSAMPLEBUFFERVIDEORENDERER\)/) guard = depth
+                  next
+                }
+                code ~ /^[[:space:]]*#[[:space:]]*endif/ {
+                  if (depth == guard) guard = 0
+                  depth--
+                  next
+                }
+                code ~ /^[[:space:]]*#[[:space:]]*(else|elif)/ {
+                  if (depth == guard) guard = 0
+                  next
+                }
+                code ~ /rendererToExpire = std::exchange\(m_sampleBufferVideoRenderer, \{ \}\);/ {
+                  target = 1
+                  guarded = (guard != 0)
+                }
+                END { exit !(target && !guarded) }' \
+                WebKit/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm 2>/dev/null; then
+            ref_needs_avsamplebuffer_layer_arm_conversion=1
+          fi
           # patches/ios16-webcore-unguarded-availability-downgrade.patch appends
           # -Wno-error=unguarded-availability to the WARNING_CFLAGS line in
           # Source/WebCore/Configurations/Base.xcconfig, which is line 90 on 626. The group is an
@@ -981,6 +1054,7 @@ jobs:
           echo "unguarded iOS 17 CoreMedia tag declarations below a 17.0 deployment target in ${WEBKIT_REF}: ${ref_needs_cmtag_decode_gates}"
           echo "the public Vector::data patch is required in ${WEBKIT_REF}: ${ref_needs_vector_data_gates}"
           echo "the AVSampleBufferVideoRenderer gate patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_video_renderer_gate}"
+          echo "the AVSampleBufferVideoRenderer Layer arm conversion patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_layer_arm_conversion}"
           echo "the WebCore unguarded-availability downgrade patch is required in ${WEBKIT_REF}: ${ref_needs_webcore_unguarded_availability_downgrade}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
@@ -1192,6 +1266,24 @@ jobs:
                   # longer matches the hunk.
                   if [ "$ref_needs_webcore_unguarded_availability_downgrade" != 1 ]; then
                     echo "${WEBKIT_REF} does not promote -Wunguarded-availability to an error in WebCore: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
+                ios16-avsamplebuffer-layer-arm-conversion.patch)
+                  # A ref whose AudioVideoRendererAVFObjC.mm moves m_sampleBufferVideoRenderer
+                  # into rendererToExpire without a HAVE(AVSAMPLEBUFFERVIDEORENDERER) fence, and
+                  # whose WebSampleBufferVideoRendering.h hides the category that conversion
+                  # needs when the macro is 0, needs this patch: at a 16.1 deployment target the
+                  # macro resolves to 0, the RetainPtr conversion has no candidate constructor,
+                  # and the compile stops with the error run 48982199805 recorded at :1648. 18.3.1
+                  # has no AudioVideoRendererAVFObjC.mm at all, so it answers 0 and a skip there
+                  # is correct. What must not pass silently is a ref that still carries the
+                  # unguarded exchange line and whose file no longer matches the hunk: that ref
+                  # fails exactly the way run 48982199805 did.
+                  if [ "$ref_needs_avsamplebuffer_layer_arm_conversion" != 1 ]; then
+                    echo "${WEBKIT_REF} has no unguarded Layer arm conversion to fence: $p"
                   else
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
