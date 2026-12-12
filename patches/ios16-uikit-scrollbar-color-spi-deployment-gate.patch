@@ -1,0 +1,48 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 11517defc..75fefead9 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1816,9 +1816,9 @@
+ #endif
+ 
+ #if !defined(HAVE_UIKIT_SCROLLBAR_COLOR_SPI) \
+-    && (PLATFORM(IOS) || PLATFORM(MACCATALYST) \
+-    || PLATFORM(WATCHOS) \
+-    || PLATFORM(APPLETV))
++    && (((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 260000))
+ #define HAVE_UIKIT_SCROLLBAR_COLOR_SPI 1
+ #endif
+ 
+diff --git a/Source/WebKit/UIProcess/RemoteLayerTree/ios/ScrollingTreeScrollingNodeDelegateIOS.mm b/Source/WebKit/UIProcess/RemoteLayerTree/ios/ScrollingTreeScrollingNodeDelegateIOS.mm
+index ca7a6c880..0ea6edd91 100644
+--- a/Source/WebKit/UIProcess/RemoteLayerTree/ios/ScrollingTreeScrollingNodeDelegateIOS.mm
++++ b/Source/WebKit/UIProcess/RemoteLayerTree/ios/ScrollingTreeScrollingNodeDelegateIOS.mm
+@@ -467,13 +467,19 @@ ALLOW_DEPRECATED_DECLARATIONS_END
+         BEGIN_BLOCK_OBJC_EXCEPTIONS
+         RetainPtr scrollView = this->scrollView();
+ 
+-        if (scrollbarColor) {
+-            RetainPtr thumbColor = cocoaColor(scrollbarColor->thumbColor);
+-            [scrollView _setHorizontalScrollIndicatorColor:thumbColor.get()];
+-            [scrollView _setVerticalScrollIndicatorColor:thumbColor.get()];
+-        } else {
+-            [scrollView _setHorizontalScrollIndicatorColor:nil];
+-            [scrollView _setVerticalScrollIndicatorColor:nil];
++        // The exception block makes a throw here survivable, not correct: the setters are the iOS 26
++        // SPI the macro names, and a tree that forces the macro on compiles them against an older
++        // UIKit. The same capability test WKWebViewIOS.mm uses keeps both sites consistent, and it
++        // answers for the process that is actually running rather than for the deployment target.
++        if ([scrollView respondsToSelector:@selector(_setHorizontalScrollIndicatorColor:)] && [scrollView respondsToSelector:@selector(_setVerticalScrollIndicatorColor:)]) {
++            if (scrollbarColor) {
++                RetainPtr thumbColor = cocoaColor(scrollbarColor->thumbColor);
++                [scrollView _setHorizontalScrollIndicatorColor:thumbColor.get()];
++                [scrollView _setVerticalScrollIndicatorColor:thumbColor.get()];
++            } else {
++                [scrollView _setHorizontalScrollIndicatorColor:nil];
++                [scrollView _setVerticalScrollIndicatorColor:nil];
++            }
+         }
+ 
+         END_BLOCK_OBJC_EXCEPTIONS
