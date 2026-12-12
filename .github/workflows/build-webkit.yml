@@ -936,13 +936,59 @@ jobs:
           # depends on. The third condition keeps the arm and the macro together: a ref whose
           # category is already unconditioned (no gate patch needed) compiles the arm at macro 1
           # and needs no fence, and the file's absence settles 18.3.1 before the line is read.
+          #
+          # Comments are stripped before any directive or target test, in one pass with a
+          # cross-line block state: a line whose first non-space characters are // becomes
+          # empty, a trailing // comment is cut at its first occurrence, and /* ... */ is
+          # removed with an in-block flag that survives to the next line. Neither form may
+          # hide a real target line, which would answer the silent-skip direction, and neither
+          # may raise a fake guard, which would answer the noisy one. String literals are not
+          # lexed: a // or /* inside one is treated as a comment too, and neither the four
+          # directives nor the exchange line this reads contains a string.
           if [ -f WebKit/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm ] && \
               [ "$ref_needs_avsamplebuffer_video_renderer_gate" = 1 ] && \
               awk '
-                /^[[:space:]]*#[[:space:]]*if/ { depth++; if ($0 ~ /HAVE\(AVSAMPLEBUFFERVIDEORENDERER\)/) guard = depth; next }
-                /^[[:space:]]*#[[:space:]]*endif/ { if (depth == guard) guard = 0; depth--; next }
-                /^[[:space:]]*#[[:space:]]*(else|elif)/ { if (depth == guard) guard = 0; next }
-                /rendererToExpire = std::exchange\(m_sampleBufferVideoRenderer, \{ \}\);/ { target = 1; guarded = (guard != 0) }
+                {
+                  line = $0
+                  code = ""
+                  while (length(line) > 0) {
+                    if (inComment) {
+                      at = index(line, "*/")
+                      if (at == 0) { line = ""; break }
+                      line = substr(line, at + 2)
+                      inComment = 0
+                      continue
+                    }
+                    blockAt = index(line, "/*")
+                    lineAt = index(line, "//")
+                    if (lineAt > 0 && (blockAt == 0 || lineAt < blockAt)) {
+                      code = code substr(line, 1, lineAt - 1)
+                      break
+                    }
+                    if (blockAt == 0) { code = code line; break }
+                    code = code substr(line, 1, blockAt - 1)
+                    line = substr(line, blockAt + 2)
+                    inComment = 1
+                  }
+                }
+                code ~ /^[[:space:]]*#[[:space:]]*if/ {
+                  depth++
+                  if (code ~ /HAVE\(AVSAMPLEBUFFERVIDEORENDERER\)/) guard = depth
+                  next
+                }
+                code ~ /^[[:space:]]*#[[:space:]]*endif/ {
+                  if (depth == guard) guard = 0
+                  depth--
+                  next
+                }
+                code ~ /^[[:space:]]*#[[:space:]]*(else|elif)/ {
+                  if (depth == guard) guard = 0
+                  next
+                }
+                code ~ /rendererToExpire = std::exchange\(m_sampleBufferVideoRenderer, \{ \}\);/ {
+                  target = 1
+                  guarded = (guard != 0)
+                }
                 END { exit !(target && !guarded) }' \
                 WebKit/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm 2>/dev/null; then
             ref_needs_avsamplebuffer_layer_arm_conversion=1
