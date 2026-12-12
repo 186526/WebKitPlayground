@@ -1,0 +1,23 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1696,8 +1696,18 @@
+ #define HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT 1
+ #endif
+ 
++/* -[_UINavigationInteractiveTransitionBase contentSwipeGestureRecognizer] belongs to the iOS 26
++   UIKit. Probing a 16.1 device (iPad14,4, Darwin 22.1.0) through the Objective-C runtime reports a
++   null class_getInstanceMethod for that selector on both _UINavigationInteractiveTransitionBase and
++   its subclass _UINavigationInteractiveTransition, while the positive control -[UIScrollView
++   setBounces:] answers in the same run. The block below keys the macro on the platform alone, so a
++   16.1 build compiles the two sends in ViewGestureControllerIOS.mm and the getter itself raises
++   doesNotRecognizeSelector:. No sdkdb under WebKitLibraries/SDKDBs records the selector, so the
++   release number comes from the 26 numbering the same UIKit generation gives the liquid glass APIs.
++   Only the iOS arm carries the test: that is the arm this build measures, and the visionOS, watchOS
++   and tvOS arms keep the answer upstream gave them. */
+ #if !defined(HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER) \
+-    && (PLATFORM(IOS) || PLATFORM(MACCATALYST) \
++    && (((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000) \
+     || PLATFORM(VISION) \
+     || PLATFORM(WATCHOS) \
+     || PLATFORM(APPLETV))

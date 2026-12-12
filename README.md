@@ -336,8 +336,9 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `REQUIRED PATCH DOES NOT APPLY`; a name no `case` registers stops it with
   `UNREGISTERED PATCH DOES NOT APPLY`; `webkit_iOS_16.*` dumps skip by design. After the loop it
   checks that every declared `new file mode` exists on disk, that `translateOutgoingMessageName` is in
-  `Encoder.cpp`, that both ASC guard checkers exit 0 on the patched files, and that every include the
-  patches add resolves under `WebKit/Source` or `DerivedSources-output.xcfilelist`.
+  `Encoder.cpp`, that both ASC guard checkers, the SPI allowlist split checker and the content swipe
+  gesture recognizer gate exit 0 on the patched files, and that every include the patches add resolves
+  under `WebKit/Source` or `DerivedSources-output.xcfilelist`.
 - `Refuse a build that ships 18.3 without the message number translation` — carries no `apply_patch`
   condition, so on such a ref `apply_patch=false` fails instead of quietly shipping a deb that leaves
   every page blank under 16.1.
@@ -352,17 +353,18 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   window scene geometry reads are unreachable from the 16.1 build`, `Check the scroll indicator color
   sends are behind a capability test`, `Check the Liquid Glass scroll-pocket API is behind a 26.0
   deployment target`, `Check the UIScrollView scrollbar colour SPI is behind a 26.0 deployment
-  target`, then `Assert iOS 16.1 deployment gates` over the built images.
+  target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, then
+  `Assert iOS 16.1 deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 48 files: 46 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 49 files: 47 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 24 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 25 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -375,13 +377,14 @@ from the checkout says the ref needs nothing from it.
 | `ios16-cm-tagged-buffer-group-decode` | puts the VideoToolbox multi-image decode path behind `HAVE(CM_TAGGED_BUFFER_GROUP)`, whose two functions are iOS 17.0; below 17.0 it decodes through `VTDecompressionSessionDecodeFrameWithOutputHandler` and hands the handler a null group |
 | `ios16-cm-tagged-buffer-group-gate` | wraps the iOS 17.0 `CMTag` and `CMTaggedBufferGroupRef` declarations in `CoreMediaSoftLink` behind `HAVE(CM_TAGGED_BUFFER_GROUP)`; bare, clang rejects 19 lines in `pal/cf/CoreMediaSoftLink.h` with `-Wunguarded-availability-new`, and the non-optional soft links abort at `dlsym` on 16.1 |
 | `ios16-cm-tagged-buffer-group-session` | gates the MV-HEVC helpers in `WebCoreDecompressionSession.mm` and sets `m_stereoSupported` to false when the switch is off, so no iOS 17 CoreMedia or VideoToolbox symbol is called from the decode session at 16.1 |
+| `ios16-content-swipe-gesture-recognizer-deployment-gate` | puts a `__IPHONE_OS_VERSION_MIN_REQUIRED >= 260000` test on the iOS arm of `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER`; 626 keys it on the platform alone, so a 16.1 build compiles the two `contentSwipeGestureRecognizer` sends in `ViewGestureControllerIOS.mm:86-89`, which `setAllowsBackForwardNavigationGestures:` reaches through `installSwipeHandler`, and the getter raises `doesNotRecognizeSelector:` because the 16.1 UIKit has no such selector on `_UINavigationInteractiveTransitionBase` |
 | `ios16-corecrypto-curve25519-inline` | keeps WebCore from referencing `cccurve25519_make_*` externally, which 16.1 does not export and which makes the WebCore image fail to `dlopen` with `Symbol not found` |
 | `ios16-extensionkit-termination-compile-fix` | widens the `terminateWithReason` declaration to `#if !USE(EXTENSIONKIT)` so the watchdog compiles when the flag is 0; 626 only, skipped on 18.3.1 |
 | `ios16-ipc-message-number-translation` | the cross-generation message renumbering described above; the bare name serves the 18.3.1 tree and `-626` the 626 tree, since the hunks are anchored on each tree's own lines |
+| `ios16-liquid-glass-deployment-gate` | conditions `HAVE_LIQUID_GLASS` on a 26.0 deployment target on all five platforms, fences the twelve scroll-pocket sends behind it, and wraps the four unguarded `isLiquidGlassEnabled()` callers in `WKFormAccessoryView.mm` and `WebPreferencesDefaultValuesCocoa.mm` so the macro-off build compiles; 626 opens the macro for every iOS build, so a 16.1 target compiles `topEdgeEffect`, `_setPocketColor:forEdge:` and `_setPrefersSolidColorHardPocket:forEdge:`, each of which raises `doesNotRecognizeSelector:` on a 16.1 device |
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
-| `ios16-liquid-glass-deployment-gate` | conditions `HAVE_LIQUID_GLASS` on a 26.0 deployment target on all five platforms, fences the twelve scroll-pocket sends behind it, and wraps the four unguarded `isLiquidGlassEnabled()` callers in `WKFormAccessoryView.mm` and `WebPreferencesDefaultValuesCocoa.mm` so the macro-off build compiles; 626 opens the macro for every iOS build, so a 16.1 target compiles `topEdgeEffect`, `_setPocketColor:forEdge:` and `_setPrefersSolidColorHardPocket:forEdge:`, each of which raises `doesNotRecognizeSelector:` on a 16.1 device |
 | `ios16-spi-audit-legacy-allowlist-split` | moves six names out of the one ungated `[[legacy]]` block in `AllowedSPI-legacy.toml` into four blocks carrying `requires-os = ["iOS >= 17.00"]`; at a 16.1 deployment target the audit sees no import for any of them and stops `PhaseScriptExecution "Audit SPI use"`, which is run 49002233461's failure. The four names it recorded are `PKDisbursementPaymentRequest`, `initWithMediaEnvironment:`, and the two `UIAccessibility` inline-completion symbols; the two privacy selectors join them because the privacy gate turns off their only send sites |
 | `ios16-ui-window-scene-geometry-coordinate-space-gate` | puts an `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000` clause on `HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE`, so a 16.1 build takes the `#elif PLATFORM(IOS) || PLATFORM(MACCATALYST)` arm and records `CGSizeZero` instead of sending `coordinateSpace`, which neither `UIWindowSceneGeometry` nor `UIScene` implements on 16.1; it also adds a `respondsToSelector:` test in front of the `isInteractivelyResizing` read at `WKWebViewIOS.mm:1247`, which 16.1 does not implement either |
 | `ios16-uikit-scrollbar-color-spi-deployment-gate` | restores the deployment-target term upstream wrote for `HAVE_UIKIT_SCROLLBAR_COLOR_SPI` and the 626 tree dropped: the block is `b98f504bcb`'s three arms with the `260000` terms `2726e5dbb0` deleted alongside its 26.2 deployment floor, so at 16.1 all fourteen lines across the five UIKit sites compile out, including the six reads of the two indicator-colour getters that no runtime test covers; the same patch also gives the `ScrollingTreeScrollingNodeDelegateIOS.mm` sends the `respondsToSelector:` test `WKWebViewIOS.mm` already carries, inside the exception block that site already had, while `WKWebViewIOS.mm` keeps the test alone because an exception block in `-_updateScrollViewForTransaction:` would swallow unrelated failures |
@@ -449,7 +452,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 38 records, grouped by what they answer.
+`docs/` holds 39 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -523,7 +526,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (9):
+Building (10):
 
 - [`ios16-advanced-privacy-protections-deployment-gate.md`](docs/ios16-advanced-privacy-protections-deployment-gate.md)
   — why `/usr/lib/libobjc.A.dylib` on 16.1 implements neither privacy selector, what the four send
@@ -553,6 +556,9 @@ Building (9):
   `UIScrollView` indicator-colour selectors 16.1 does not implement, the fourteen lines across five
   files that use them, and why the fix has both the restored 26.0 macro gate and the capability
   tests at the two send sites.
+- [`ios16-content-swipe-gesture-recognizer-gate.md`](docs/ios16-content-swipe-gesture-recognizer-gate.md)
+  — the two `contentSwipeGestureRecognizer` sends a 16.1 build compiles, and why
+  `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` belongs at a 26.0 deployment target.
 
 ## Known limitations and troubleshooting
 
