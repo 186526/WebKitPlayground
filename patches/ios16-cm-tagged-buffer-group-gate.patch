@@ -1,0 +1,80 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -777,6 +777,12 @@
+ #endif
+ 
+ #if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST) || PLATFORM(APPLETV)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) \
++    || PLATFORM(VISION)
++#define HAVE_CM_TAGGED_BUFFER_GROUP 1
++#endif
++
++#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \
+     || ((PLATFORM(IOS) || PLATFORM(MACCATALYST) || PLATFORM(APPLETV)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000)
+ #define HAVE_AVCAPTUREPHOTOOUTPUT_READINESS_COORDINATOR 1
+ #endif
+diff --git a/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h b/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h
+--- a/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h
++++ b/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h
+@@ -205,10 +205,14 @@
+ #define CMSampleBufferCreateReadyWithImageBuffer softLink_CoreMedia_CMSampleBufferCreateReadyWithImageBuffer
+ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMSampleBufferCreateForImageBuffer, OSStatus, (CFAllocatorRef allocator, CVImageBufferRef imageBuffer, Boolean dataReady, CMSampleBufferMakeDataReadyCallback makeDataReadyCallback, void* makeDataReadyRefcon, CMVideoFormatDescriptionRef formatDescription, const CMSampleTimingInfo* sampleTiming, CF_RETURNS_RETAINED CMSampleBufferRef* sampleBufferOut), (allocator, imageBuffer, dataReady, makeDataReadyCallback, makeDataReadyRefcon, formatDescription, sampleTiming, sampleBufferOut))
+ #define CMSampleBufferCreateForImageBuffer softLink_CoreMedia_CMSampleBufferCreateForImageBuffer
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup, OSStatus,  (CFAllocatorRef allocator, CMTaggedBufferGroupRef taggedBufferGroup, CF_RETURNS_RETAINED CMTaggedBufferGroupFormatDescriptionRef *formatDescriptionOut), (allocator, taggedBufferGroup, formatDescriptionOut))
+ #define CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup softLink_CoreMedia_CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup
+ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMSampleBufferCreateForTaggedBufferGroup, OSStatus, (CFAllocatorRef allocator, CMTaggedBufferGroupRef taggedBufferGroup, CMTime sbufPTS, CMTime sbufDuration, CMTaggedBufferGroupFormatDescriptionRef formatDescription, CF_RETURNS_RETAINED CMSampleBufferRef *sBufOut), (allocator, taggedBufferGroup, sbufPTS, sbufDuration, formatDescription, sBufOut))
+ #define CMSampleBufferCreateForTaggedBufferGroup softLink_CoreMedia_CMSampleBufferCreateForTaggedBufferGroup
++#else
++typedef struct OpaqueCMTaggedBufferGroup* CMTaggedBufferGroupRef;
++#endif
+ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMSampleBufferGetDecodeTimeStamp, CMTime, (CMSampleBufferRef sbuf), (sbuf))
+ #define CMSampleBufferGetDecodeTimeStamp softLink_CoreMedia_CMSampleBufferGetDecodeTimeStamp
+ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMSampleBufferGetDuration, CMTime, (CMSampleBufferRef sbuf), (sbuf))
+@@ -496,6 +500,7 @@
+ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMVideoFormatDescriptionCreateFromH264ParameterSets, OSStatus, (CFAllocatorRef allocator, size_t parameterSetCount, const uint8_t* const* parameterSetPointers, const size_t* parameterSetSizes, int NALUnitHeaderLength, CF_RETURNS_RETAINED CMFormatDescriptionRef* formatDescriptionOut), (allocator, parameterSetCount, parameterSetPointers, parameterSetSizes, NALUnitHeaderLength, formatDescriptionOut))
+ #define CMVideoFormatDescriptionCreateFromH264ParameterSets softLink_CoreMedia_CMVideoFormatDescriptionCreateFromH264ParameterSets
+ 
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+ SOFT_LINK_CONSTANT_FOR_HEADER(PAL, CoreMedia, kCMTagInvalid, CMTag)
+ #define kCMTagInvalid get_CoreMedia_kCMTagInvalidSingleton()
+ SOFT_LINK_CONSTANT_FOR_HEADER(PAL, CoreMedia, kCMTagMediaTypeVideo, CMTag)
+@@ -534,6 +539,7 @@
+ #define CMTaggedBufferGroupGetCount softLink_CoreMedia_CMTaggedBufferGroupGetCount
+ SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMTaggedBufferGroupGetCVPixelBufferAtIndex, CVPixelBufferRef, (CMTaggedBufferGroupRef group, CFIndex index), (group, index))
+ #define CMTaggedBufferGroupGetCVPixelBufferAtIndex softLink_CoreMedia_CMTaggedBufferGroupGetCVPixelBufferAtIndex
++#endif
+ 
+ namespace PAL {
+ 
+diff --git a/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.cpp b/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.cpp
+--- a/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.cpp
++++ b/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.cpp
+@@ -123,8 +123,10 @@
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMSampleBufferCreateCopyWithNewTiming, OSStatus, (CFAllocatorRef allocator, CMSampleBufferRef originalSBuf, CMItemCount numSampleTimingEntries, const CMSampleTimingInfo* sampleTimingArray, CMSampleBufferRef* sBufCopyOut), (allocator, originalSBuf, numSampleTimingEntries, sampleTimingArray, sBufCopyOut), PAL_EXPORT)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMSampleBufferCreateReadyWithImageBuffer, OSStatus, (CFAllocatorRef allocator, CVImageBufferRef imageBuffer, CMVideoFormatDescriptionRef formatDescription, const CMSampleTimingInfo* sampleTiming, CMSampleBufferRef* sBufOut), (allocator, imageBuffer, formatDescription, sampleTiming, sBufOut), PAL_EXPORT)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMSampleBufferCreateForImageBuffer, OSStatus, (CFAllocatorRef allocator, CVImageBufferRef imageBuffer, Boolean dataReady, CMSampleBufferMakeDataReadyCallback makeDataReadyCallback, void* makeDataReadyRefcon, CMVideoFormatDescriptionRef formatDescription, const CMSampleTimingInfo* sampleTiming, CMSampleBufferRef* sampleBufferOut), (allocator, imageBuffer, dataReady, makeDataReadyCallback, makeDataReadyRefcon, formatDescription, sampleTiming, sampleBufferOut), PAL_EXPORT)
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup, OSStatus, (CFAllocatorRef allocator, CMTaggedBufferGroupRef taggedBufferGroup, CMTaggedBufferGroupFormatDescriptionRef *formatDescriptionOut), (allocator, taggedBufferGroup, formatDescriptionOut), PAL_EXPORT)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMSampleBufferCreateForTaggedBufferGroup, OSStatus, (CFAllocatorRef allocator, CMTaggedBufferGroupRef taggedBufferGroup, CMTime sbufPTS, CMTime sbufDuration, CMTaggedBufferGroupFormatDescriptionRef formatDescription, CMSampleBufferRef *sBufOut), (allocator, taggedBufferGroup, sbufPTS, sbufDuration, formatDescription, sBufOut), PAL_EXPORT)
++#endif
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMSampleBufferGetDecodeTimeStamp, CMTime, (CMSampleBufferRef sbuf), (sbuf), PAL_EXPORT)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMSampleBufferGetDuration, CMTime, (CMSampleBufferRef sbuf), (sbuf), PAL_EXPORT)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMSampleBufferGetImageBuffer, CVImageBufferRef, (CMSampleBufferRef sbuf), (sbuf), PAL_EXPORT)
+@@ -272,6 +274,7 @@
+ 
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMVideoFormatDescriptionCreateFromH264ParameterSets, OSStatus, (CFAllocatorRef allocator, size_t parameterSetCount, const uint8_t* const* parameterSetPointers, const size_t* parameterSetSizes, int NALUnitHeaderLength, CMFormatDescriptionRef* formatDescriptionOut), (allocator, parameterSetCount, parameterSetPointers, parameterSetSizes, NALUnitHeaderLength, formatDescriptionOut), PAL_EXPORT)
+ 
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+ SOFT_LINK_CONSTANT_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, kCMTagInvalid, CMTag, PAL_EXPORT)
+ SOFT_LINK_CONSTANT_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, kCMTagMediaTypeVideo, CMTag, PAL_EXPORT)
+ SOFT_LINK_CONSTANT_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, kCMTagStereoLeftEye, CMTag, PAL_EXPORT)
+@@ -291,6 +294,7 @@
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMTaggedBufferGroupCreate, OSStatus, (CFAllocatorRef allocator, CFArrayRef tagCollections, CFArrayRef buffers, CM_RETURNS_RETAINED_PARAMETER CMTaggedBufferGroupRef *groupOut), (allocator, tagCollections, buffers, groupOut), PAL_EXPORT)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMTaggedBufferGroupGetCount, CMItemCount, (CMTaggedBufferGroupRef group), (group), PAL_EXPORT)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMTaggedBufferGroupGetCVPixelBufferAtIndex, CVPixelBufferRef, (CMTaggedBufferGroupRef group, CFIndex index), (group, index), PAL_EXPORT)
++#endif
+ 
+ #if PLATFORM(MAC)
+ SOFT_LINK_FUNCTION_FOR_SOURCE_WITH_EXPORT(PAL, CoreMedia, CMAudioDeviceClockCreate, OSStatus, (CFAllocatorRef allocator, CFStringRef deviceUID, CMClockRef* clockOut), (allocator, deviceUID, clockOut), PAL_EXPORT)
