@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/Configurations/AllowedSPI-legacy.toml b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
-index 8479510..fdd2531 100644
+index 8479510..a204e11 100644
 --- a/Source/WebCore/Configurations/AllowedSPI-legacy.toml
 +++ b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
 @@ -159,7 +159,6 @@ classes = [
@@ -10,7 +10,18 @@ index 8479510..fdd2531 100644
      "PKPaymentInstallmentConfiguration",
      "PKPaymentInstallmentItem",
      "PKPaymentSetupConfiguration",
-@@ -306,7 +305,6 @@ selectors = [
+@@ -248,10 +247,8 @@ selectors = [
+     { name = "_setPrivacyProxyFailClosedForUnreachableNonMainHosts:", class = "?" },
+     { name = "_setProperty:forKey:", class = "?" },
+     { name = "_setSuppressesAudioRendering:", class = "?" },
+-    { name = "_setUseEnhancedPrivacyMode:", class = "?" },
+     { name = "_standardMarkerAttributesForAttributes:", class = "?" },
+     { name = "_storagePartition", class = "?" },
+-    { name = "_useEnhancedPrivacyMode", class = "?" },
+     { name = "_web_URLWithString:relativeToURL:", class = "?" },
+     { name = "_web_createFileAtPath:contents:attributes:", class = "?" },
+     { name = "_web_localizedDescription", class = "?" },
+@@ -306,7 +303,6 @@ selectors = [
      { name = "initWithDecisionQueue:", class = "?" },
      { name = "initWithFileType:error:", class = "?" },
      { name = "initWithFileWrapper:", class = "?" },
@@ -18,7 +29,7 @@ index 8479510..fdd2531 100644
      { name = "initWithPlayerLayerView:", class = "?" },
      { name = "initWithPublicKey:error:", class = "?" },
      { name = "initWithRTF:documentAttributes:", class = "?" },
-@@ -708,8 +706,6 @@ symbols = [
+@@ -708,8 +704,6 @@ symbols = [
      "SecTrustDeserialize",
      "SecTrustSerialize",
      "SecTrustSetClientAuditToken",
@@ -27,7 +38,7 @@ index 8479510..fdd2531 100644
      "UIAccessibilityTokenAttachment",
      "UIAccessibilityTokenBlockquoteLevel",
      "UIAccessibilityTokenBold",
-@@ -894,3 +890,44 @@ symbols = [
+@@ -894,3 +888,62 @@ symbols = [
      "vk_cgImageRemoveBackgroundWithDownsizing",
      "CFStringGetRangeOfCharacterClusterAtIndex",
  ]
@@ -70,5 +81,23 @@ index 8479510..fdd2531 100644
 +symbols = [
 +    "UIAccessibilityAcceptedInlineTextCompletion",
 +    "UIAccessibilityInlineTextCompletion",
++]
++requires-os = ["iOS >= 17.00"]
++
++[[legacy]]
++# -[NSMutableURLRequest _useEnhancedPrivacyMode] and -[NSMutableURLRequest _setUseEnhancedPrivacyMode:]
++# are iOS 17. Every send sits inside #if HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS) in
++# ResourceRequestCocoa.mm:55 and :254 and NetworkDataTaskCocoa.mm:92 and :95, and
++# patches/ios16-advanced-privacy-protections-deployment-gate.patch keys that macro on
++# __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000, so a 16.1 build compiles no send and imports neither
++# selector. This block is what keeps the WebCore audit from reporting them as
++# "allowed selector ... is not used" and stopping PhaseScriptExecution "Audit SPI use"; with the
++# macro at 1 both names are imported and the entry is live, so the gate never hides a real use.
++# The gate is requires-os, not requires, for the reason the blocks above give: the audit reads
++# HAVE_* from the response file built out of GCC_PREPROCESSOR_DEFINITIONS, while __OS_VERSION_iOS is
++# the audited binary's own dyld platform minos, i.e. IPHONEOS_DEPLOYMENT_TARGET.
++selectors = [
++    { name = "_setUseEnhancedPrivacyMode:", class = "?" },
++    { name = "_useEnhancedPrivacyMode", class = "?" },
 +]
 +requires-os = ["iOS >= 17.00"]

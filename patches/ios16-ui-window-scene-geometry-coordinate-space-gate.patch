@@ -1,0 +1,53 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..d0921a0 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1775,8 +1775,16 @@
+ #define HAVE_LIQUID_GLASS 1
+ #endif
+ 
++/* -[UIWindowSceneGeometry coordinateSpace] is iOS 17. On the 16.1 device class_copyMethodList lists
++   seven instance methods (interfaceOrientation, copyWithZone:, _init, isEqual:, systemFrame,
++   _setInterfaceOrientation:, _setSystemFrame:) and neither coordinateSpace nor its UIScene twin is
++   among them, so both arms of this macro's consumer throw. -didMoveToWindow calls
++   -_updateLastKnownWindowSizeAndOrientation unconditionally, so every WKWebView added to a window
++   reaches it. 18.3.1 has no such macro at all: its WKWebViewIOS.mm:1941 reads scene.coordinateSpace
++   against an iOS 18 system, which is not a shape to copy onto 16.1. Restricting the macro to iOS 17
++   and later makes the consumer's iOS arm CGSizeZero on 16.1. */
+ #if !defined(HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE) \
+-    && (PLATFORM(IOS) || PLATFORM(MACCATALYST) \
++    && (((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) \
+     || PLATFORM(VISION) \
+     || PLATFORM(WATCHOS) \
+     || PLATFORM(APPLETV))
+diff --git a/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm b/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+index d229698..9d2c557 100644
+--- a/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
++++ b/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+@@ -1244,7 +1244,12 @@ static void changeContentOffsetBoundedInValidRange(UIScrollView *scrollView, Web
+ 
+                 // rdar://157669095: SFSafariViewController may misplace content if geometry updates are deferred.
+                 // Dispatch updates as long as the scene isn't being interactively resized.
+-                if (WTF::IOSApplication::isSafariViewService() && !self.window.windowScene.effectiveGeometry.isInteractivelyResizing)
++                // -isInteractivelyResizing arrived with the live-resize SPI in iOS 17, and this
++                // line runs for Safari and SFSafariViewController on every deferred geometry
++                // update. The live-resize path below guards the same getter with
++                // respondsToSelector:, so do the same here instead of sending it unconditionally.
++                auto sceneGeometry = self.window.windowScene.effectiveGeometry;
++                if (WTF::IOSApplication::isSafariViewService() && (![sceneGeometry respondsToSelector:@selector(isInteractivelyResizing)] || !sceneGeometry.isInteractivelyResizing))
+                     return true;
+ 
+                 return false;
+@@ -1931,6 +1936,12 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
+     _lastKnownWindowSizeAndOrientation = {
+ #if HAVE(UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE)
+         [geometry coordinateSpace].bounds.size,
++#elif PLATFORM(IOS) || PLATFORM(MACCATALYST)
++        // Neither -[UIWindowSceneGeometry coordinateSpace] nor -[UIScene coordinateSpace] exists on
++        // iOS 16, so there is no size to record and the zero size is what
++        // -_frameOrBoundsWillChange already treats as "unchanged". The orientation is recorded, and
++        // -[UIWindowSceneGeometry interfaceOrientation] does exist on 16.1.
++        CGSizeZero,
+ #else
+         [scene coordinateSpace].bounds.size,
+ #endif

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require the four legacy SPI names to sit in their own iOS 17.0-gated blocks.
+"""Require the six legacy SPI names to sit in their own iOS 17.0-gated blocks.
 
 CI run 49002233461 stopped at PhaseScriptExecution "Audit SPI use" for target WebCore with four
 errors, all from Source/WebCore/Configurations/AllowedSPI-legacy.toml:
@@ -9,9 +9,13 @@ errors, all from Source/WebCore/Configurations/AllowedSPI-legacy.toml:
   error: allowed symbol "UIAccessibilityAcceptedInlineTextCompletion" is not used
   error: allowed symbol "UIAccessibilityInlineTextCompletion" is not used
 
-All four sat in one 765-line [[legacy]] block with no version clause. The audit answers "is not used"
-for an entry that no compiled unit imports, and every reference to these four names is preprocessed
-out at a 16.1 deployment target:
+All four sat in one 765-line [[legacy]] block with no version clause. A fifth and sixth name, the
+NSMutableURLRequest privacy selectors, sat in the same block and were live until the advanced privacy
+protections macro was gated: patches/ios16-advanced-privacy-protections-deployment-gate.patch keys
+HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS) on the deployment target, so at 16.1 every send
+compiles out and the audit reports both as unused, the same error one stage later. The audit answers
+"is not used" for an entry that no compiled unit imports, and every reference to these names is
+preprocessed out at a 16.1 deployment target:
 
   PKDisbursementPaymentRequest              PAL/pal/cocoa/PassKitSoftLink.{h,mm} and WebKit's
                                             Shared/ApplePay/cocoa/DisbursementRequestCocoa.mm, both
@@ -25,9 +29,14 @@ out at a 16.1 deployment target:
   UIAccessibilityAcceptedInlineTextCompletion    accessibility/ios/AccessibilityObjectIOS.mm:286
   UIAccessibilityInlineTextCompletion            same file :298, both inside #if HAVE(INLINE_PREDICTIONS)
                                                  raised to >= 170000 by the same patch
+  _useEnhancedPrivacyMode                   platform/network/cocoa/ResourceRequestCocoa.mm:55 and :254
+  _setUseEnhancedPrivacyMode:               and NetworkProcess/cocoa/NetworkDataTaskCocoa.mm:92 and :95,
+                                            all four inside #if HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)
+                                            keyed on __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000 by
+                                            patches/ios16-advanced-privacy-protections-deployment-gate.patch
 
-patches/ios16-spi-audit-legacy-allowlist-split.patch deletes the four names from that block and
-re-adds them in three blocks, each carrying requires-os = ["iOS >= 17.00"]. sdkdb.py materialises an
+patches/ios16-spi-audit-legacy-allowlist-split.patch deletes the six names from that block and
+re-adds them in four blocks, each carrying requires-os = ["iOS >= 17.00"]. sdkdb.py materialises an
 allowlist condition into active_cond only when the chain is satisfied, and _query_allowed_imports
 keeps a row only when allow_found > 0, so a gated entry that is not active never reaches the
 unused-name report. The clause is requires-os rather than requires because the audit reads ENABLE_*
@@ -38,13 +47,19 @@ binary's own dyld platform minos, i.e. IPHONEOS_DEPLOYMENT_TARGET.
 This script reads the patched TOML and asserts, without importing webkitapipy (the 18.3.1 tree has no
 Tools/Scripts/libraries/webkitapipy at all, and the checker runs on both trees):
 
-  * each of the four names appears exactly once in the file, so the audit's duplicate check
+  * each of the six names appears exactly once in the file, so the audit's duplicate check
     ("already mentioned in allowlist", allow.py:232) cannot fire, and it is nowhere in a block
     without a version clause;
   * the owning block carries requires-os naming exactly "iOS >= 17.00", and carries no requires
     clause, which would be a switch the audit cannot read;
   * the names are grouped the way the patch groups them: the class in the class list, the selector
-    in the selector list, and the two symbols together in one symbol list.
+    in the selector list, the two symbols together in one symbol list, and the two privacy
+    selectors together in one selector list.
+
+The two privacy selectors are the pair the advanced privacy gate turns off. A single block for the
+pair is what the audit needs: the two are sent from the same four guarded sites, so they compile out
+together, and gating them in two blocks would satisfy a per-name check while letting a future edit
+split one of them back out of the gate.
 
 Exit codes:
   0  every requirement holds, or the ref has no AllowedSPI-legacy.toml (the 18.3.1 tree)
@@ -79,7 +94,24 @@ REQUIRED = {
     "initWithMediaEnvironment:": "selectors",
     "UIAccessibilityAcceptedInlineTextCompletion": "symbols",
     "UIAccessibilityInlineTextCompletion": "symbols",
+    "_useEnhancedPrivacyMode": "selectors",
+    "_setUseEnhancedPrivacyMode:": "selectors",
 }
+
+# Groups that share one block because they share one guard. Each group is asserted to sit in a
+# single block, with exactly the listed names in the owning list.
+GROUPS = (
+    {
+        "members": ("UIAccessibilityAcceptedInlineTextCompletion", "UIAccessibilityInlineTextCompletion"),
+        "section": "symbols",
+        "why": "both uses sit under the same HAVE(INLINE_PREDICTIONS) guard",
+    },
+    {
+        "members": ("_useEnhancedPrivacyMode", "_setUseEnhancedPrivacyMode:"),
+        "section": "selectors",
+        "why": "both are sent from the same four sites under the one advanced privacy protections macro",
+    },
+)
 
 BLOCK_HEADER = re.compile(r"^\[\[legacy\]\]\s*$")
 SECTION = re.compile(r"^([A-Za-z][A-Za-z0-9-]*)\s*=\s*\[(.*)$")
@@ -238,29 +270,31 @@ def inspect(toml: Path) -> tuple[list[str], list[Block]]:
         else:
             owners[name] = block
 
-    # The two constants share one block because they share one guard. Two gated blocks holding one
-    # name each would satisfy every per-name check above and still not be the shape the patch writes,
-    # so grouping is asserted once both names have already passed their own checks.
-    constants = [name for name, section in REQUIRED.items() if section == "symbols"]
-    if all(name in owners for name in constants):
-        lines = sorted(owners[name].line for name in constants)
+    # Each group shares one block because it shares one guard. Two gated blocks holding one name each
+    # would satisfy every per-name check above and still not be the shape the patch writes, so
+    # grouping is asserted once every member has already passed its own checks.
+    for group in GROUPS:
+        members = group["members"]
+        if not all(name in owners for name in members):
+            continue
+        lines = sorted(owners[name].line for name in members)
         if len(set(lines)) > 1:
             failures.append(
-                f"{toml}: the two UIAccessibility constants are in different blocks ({lines}); the "
-                f"split puts them together because both uses sit under the same "
-                f"HAVE(INLINE_PREDICTIONS) guard")
-        else:
-            block = owners[constants[0]]
-            if sorted(block.symbols) != sorted(constants):
-                failures.append(
-                    f"{toml}: the block at line {block.line} must hold exactly the two constants, "
-                    f"not {block.symbols!r}")
+                f"{toml}: {', '.join(members)} are in different blocks ({lines}); the split puts "
+                f"them together because {group['why']}")
+            continue
+        block = owners[members[0]]
+        listed = getattr(block, group["section"])
+        if sorted(listed) != sorted(members):
+            failures.append(
+                f"{toml}: the block at line {block.line} must hold exactly "
+                f"{', '.join(sorted(members))} in its {group['section']} list, not {listed!r}")
     return (failures, blocks)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Require the four legacy SPI names to be gated behind iOS 17.0.",
+        description="Require the six legacy SPI names to be gated behind iOS 17.0.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--toml", required=True, type=Path,
@@ -271,7 +305,12 @@ def main() -> int:
 
     if not args.toml.is_file():
         # The 18.3.1 tree has no Source/WebCore/Configurations/AllowedSPI-legacy.toml, and no
-        # WK_AUDIT_SPI in its WebCore.xcconfig either, so this ref has no audit to pass.
+        # WK_AUDIT_SPI in its WebCore.xcconfig either, so this ref has no audit to pass. Both
+        # modes answer "not needed" there: a missing file cannot be patched, and reporting it as
+        # needing the patch would make the precheck contradict the apply loop's --check.
+        if args.needs_patch:
+            print(f"not needed: {args.toml} does not exist at this ref, so this tag runs no WebCore SPI audit")
+            return 3
         print(f"SKIP: {args.toml} does not exist at this ref, so this tag runs no WebCore SPI audit")
         return 0
 
@@ -285,14 +324,14 @@ def main() -> int:
             for failure in failures:
                 print(f"  - {failure}")
             return 0
-        print("no patch needed: the four names already sit in their own gated blocks")
+        print("no patch needed: the six names already sit in their own gated blocks")
         return 3
 
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}", file=sys.stderr)
         return 1
-    print(f"OK: the four names sit one per group in blocks gated at {GATE}")
+    print(f"OK: the six names sit in their groups in blocks gated at {GATE}")
     return 0
 
 
