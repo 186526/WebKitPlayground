@@ -1,0 +1,20 @@
+diff --git a/Source/WebCore/platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm b/Source/WebCore/platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm
+--- a/Source/WebCore/platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm
++++ b/Source/WebCore/platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm
+@@ -394,15 +394,15 @@
+     };
+ 
+     auto magicCookie = Vector<uint8_t>(sizeof(CoreAudioOpusHeader));
+-    *reinterpret_cast<CoreAudioOpusHeader*>(magicCookie.data()) = header;
++    *reinterpret_cast<CoreAudioOpusHeader*>(magicCookie.mutableSpan().data()) = header;
+ 
+     return magicCookie;
+ #endif
+ }
+ #endif
+ 
+ bool isOpusDecoderAvailable()
+ {
+ #if ENABLE(OPUS)
+     if (registerOpusDecoderIfNeeded())
+         return true;
