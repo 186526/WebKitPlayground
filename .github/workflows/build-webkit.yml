@@ -629,6 +629,7 @@ jobs:
           ref_needs_cmtag_decode_gates=0
           ref_needs_vector_data_gates=0
           ref_needs_avsamplebuffer_video_renderer_gate=0
+          ref_needs_webcore_unguarded_availability_downgrade=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -919,6 +920,21 @@ jobs:
               ref_needs_avsamplebuffer_video_renderer_gate=1
             fi
           fi
+          # patches/ios16-webcore-unguarded-availability-downgrade.patch appends
+          # -Wno-error=unguarded-availability to the WARNING_CFLAGS line in
+          # Source/WebCore/Configurations/Base.xcconfig, which is line 90 on 626. The group is an
+          # error only where Configurations/CommonBase.xcconfig puts -Werror=unguarded-availability
+          # into WK_COMMON_WARNING_CFLAGS: 626 does at :119, 18.3.1 does not at :62. Both the error
+          # group and the anchor line are read, because 18.3.1's line 90 ends in a different flag
+          # list (it carries -Wthread-safety where 626 carries -Wunsafe-buffer-usage), so it
+          # answers 0 and a skip is correct there. A ref that already carries the downgrade also
+          # answers 0: the patch has nothing left to append.
+          if [ -f WebKit/Configurations/CommonBase.xcconfig ] && \
+              grep -qF -- '-Werror=unguarded-availability' WebKit/Configurations/CommonBase.xcconfig 2>/dev/null && \
+              sed -n '90p' WebKit/Source/WebCore/Configurations/Base.xcconfig 2>/dev/null | grep -qF -- '-Wunsafe-buffer-usage' && \
+              ! sed -n '90p' WebKit/Source/WebCore/Configurations/Base.xcconfig 2>/dev/null | grep -qF -- '-Wno-error=unguarded-availability'; then
+            ref_needs_webcore_unguarded_availability_downgrade=1
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -965,6 +981,7 @@ jobs:
           echo "unguarded iOS 17 CoreMedia tag declarations below a 17.0 deployment target in ${WEBKIT_REF}: ${ref_needs_cmtag_decode_gates}"
           echo "the public Vector::data patch is required in ${WEBKIT_REF}: ${ref_needs_vector_data_gates}"
           echo "the AVSampleBufferVideoRenderer gate patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_video_renderer_gate}"
+          echo "the WebCore unguarded-availability downgrade patch is required in ${WEBKIT_REF}: ${ref_needs_webcore_unguarded_availability_downgrade}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1158,6 +1175,23 @@ jobs:
                   # matches the hunk: that ref fails exactly the way run 48939417381 did.
                   if [ "$ref_needs_avsamplebuffer_video_renderer_gate" != 1 ]; then
                     echo "${WEBKIT_REF} already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
+                ios16-webcore-unguarded-availability-downgrade.patch)
+                  # A ref whose Configurations/CommonBase.xcconfig promotes the group to an error
+                  # while its Source/WebCore/Configurations/Base.xcconfig still appends the group's
+                  # flags without a downgrade needs this patch: that shape stops a 16.1 target in
+                  # WebCore on the iOS 17 API the group now rejects, and the build-level
+                  # -Wno-error the workflow passes carries no group name, so it cannot loosen a
+                  # -Werror=<group> switch. 18.3.1 keeps the group out of WK_COMMON_WARNING_CFLAGS
+                  # and its line 90 differs, so it answers 0 and a skip there is correct. What must
+                  # not pass silently is a ref that still raises the group and whose anchor line no
+                  # longer matches the hunk.
+                  if [ "$ref_needs_webcore_unguarded_availability_downgrade" != 1 ]; then
+                    echo "${WEBKIT_REF} does not promote -Wunguarded-availability to an error in WebCore: $p"
                   else
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
