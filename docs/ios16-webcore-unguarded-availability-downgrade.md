@@ -105,28 +105,120 @@ void f(void) { (void)[Gated class]; }
 
 最后两行说明两件事：组名写 `unguarded-availability` 就能覆盖它旗下的 `unguarded-availability-new`，与 Apple 在 `ios27-*` 两条补丁里的写法一致；顺序决定结果，撤销标志必须排在组级 `-Werror` 之后。626 树 `Base.xcconfig:90` 在 `$(inherited)` 之后追加，所以补丁落点天然满足顺序要求。
 
-## 6. 补丁覆盖八行诊断，其中四行由 WebCore 工程自己编译
+## 6. 补丁覆盖八行诊断，这八行的归属要按 target 逐条读日志
 
-18.3.1 日志里下列站点是 WebCore 与 PAL 两个工程共有的同一批诊断：七个文件、八行。日志里的行号是 18.3.1 树的，626 树的对应行号单列一栏：
+18.3.1 日志里下列站点是七个文件、八行诊断。日志里的行号是 18.3.1 树的，626 树的对应行号单列一栏。「自哪个 target 编入」一列按最近一个 `CompileC` 行的 target 逐条统计，同一行可以在多个 target 里各报一次：
 
-| 站点（18.3.1 树行号 → 626 树行号） | 名称 | 可用版本 | 自哪个工程编入 | 本补丁生效 |
+| 站点（18.3.1 树行号 → 626 树行号） | 名称 | 可用版本 | 18.3.1 日志里报出该行的 target（条数） | 本补丁生效 |
 | --- | --- | --- | --- | --- |
-| `PAL/pal/cocoa/CoreMLSoftLink.h:32:33` → `:35` | `MLCPUComputeDevice` | 17.0 | PAL 项目 | 否 |
-| `PAL/pal/cocoa/CoreMLSoftLink.h:33:33` → `:36` | `MLGPUComputeDevice` | 17.0 | PAL 项目 | 否 |
-| `PAL/pal/cocoa/PassKitSoftLink.h:81:33` → `:84` | `PKDeferredPaymentRequest` | 16.4 | PAL 项目 | 否 |
-| `PAL/pal/spi/cocoa/AVFoundationSPI.h:257:4` → `:267` | `AVExternalContentProtectionStatus` | 17.4 | PAL 项目 | 否 |
-| `platform/graphics/avfoundation/objc/CDMInstanceFairPlayStreamingAVFObjC.mm:1637:72` → `:1662` | `AVExternalContentProtectionStatus` | 17.4 | WebCore 项目 | 是 |
-| `platform/graphics/cg/GradientRendererCG.cpp:693:13` → `:266` | `CGContextDrawConicGradient` | 17.0 | WebCore 项目 | 是 |
-| `platform/graphics/cocoa/IOSurface.mm:620:19` → `:923` | `IOSurfaceSetOwnershipIdentity` | 17.4 | WebCore 项目 | 是 |
-| `platform/graphics/cocoa/VideoMediaSampleRenderer.mm:59:49` → `:156` | `AVSampleBufferVideoRenderer` | 17.0 | WebCore 项目 | 是 |
+| `PAL/pal/cocoa/CoreMLSoftLink.h:32:33` → `:35` | `MLCPUComputeDevice` | 17.0 | `WebCore`（2） | 否 |
+| `PAL/pal/cocoa/CoreMLSoftLink.h:33:33` → `:36` | `MLGPUComputeDevice` | 17.0 | `WebCore`（2） | 否 |
+| `PAL/pal/cocoa/PassKitSoftLink.h:81:33` → `:84` | `PKDeferredPaymentRequest` | 16.4 | `WebCore`（8）、`WebKitPlatform`（6）、`WebKit`（14）、`TestIPC`（2） | 否 |
+| `PAL/pal/spi/cocoa/AVFoundationSPI.h:257:4` → `:267` | `AVExternalContentProtectionStatus` | 17.4 | `PAL`（2）、`WebCore`（18）、`WebKit`（3） | 否 |
+| `platform/graphics/avfoundation/objc/CDMInstanceFairPlayStreamingAVFObjC.mm:1637:72` → `:1662` | `AVExternalContentProtectionStatus` | 17.4 | `WebCore`（1） | 是 |
+| `platform/graphics/cg/GradientRendererCG.cpp:693:13` → `:266` | `CGContextDrawConicGradient` | 17.0 | `WebCore`（1） | 是 |
+| `platform/graphics/cocoa/IOSurface.mm:620:19` → `:923` | `IOSurfaceSetOwnershipIdentity` | 17.4 | `WebCore`（1） | 是 |
+| `platform/graphics/cocoa/VideoMediaSampleRenderer.mm:59:49` → `:156` | `AVSampleBufferVideoRenderer` | 17.0 | `WebCore`（1） | 是 |
+
+复算（按最近一个 `CompileC` 行的 target 归属，`RuleScriptExecution` 行不计入）：
+
+```bash
+python3 - /path/to/run47167532813/build.log <<'PY'
+import re, sys
+from collections import Counter, defaultdict
+target_re = re.compile(r"^\s*CompileC .* \(in target '([^']+)' from project '([^']+)'\)")
+warn_re = re.compile(r"^(.*?):(\d+):\d+: warning: .*unguarded-availability-new")
+cur = None
+sites = defaultdict(Counter)
+for line in open(sys.argv[1], 'r', errors='replace'):
+    m = target_re.match(line)
+    if m:
+        cur = m.group(1)
+        continue
+    w = warn_re.match(line)
+    if w:
+        sites[(w.group(1).rsplit('/', 1)[-1], int(w.group(2)))][cur] += 1
+print(Counter(t for c in sites.values() for t in c))
+for key in sorted(sites):
+    print(key, dict(sites[key]))
+PY
+```
+
+读数是 2839 条全部归属成功，`WebCore` 1293 条、`libJavaScriptCore` 688 条、`WebKit` 399 条、`PAL` 14 条，其余分布在各测试与 GPU target。上表八行里，三条只由 `WebCore` 编入，一条由四个 target 编入，一条由三个 target 编入（含 `PAL`），四条 `.mm`/`.cpp` 各只由 `WebCore` 编入。
 
 两棵树的这几个文件内容不同，行号只在本节这种「同一条诊断落在哪一行」的对照里有意义；判据不读行号，只读文件名与 `:90` 那一行的内容。
 
-PAL 是独立工程：`Source/WebCore/PAL/Configurations/Base.xcconfig:24` 自己 `#include "../../../../Configurations/CommonBase.xcconfig"`，然后 `:87` 另起一个 `WARNING_CFLAGS` 赋值，该行同样以 `$(inherited)` 开头、同样以 `-Wunsafe-buffer-usage;` 结尾，但不含任何 `unguarded-availability` 项。所以 WebCore 工程里追加的降级不带进 PAL 工程，PAL 编译的四个软链接站点仍按组级错误处理。
+target `PAL` 在 18.3.1 里真正的四个站点是 `AVFoundationSPI.h:257` 与 `AVFoundationSoftLink.h:69`、`:91`、`:108`，合计 14 条（`AVFoundationSPI.h:257` 2 条，另三行各 4 条）。这四行都不在上表的八行里，上表也从不声称它们是 PAL 编入的。
+
+PAL 是独立工程：`Source/WebCore/PAL/Configurations/Base.xcconfig:24` 自己 `#include "../../../../Configurations/CommonBase.xcconfig"`，然后 `:87` 另起一个 `WARNING_CFLAGS` 赋值，该行同样以 `$(inherited)` 开头、不含任何 `unguarded-availability` 项。所以 WebCore 工程里追加的降级不带进 PAL 工程。
 
 补丁注释与 `ios27-*` 两条补丁都写明这条补丁只作用于 WebCore 工程。PAL 侧若要降级，需要在 `Source/WebCore/PAL/Configurations/Base.xcconfig:87` 另加一条，本补丁不含该改动。
 
-## 7. 判据：从树读两个文件，626 答 1，18.3.1 答 0
+## 7. 626 上 target PAL 一条这类诊断都不产生，本机没有复现出原因
+
+run `48939417381` 的日志 134895 行，按上面的方法归属：`-Wunguarded-availability-new` 共 155 条，其中 `warning:` 152 条、`error:` 3 条。152 条全部来自 `WebGPU`（120）与 `ANGLE (dynamic)`（32），target `PAL` 一条都没有，任何 target 里来自 `SoftLink.h` 或 `SPI.h` 的诊断也是 0 条。target `PAL` 完整跑完 97 个编译单元，`:127180` 有 `Libtool ... libPAL.a normal (in target 'PAL' from project 'PAL')`。
+
+两棵树这四个头文件的守卫写法不同：
+
+```bash
+for f in pal/cocoa/CoreMLSoftLink.h pal/cocoa/PassKitSoftLink.h \
+         pal/cocoa/AVFoundationSoftLink.h pal/spi/cocoa/AVFoundationSPI.h; do
+  echo "$f 626=$(grep -c '__has_feature(modules)' /home/real186/project/ipad-pro-m2/.tmp626/Source/WebCore/PAL/$f) \
+1831=$(grep -c '__has_feature(modules)' /home/real186/project/ipad-pro-m2/.tmp183/wk183/Source/WebCore/PAL/$f)"
+done
+```
+
+读数是 626 四个文件各 3 处，18.3.1 四个文件各 0 处。626 这四个文件的 3 处读数由一行注释、守卫的开头 `#if !__has_feature(modules)` 与结尾 `#endif // !__has_feature(modules)` 组成，注释行是 `// FIXME: Remove the \`__has_feature(modules)\` condition when possible.`，`PassKitSoftLink.h` 那句多带一个 `rdar://167375656`。守卫从文件头包到文件尾：`AVFoundationSoftLink.h:29` 到 `:469`，`AVFoundationSPI.h:29` 到 `:503`，`CoreMLSoftLink.h:29` 到 `:38`，`PassKitSoftLink.h:29` 到 `:171`。18.3.1 这四个文件里 `__has_feature` 一次都不出现。
+
+两棵树的编译单元在 `-fmodules` 上也不同。按每个 `CompileC` 行之后的命令行动态统计：
+
+```bash
+for tree in 626 1831; do
+  for target in PAL WebCore; do
+    python3 - "$tree" "$target" <<'PY'
+import re, sys
+label, want = sys.argv[1], sys.argv[2]
+log = {'626': '/home/real186/project/ipad-pro-m2/.tmp/m74r3/art489/build.log',
+       '1831': '/home/real186/project/ipad-pro-m2/.tmp/diag-47167532813/build.log'}[label]
+lines = open(log, 'r', errors='replace').read().split('\n')
+t = re.compile(r"^\s*CompileC .* \(in target '([^']+)'")
+total = with_modules = 0
+for i, line in enumerate(lines):
+    m = t.match(line)
+    if not m or m.group(1) != want:
+        continue
+    total += 1
+    with_modules += '-fmodules' in lines[i + 2].split()
+print("%s target %s: %d units, %d carry -fmodules" % (label, want, total, with_modules))
+PY
+  done
+done
+```
+
+读数：626 的 `PAL` 97 个单元全部带 `-fmodules`（97/97），这不代表两者会同时进入 cc1：本机三个版本的 clang 在 Objective-C++ 命令行上同时收到 `-fmodules` 与 `-fno-cxx-modules` 时，会把 `-fmodules` 整个丢掉。626 的 PAL 命令行正是这组合，97 个单元也全部带 `-fno-cxx-modules`。626 的 `WebCore` 28 个单元里 27 个同时带这两个 flag（该 run 只编到 28 个单元就停在三条错误上）。18.3.1 的 `PAL` 80 个单元、`WebCore` 751 个单元全部不带 `-fmodules`，只带 `-gmodules`。
+
+本机 clang 19.1.7、21.1.8、23.1.7 对这三种组合的读数一致。`-fmodules` 单独出现时 `__has_feature(modules)` 为 1，`-gmodules` 与两者都不带时为 0：
+
+```bash
+CC=/usr/lib/llvm-23/bin/clang
+printf '#if __has_feature(modules)\n#error ON\n#endif\n' > p.mm
+$CC -x objective-c++ -target arm64e-apple-ios16.1 -fmodules -fsyntax-only p.mm   # rc=1，报了 ON，即 1
+$CC -x objective-c++ -target arm64e-apple-ios16.1 -gmodules -fsyntax-only p.mm   # rc=0，即 0
+$CC -x objective-c++ -target arm64e-apple-ios16.1 -fsyntax-only p.mm             # rc=0，即 0
+$CC -x objective-c++ -target arm64e-apple-ios16.1 -fmodules -fno-cxx-modules -fsyntax-only p.mm   # rc=0，即 0
+```
+
+最后一条是 626 PAL 的实际组合。三个版本在 Objective-C++ 上给出同样的读数：同时给 `-fmodules` 与 `-fno-cxx-modules` 时 `-fmodules` 被驱动丢掉，`-###` 打印的 cc1 命令行里搜不到它；同一组合在 Objective-C 下没有这个问题。
+
+把声明与用法都放进 `#if !__has_feature(modules)` 里，只给 `-fmodules` 时整段被跳过、不产生诊断（rc=0）；给 626 PAL 那种组合时声明照常进入编译，`-Werror=unguarded-availability-new` 把它判成错误（rc=1）。即在本机工具链上，626 的守卫不会跳过声明。
+
+626 的日志另有一条反证。两棵树里 PAL 只有 `OutputContext.mm` 与 `OutputDevice.mm` 两个编译单元包含 `AVFoundationSoftLink.h`（18.3.1 同样是这两个），`OutputContext.mm:51` 与 `:53` 调用 `getAVOutputContextClassSingleton()`，该函数只在上述守卫内部声明。这两个单元在 626 上都编译通过，日志里 `undeclared identifier` 0 条。若 626 的守卫在构建时真的跳过整段声明，这两行会成为未声明标识符。
+
+因此本机无法确认 PAL 侧 0 条诊断由 modules 条件造成：守卫是否在 Apple clang 下生效、PAL 侧零诊断由哪一步造成，本节都没有验证，只记录上文的读数与这条反证。
+
+截至本节，626 上能确证的只有两件事：PAL 侧 0 条这类诊断（原因见上，本机未复现）；WebCore 侧这次只编了 28 个单元就失败，失败点是三条 `error:`，位于 `WebSampleBufferVideoRendering.h:33`、`WebAVSampleBufferListener.mm:56` 与 `:249`，这三处由 `patches/ios16-avsamplebuffer-video-renderer-gate.patch` 处理。上表里属于 WebCore 的四条 `.mm`/`.cpp`，在 626 这次构建里 `CDMInstanceFairPlayStreamingAVFObjC.mm`、`GradientRendererCG.cpp`、`VideoMediaSampleRenderer.mm` 一次 `CompileC` 都没有，`IOSurface.mm` 只在 `WebGPU` target 里编了 `PresentationContextIOSurface.o`，不是 WebCore 工程的那一次。所以补丁覆盖的是这四条在 626 上尚未编到的位置，本节按 18.3.1 的日志推断它们会在 626 上以同样形态触发；626 上的直接读数是零，本补丁覆盖它们之后 626 的 WebCore 还剩哪些站点，要等一条越过那三条错误的构建才能回答。
+
+## 8. 判据：从树读两个文件，626 答 1，18.3.1 答 0
 
 工作流在 `.github/workflows/build-webkit.yml:632` 初始化 `ref_needs_webcore_unguarded_availability_downgrade=0`，在 `:932-937` 计算它。判据三条同时成立才置 1：
 
@@ -151,7 +243,7 @@ echo "$ref_needs_webcore_unguarded_availability_downgrade"
 
 把两棵树分别挂成本目录下的 `WebKit/` 后运行，读数是 626 树 `1`、18.3.1 树 `0`。在 626 树的副本上先做与补丁相同的追加再跑，读数是 `0`。
 
-## 8. 应用与跳过
+## 9. 应用与跳过
 
 补丁用工作流的同一条命令验证（零上下文，必须带 `--unidiff-zero`）：
 
@@ -163,12 +255,37 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 读数是 `626 rc=0`、`183 rc=1`；18.3.1 树的失败点是 `Source/WebCore/Configurations/Base.xcconfig:90` 与 hunk 内容不符。两棵树执行后 `git status --porcelain | wc -l` 都是 0，`--check` 不落盘。
 
-工作流的 `case` 臂在 `.github/workflows/build-webkit.yml:1183-1199`，位置紧接 `ios16-avsamplebuffer-video-renderer-gate.patch` 的臂之后、`ios16-network-session-proxy-configurations-guard.patch` 的臂之前，因此也早于兜底的 `*`。语义是：`git apply --check` 失败才进入该臂；标志为 1 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`，标志为 0 时打印 `<ref> does not promote -Wunguarded-availability to an error in WebCore: $p` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。
+工作流的 `case` 臂在 `.github/workflows/build-webkit.yml:1183-1199`，位置紧接 `ios16-avsamplebuffer-video-renderer-gate.patch` 的臂（`:1167-1182`）之后、`ios16-network-session-proxy-configurations-guard.patch` 的臂（`:1200`）之前，因此也早于兜底的 `*`。语义是：`git apply --check` 失败才进入该臂；标志为 1 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`，标志为 0 时打印 `<ref> does not promote -Wunguarded-availability to an error in WebCore: $p` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。
 
 回显在 `:984`，与其余 `ref_*` 标志的回显放在一起，运行日志里能读到该 ref 的答案。
 
-## 9. README 与索引
+## 10. README 与索引
 
-`README.md:354` 的文件数从 40 改成 41（39 张增量补丁加 2 份 worktree dump），`:358` 的 `ios16-*` 从 17 改成 18，`:376` 在 `ios16-vector-data-private-callers` 之后按字母序插入本补丁的一行。
+`README.md:354` 说 `patches/` 有 40 个文件（38 张增量补丁加 2 份 worktree dump），`:358` 说 `ios16-*` 有 17 个，这两行与本文所在的树一致：
 
-`docs/` 索引那行仍写 `docs/ holds 30 records`，磁盘上已有 34 个 `.md`，本文件未列入索引；索引里另有若干早于本次改动就未登记的条目。这是既有状态，不在本补丁的登记范围内。
+```bash
+cd /home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-74
+git ls-tree --name-only HEAD patches/ | wc -l                 # 40
+git ls-tree --name-only HEAD patches/ | grep -c ios16-        # 17
+git ls-tree --name-only HEAD patches/ | grep -c worktree      # 2
+```
+
+本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 已由另一条提交写进 `patches/`，计数里已经包含它；本分支只增加 `README.md` 的一行表格与本文，不新增补丁文件，所以两个计数保持 40 与 17 不变。`:376` 在 `ios16-vector-data-private-callers` 之后按字母序插入本补丁的一行。
+
+`docs/` 索引那行现在写 `docs/ holds 34 records`，与磁盘上的 34 个 `.md` 一致。本次改动把四个此前未登记的文件补进了 `Building (1)` 这一组：`ios16-cm-tagged-buffer-group-gates.md`、`ios16-vector-data-private-data.md`、`ios16-avsamplebuffer-video-renderer-gate.md` 与本文。校验脚本按 `README.md` 里声明的数字、各分组条目数、链接条数三处核对：
+
+```bash
+cd /home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-74
+python3 - <<'PY'
+import re, os
+text = open('README.md', encoding='utf-8').read()
+declared = int(re.search(r'docs/ holds (\d+) records', text).group(1))
+on_disk = sorted(f for f in os.listdir('docs') if f.endswith('.md'))
+linked = sorted(set(re.findall(r'\(docs/([^)]+\.md)\)', text)))
+print("declared", declared, "on_disk", len(on_disk), "linked", len(linked))
+print("missing", sorted(set(on_disk) - set(linked)))
+print("extra", sorted(set(linked) - set(on_disk)))
+PY
+```
+
+读数是 `declared 34 on_disk 34 linked 34`，缺失与多余两组都是空列表。

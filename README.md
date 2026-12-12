@@ -351,11 +351,11 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 41 files: 39 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 40 files: 38 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 18 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 17 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -373,7 +373,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
 | `ios16-vector-data-private-callers` | rewrites `magicCookie.data()` at `WebMAudioUtilitiesCocoa.mm:397` to `mutableSpan().data()`; 626 keeps `Vector::data()` in its private section while the deployment-target patch makes that line compile at 16.1 |
-| `ios16-webcore-unguarded-availability-downgrade` | appends `-Wno-error=unguarded-availability` to `Source/WebCore/Configurations/Base.xcconfig:90`, the same downgrade the two `ios27-*` patches make for ANGLE and WebGPU; 626 hands the group to every target as an error through `Configurations/CommonBase.xcconfig:119`, and seven files these two projects compile name API newer than the 16.1 deployment target (`CoreMLSoftLink.h:32`/`:33`, `PassKitSoftLink.h:81`, `AVFoundationSPI.h:257`, `CDMInstanceFairPlayStreamingAVFObjC.mm:1637`, `GradientRendererCG.cpp:693`, `IOSurface.mm:620`, `VideoMediaSampleRenderer.mm:59`); four of the eight lines are WebCore's own and are downgraded here, the other four are compiled by the PAL project, whose `Source/WebCore/PAL/Configurations/Base.xcconfig:87` sets `WARNING_CFLAGS` separately and keeps the error |
+| `ios16-webcore-unguarded-availability-downgrade` | appends `-Wno-error=unguarded-availability` to `Source/WebCore/Configurations/Base.xcconfig:90`, the same downgrade the two `ios27-*` patches make for ANGLE and WebGPU; 626 hands the group to every target as an error through `Configurations/CommonBase.xcconfig:119`, while 18.3.1 sets no such group at `:62` and logs 2839 diagnostics across 114 file:line sites with no error; the eight sites this patch is written for (`CoreMLSoftLink.h:32`/`:33`, `PassKitSoftLink.h:81`, `AVFoundationSPI.h:257`, `CDMInstanceFairPlayStreamingAVFObjC.mm:1637`, `GradientRendererCG.cpp:693`, `IOSurface.mm:620`, `VideoMediaSampleRenderer.mm:59`) all fire inside WebCore-target compilations at 18.3.1 and are covered by the WebCore flag list; `PassKitSoftLink.h:81` also fires under `WebKit`, `WebKitPlatform` and `TestIPC`, and `AVFoundationSPI.h:257` under `PAL` and `WebKit`, which this patch does not reach; on 626 target `PAL` reports none of these diagnostics; the four soft-link headers wrap their declarations in `#if !__has_feature(modules)` and every PAL unit carries `-fmodules`, but a local clang drops `-fmodules` when `-fno-cxx-modules` appears on the same command line (626 PAL carries both), so the counts are recorded here without a confirmed cause |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
 | `ios16-xpc-service-bundle-identifier` | drops the `.Service` suffix from the three service bundle identifiers, without which launchd never selects the service the UI process asks for |
 
@@ -435,7 +435,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 30 records, grouped by what they answer.
+`docs/` holds 34 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -509,10 +509,21 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (1):
+Building (5):
 
 - [`ios16-ccache-cross-run-reuse.md`](docs/ios16-ccache-cross-run-reuse.md) — why ccache looks like it
   never hits across runs, and how the cache layers.
+- [`ios16-cm-tagged-buffer-group-gates.md`](docs/ios16-cm-tagged-buffer-group-gates.md) — why 626 fails
+  on `pal/cf/CoreMediaSoftLink.h` at a 16.1 deployment target, and the one switch the three
+  `cm-tagged-buffer-group-*` patches share.
+- [`ios16-vector-data-private-data.md`](docs/ios16-vector-data-private-data.md) — 626 moves
+  `Vector::data` into the private section, and the single 16.1 call site that then fails.
+- [`ios16-avsamplebuffer-video-renderer-gate.md`](docs/ios16-avsamplebuffer-video-renderer-gate.md) —
+  the three `-Wunguarded-availability-new` errors run 48939417381 stopped on, and why the patch
+  conditions `HAVE_AVSAMPLEBUFFERVIDEORENDERER` on the deployment target.
+- [`ios16-webcore-unguarded-availability-downgrade.md`](docs/ios16-webcore-unguarded-availability-downgrade.md)
+  — 626 promotes the group to an error for every target, and the patch downgrades it for the WebCore
+  project alone.
 
 ## Known limitations and troubleshooting
 
