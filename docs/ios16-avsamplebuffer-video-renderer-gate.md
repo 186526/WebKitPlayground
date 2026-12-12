@@ -103,7 +103,7 @@ static bool isSampleBufferVideoRenderer(id object)
 
 该日志里 `WebSampleBufferVideoRendering.h:35` 出现 10 次，其中 5 次 `warning:`、0 次 `error:`；`grep -c ' error: '` 得 1，那一条是第 162511 行的 `RELEASE_LOG_ERROR` 源码文本，不是编译错误。
 
-18.3.1 树 `WebSampleBufferVideoRendering.h:35` 与 626 树 `:33` 是同一行声明（18.3.1 树在该 protocol 里多了 `resetUpcomingSampleBufferPresentationTimeExpectations` 与 `prerollDecodeWithCompletionHandler:`），`WebAVSampleBufferListener.mm:63` 与 626 树 `:56` 是同一个 `dynamic_objc_cast`。
+18.3.1 树 `WebSampleBufferVideoRendering.h:35` 与 626 树 `:33` 是同一行声明（18.3.1 树在该 protocol 里多了 `resetUpcomingSampleBufferPresentationTimeExpectations` 与 `prerollDecodeWithCompletionHandler:`），`WebAVSampleBufferListener.mm:63` 与 626 树 `:56` 是同一个位置，即 `#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 段内的第二条诊断。两棵树的表达式形态不同：18.3.1 树写 `dynamic_objc_cast<AVSampleBufferVideoRenderer>(object, PAL::getAVSampleBufferVideoRendererClass())`，626 树写 `is_objc<AVSampleBufferVideoRenderer>(object)`。
 
 差别的来源在仓库根的 `Configurations/CommonBase.xcconfig`。626 树 `:119` 的 `WK_COMMON_WARNING_CFLAGS` 带 `-Werror=unguarded-availability`，`:120` 把它汇总进 `WARNING_CFLAGS`；18.3.1 树 `:62`、`:63` 是同样的两个变量。把两行按词拆成集合求差，626 树多出四个选项：
 
@@ -245,7 +245,7 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 这个行号是两步推出来的。本补丁在 `:455` 把一行换成四行，把 626 树原来的 `:1135` 推到 `:1138`；`ios16-cm-tagged-buffer-group-decode` 的 `@@ -1038,6 +1038,7 @@` 与 `@@ -1062,6 +1063,7 @@` 两处各插一行，且都在该行之前，于是再推 2 行到 `:1140`。评审时读到的 `:1138` 是本补丁单独应用后的落点，两个数都对，区别在有没有叠加 `ios16-cm-tagged-buffer-group-decode`。
 
-其中 `ios18-public-sdk-videoperformancemetrics.patch` 值得单独说明，因为它的 hunk 头是 `@@ -463,1 +463,1 @@`，而 `463` 是 18.3.1 树的行号：18.3.1 树 `VideoMediaSampleRenderer.mm` 有四处 `#if PLATFORM(WATCHOS)`，分别在 `:463`、`:474`、`:485`、`:496`；626 树同样的行只有一处，在 `:1135`，两棵树相差 672 行。626 树 `:463` 是 `++m_pendingSamplesCount;`，不是那行 `#if`。这条零上下文 hunk 在 626 树上因此既要偏移 672 行，又要被本补丁再推 3 行。
+其中 `ios18-public-sdk-videoperformancemetrics.patch` 值得单独说明，因为它的 hunk 头是 `@@ -463,1 +463,1 @@`，而 `463` 是 18.3.1 树的行号：18.3.1 树 `VideoMediaSampleRenderer.mm` 有四处 `#if PLATFORM(WATCHOS)`，分别在 `:463`、`:474`、`:485`、`:496`；626 树同样的行只有一处，在 `:1135`，两棵树相差 672 行。626 树未打补丁时 `:463` 是 `if (!protectedThis)`，`++m_pendingSamplesCount;` 在 `:460`，本补丁在 `:455` 插入三行后才把它推到 `:463`。这条零上下文 hunk 在 626 树上因此既要偏移 672 行，又要被本补丁再推 3 行。
 
 用 626 树该文件的副本做过三组对照（`git apply --check --unidiff-zero` 加实际应用），三组的 `--check` 都返回 0：
 
