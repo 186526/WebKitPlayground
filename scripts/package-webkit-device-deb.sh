@@ -109,6 +109,8 @@ Options:
   -h, --help              Show this help
 
 Notes:
+  The minimum firmware version comes from WK_BUILD_DEPLOYMENT_TARGET, then
+  IPHONEOS_DEPLOYMENT_TARGET. Without either, the legacy default is 14.0.
   Requires 'ldid' in PATH for ad-hoc signing, or 'rcodesign' when ldid is absent.
   Requires 'dpkg-deb' in PATH (install via: "brew install dpkg").
   Requires 'python3' in PATH: it rewrites the Mach-O load commands and reads
@@ -243,6 +245,12 @@ fi
 
 if ! command -v python3 >/dev/null 2>&1; then
     log_error "python3 not found in PATH. The load-path rewrite and its check are written in it."
+    exit 1
+fi
+
+MINIMUM_FIRMWARE="${WK_BUILD_DEPLOYMENT_TARGET:-${IPHONEOS_DEPLOYMENT_TARGET:-14.0}}"
+if [[ "${MODE}" != verify && ! "${MINIMUM_FIRMWARE}" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]]; then
+    log_error "Invalid WK_BUILD_DEPLOYMENT_TARGET or IPHONEOS_DEPLOYMENT_TARGET: expected a numeric iOS version."
     exit 1
 fi
 
@@ -1047,6 +1055,9 @@ typeset -a required_items=(
     "libwebrtc.dylib"
 )
 
+ENHANCED_SECURITY="com.apple.WebKit.WebContent.EnhancedSecurity"
+XPC_SERVICES="WebKit.framework/XPCServices"
+
 typeset -a recommended_items=(
     "libANGLE-shared.dylib"
     "WebGPU.framework"
@@ -1054,6 +1065,7 @@ typeset -a recommended_items=(
     "com.apple.WebKit.Networking.xpc"
     "com.apple.WebKit.GPU.xpc"
     "com.apple.WebKit.WebContent.CaptivePortal.xpc"
+    "${ENHANCED_SECURITY}.xpc"
     "com.apple.WebKit.WebContent.Crashy.xpc"
     "com.apple.WebKit.WebContent.Development.xpc"
 )
@@ -1074,7 +1086,7 @@ copy_item() {
 
 item_is_already_covered_in_framework() {
     local item="$1"
-    [[ -e "${PAYLOAD_DIR}/WebKit.framework/XPCServices/${item}" ]] && return 0
+    [[ -e "${PAYLOAD_DIR}/${XPC_SERVICES}/${item}" ]] && return 0
     [[ -e "${PAYLOAD_DIR}/WebKit.framework/Daemons/${item}" ]]    && return 0
     return 1
 }
@@ -1175,7 +1187,7 @@ find "${PAYLOAD_DIR}" -type d \( -name Headers -o -name PrivateHeaders \) -prune
 find "${PAYLOAD_DIR}" -type f -name '*.tbd' -delete
 
 # Move top-level .xpc bundles into WebKit.framework/XPCServices.
-XPC_FALLBACK_DIR="${PAYLOAD_DIR}/WebKit.framework/XPCServices"
+XPC_FALLBACK_DIR="${PAYLOAD_DIR}/${XPC_SERVICES}"
 mkdir -p "${XPC_FALLBACK_DIR}"
 while IFS= read -r -d '' top_level_xpc; do
     xpc_name="$(basename "${top_level_xpc}")"
@@ -1205,6 +1217,28 @@ while IFS= read -r -d '' dylib; do
     cp -f "${dylib}" "${USRLIB_DIR}/${base}"
     rm -f "${dylib}"
 done < <(find "${PAYLOAD_DIR}" -mindepth 1 -maxdepth 1 -type f -name '*.dylib' -print0)
+
+# ══════════════════════════════════════════════════════════════
+# Check the final layout: STEP 2 can discard a dangling link, and STEP 3
+# replaces Xcode's ../../<service>.xpc link with the actual service bundle.
+require_payload_binary() {
+    local relative="$1" binary="${PAYLOAD_DIR}/$1"
+    if [[ ! -f "${binary}" || "${binary:A}" != "${PAYLOAD_REALPATH}/${relative}" ]] ||
+        ! /usr/bin/file -b "${binary}" | grep -q 'Mach-O'; then
+        log_error "Missing or invalid required payload binary: ${relative}"
+        exit 1
+    fi
+}
+
+if [[ "${ROOTLESS}" == 1 ]]; then
+    require_payload_binary "WebGPU.framework/WebGPU"
+fi
+for service in "${PRODUCT_DIR}/${ENHANCED_SECURITY}.xpc" "${PRODUCT_DIR}/${XPC_SERVICES}/${ENHANCED_SECURITY}.xpc"; do
+    if [[ -e "${service}" || -L "${service}" ]]; then
+        require_payload_binary "${XPC_SERVICES}/${ENHANCED_SECURITY}.xpc/${ENHANCED_SECURITY}"
+        break
+    fi
+done
 
 # ══════════════════════════════════════════════════════════════
 # STEP 5 — Rewrite framework load paths to @rpath
@@ -1418,7 +1452,7 @@ Name: ${PACKAGE_NAME}
 Version: ${PACKAGE_VERSION}
 Architecture: ${PACKAGE_ARCH}
 Maintainer: ${PACKAGE_AUTHOR}
-Depends: firmware (>= 14.0)${ROOTLESS_DEPENDS:-}
+Depends: firmware (>= ${MINIMUM_FIRMWARE})${ROOTLESS_DEPENDS:-}
 Section: System
 Priority: optional
 Installed-Size: ${INSTALLED_SIZE}
