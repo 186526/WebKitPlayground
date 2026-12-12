@@ -626,6 +626,7 @@ jobs:
           ref_has_ui_user_interface_idiom_vision=0
           ref_conditions_ios_vision=0
           ref_needs_avfoundation_softlink_availability=0
+          ref_needs_cmtag_decode_gates=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -845,6 +846,21 @@ jobs:
                 "WebKit/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h" 2>/dev/null; then
             ref_needs_avfoundation_softlink_availability=1
           fi
+          # patches/ios16-cm-tagged-buffer-group-gate.patch, -decode.patch and -session.patch put
+          # the iOS 17 CoreMedia tag API and the VideoToolbox multi-image decode path behind
+          # HAVE(CM_TAGGED_BUFFER_GROUP), which PlatformHave.h defines only at a 17.0 or newer
+          # deployment target. All three read the same switch, so one flag covers the family.
+          #
+          # The flag needs the bare declarations: the gate hunks call
+          # CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup and the block around it
+          # unguarded, which is the shape of the 626 tree. 18.3.1 and every 16.x tag have no CMTag
+          # occurrence at all, so both answer 0 and the whole family is skipped there, which is the
+          # behaviour those refs had before the patches existed. A ref that already carries the
+          # switch has nothing left to gate, and its skipped family is correct as well.
+          if grep -qF 'CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup' \
+                "WebKit/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h" 2>/dev/null; then
+            ref_needs_cmtag_decode_gates=1
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -888,6 +904,7 @@ jobs:
           echo "unguarded ExtensionKit termination watchdog in ${WEBKIT_REF}: ${ref_needs_extensionkit_termination_guard}"
           echo "the PlatformHave deployment-target gate patch is required in ${WEBKIT_REF}: ${ref_needs_platform_have_deployment_gates}"
           echo "bare AVFoundation soft-link declarations in ${WEBKIT_REF}: ${ref_needs_avfoundation_softlink_availability}"
+          echo "unguarded iOS 17 CoreMedia tag declarations below a 17.0 deployment target in ${WEBKIT_REF}: ${ref_needs_cmtag_decode_gates}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1033,6 +1050,22 @@ jobs:
                   # hunks: that ref compiles them at 16.1 and fails the way run 47919688895 did.
                   if [ "$ref_needs_avfoundation_softlink_availability" != 1 ]; then
                     echo "${WEBKIT_REF} has no bare AVFoundation soft-link declaration to annotate: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
+                ios16-cm-tagged-buffer-group-*)
+                  # The gate patch rewrites the bare CMTag block in CoreMediaSoftLink.h and its
+                  # .cpp twin; the decode and session patches wrap the callers that block serves,
+                  # and both read the same HAVE(CM_TAGGED_BUFFER_GROUP) switch. A ref with no CMTag
+                  # occurrence (both 18.3.1 baselines and every 16.x tag) has nothing for any of
+                  # the three to change, so a skip is correct there. What must not pass silently is
+                  # a ref that still declares the symbols bare and whose file no longer matches the
+                  # hunks: that ref compiles iOS 17 API at a 16.1 deployment target and stops in
+                  # target PAL the way run 47940702991 did, 71 minutes in.
+                  if [ "$ref_needs_cmtag_decode_gates" != 1 ]; then
+                    echo "${WEBKIT_REF} has no unguarded CoreMedia tag declaration to gate: $p"
                   else
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
