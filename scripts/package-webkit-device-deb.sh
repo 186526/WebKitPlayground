@@ -385,6 +385,9 @@ Modes:
   verify  <root> <prefix>   Fail unless every Mach-O under <root> is free of
                             the system framework prefixes, and unless every
                             @rpath dependency resolves to a file inside <root>.
+  filetype <path> <type>    Fail unless every slice of <path> is an MH_MAGIC
+                            Mach-O of the named type (MH_EXECUTE, MH_DYLIB, ...).
+                            A universal image must have that type in all slices.
 
 <root> is an unpacked package tree, <prefix> the install prefix it targets:
 "/var/jb" for rootless, "" for rootful and roothide.
@@ -410,6 +413,16 @@ SECTION64_FILE_OFFSET = 48
 MH_MAGIC_64 = 0xFEEDFACF
 THIN_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce")
 FAT_MAGICS = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca")
+
+# Header filetype values, named for the messages.  The loader decides how it may
+# open a file from this field, and `file` does not look at it: an MH_DYLIB in an
+# XPC bundle and an MH_EXECUTE in a framework both print as Mach-O.
+FILETYPE_NAMES = {
+    0x1: "MH_OBJECT", 0x2: "MH_EXECUTE", 0x3: "MH_FVMLIB", 0x4: "MH_CORE",
+    0x5: "MH_PRELOAD", 0x6: "MH_DYLIB", 0x7: "MH_DYLINKER", 0x8: "MH_BUNDLE",
+    0x9: "MH_DYLIB_STUB", 0xA: "MH_DSYM", 0xB: "MH_KEXT_BUNDLE", 0xC: "MH_FILESET",
+}
+FILETYPES = {name: value for value, name in FILETYPE_NAMES.items()}
 
 LC_SEGMENT_64 = 0x19
 LC_LOAD_DYLIB = 0xC
@@ -673,6 +686,77 @@ def is_macho(path):
     return magic in THIN_MAGICS or magic in FAT_MAGICS
 
 
+def mach_slices(path, data):
+    """The (offset, size) of every Mach-O slice in a thin or universal file.
+
+    A universal image is a big-endian header whichever byte order its slices are
+    in, and the 64-bit flavour widens the offset and size fields.  A thin image is
+    one slice covering the whole file.
+    """
+    magic = data[:4]
+    if magic not in FAT_MAGICS:
+        return [(0, len(data))]
+    endian = ">" if magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") else "<"
+    wide = magic in (b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca")
+    if len(data) < 8:
+        raise PayloadError("%s is shorter than a universal header" % path)
+    count = struct.unpack_from(endian + "I", data, 4)[0]
+    layout = endian + ("iiQQII" if wide else "iiIII")
+    stride = 32 if wide else 20
+    slices = []
+    cursor = 8
+    for index in range(count):
+        if cursor + stride > len(data):
+            raise PayloadError("%s: universal slice header %d runs past the file" % (path, index))
+        offset, size = struct.unpack_from(layout, data, cursor)[2:4]
+        if offset + size > len(data):
+            raise PayloadError("%s: universal slice %d lies outside the file" % (path, index))
+        slices.append((offset, size))
+        cursor += stride
+    if not slices:
+        raise PayloadError("%s: universal header lists no slice" % path)
+    return slices
+
+
+# Both mach_header and mach_header_64 keep filetype at byte 12, so one reader
+# serves both, as long as the magic's byte order is honoured.
+THIN_MAGIC_ENDIAN = {0xFEEDFACE: "<", 0xFEEDFACF: "<", 0xCEFAEDFE: ">", 0xCFFAEDFE: ">"}
+
+
+def check_filetype(path, wanted_name):
+    """Fail unless every slice of the image at path has the named header filetype.
+
+    The loader chooses how it may open a file from this field: launchd refuses a
+    non-MH_EXECUTE as a service's main program, and dyld refuses an MH_EXECUTE in
+    a dlopen'ed role.  `file` prints "Mach-O" for all of them, so it cannot decide
+    this, and a package carrying the wrong one still builds and installs.
+    """
+    if wanted_name not in FILETYPES:
+        raise PayloadError("unknown Mach-O filetype %r; known: %s"
+                           % (wanted_name, ", ".join(sorted(FILETYPES))))
+    wanted = FILETYPES[wanted_name]
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        raise PayloadError("%s: %s" % (path, error.strerror))
+    slices = mach_slices(path, data)
+    for index, (offset, size) in enumerate(slices):
+        where = path if len(slices) == 1 else "%s slice %d" % (path, index)
+        if size < HEADER_SIZE_64:
+            raise PayloadError("%s is shorter than a Mach-O header" % where)
+        magic = struct.unpack_from("<I", data, offset)[0]
+        endian = THIN_MAGIC_ENDIAN.get(magic)
+        if endian is None:
+            raise PayloadError("%s is not a Mach-O image (magic 0x%08x)" % (where, magic))
+        got = struct.unpack_from(endian + "I", data, offset + 12)[0]
+        if got != wanted:
+            raise PayloadError("%s: requires %s, got %s (filetype %d)"
+                               % (where, wanted_name, FILETYPE_NAMES.get(got, "unknown"), got))
+    if len(slices) > 1:
+        print("  %s: %d slice(s), all %s" % (path, len(slices), wanted_name))
+
+
 def payload_images(root):
     for directory, _, files in os.walk(root):
         for name in sorted(files):
@@ -838,8 +922,19 @@ def verify(root, prefix):
 
 
 def main(argv):
+    if len(argv) == 4 and argv[1] == "filetype":
+        try:
+            check_filetype(argv[2], argv[3])
+            return 0
+        except PayloadError as error:
+            print("Error: %s" % error, file=sys.stderr)
+            return 1
+        except OSError as error:
+            print("Error: %s" % error, file=sys.stderr)
+            return 1
     if len(argv) != 4 or argv[1] not in ("rewrite", "verify"):
-        print("usage: macho-load-paths.py rewrite|verify <payload-root> <install-prefix>", file=sys.stderr)
+        print("usage: macho-load-paths.py rewrite|verify <payload-root> <install-prefix>\n"
+              "       macho-load-paths.py filetype <image> <MH_EXECUTE|MH_DYLIB|...>", file=sys.stderr)
         return 2
     try:
         if argv[1] == "rewrite":
@@ -1221,21 +1316,32 @@ done < <(find "${PAYLOAD_DIR}" -mindepth 1 -maxdepth 1 -type f -name '*.dylib' -
 # ══════════════════════════════════════════════════════════════
 # Check the final layout: STEP 2 can discard a dangling link, and STEP 3
 # replaces Xcode's ../../<service>.xpc link with the actual service bundle.
+#
+# The filetype is part of the check, not decoration: `file` prints "Mach-O" for
+# an MH_DYLIB and for an MH_EXECUTE alike, and the two are not interchangeable.
+# launchd launches a service's main program and refuses anything but MH_EXECUTE;
+# dyld loads a framework's binary as a library and refuses an MH_EXECUTE in that
+# role.  Both wrong shapes build and install, then fail on the device, so they
+# have to stop here.
 require_payload_binary() {
-    local relative="$1" binary="${PAYLOAD_DIR}/$1"
+    local relative="$1" filetype="$2" binary="${PAYLOAD_DIR}/$1"
     if [[ ! -f "${binary}" || "${binary:A}" != "${PAYLOAD_REALPATH}/${relative}" ]] ||
         ! /usr/bin/file -b "${binary}" | grep -q 'Mach-O'; then
         log_error "Missing or invalid required payload binary: ${relative}"
         exit 1
     fi
+    if ! python3 "${MACHO_LOAD_PATHS_TOOL}" filetype "${binary}" "${filetype}"; then
+        log_error "Refusing to package ${relative}: it is not the required ${filetype}."
+        exit 1
+    fi
 }
 
 if [[ "${ROOTLESS}" == 1 ]]; then
-    require_payload_binary "WebGPU.framework/WebGPU"
+    require_payload_binary "WebGPU.framework/WebGPU" MH_DYLIB
 fi
 for service in "${PRODUCT_DIR}/${ENHANCED_SECURITY}.xpc" "${PRODUCT_DIR}/${XPC_SERVICES}/${ENHANCED_SECURITY}.xpc"; do
     if [[ -e "${service}" || -L "${service}" ]]; then
-        require_payload_binary "${XPC_SERVICES}/${ENHANCED_SECURITY}.xpc/${ENHANCED_SECURITY}"
+        require_payload_binary "${XPC_SERVICES}/${ENHANCED_SECURITY}.xpc/${ENHANCED_SECURITY}" MH_EXECUTE
         break
     fi
 done

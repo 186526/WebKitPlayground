@@ -361,6 +361,20 @@ def case_bad_product(label: str, expected: str, *, targets: dict[str, str] | Non
             (services / bundle).symlink_to(f"../../{bundle}")
         elif label == "empty EnhancedSecurity":
             (product / f"{ENHANCED_SECURITY}.xpc").mkdir()
+        elif label == "dylib EnhancedSecurity":
+            # The same file the positive case ships, with one header field changed: an
+            # XPC service's main executable is launched by launchd, which refuses an
+            # image that is not MH_EXECUTE.
+            executable = product / XPC_SERVICES / f"{ENHANCED_SECURITY}.xpc" / ENHANCED_SECURITY
+            write_macho(executable,
+                        build_macho(((LC_LOAD_DYLIB, WEBKIT),), filetype=MH_DYLIB))
+            executable.chmod(0o755)
+        elif label == "execute WebGPU":
+            # The mirror image: a framework's binary is dlopen'ed, and dyld refuses to
+            # load an MH_EXECUTE in that role.
+            binary = product / "WebGPU.framework" / "WebGPU"
+            write_macho(binary, build_macho(((LC_LOAD_DYLIB, JSC),), filetype=MH_EXECUTE))
+            binary.chmod(0o755)
         elif label in ("non-binary EnhancedSecurity", "aliased EnhancedSecurity"):
             bundle = product / XPC_SERVICES / f"{ENHANCED_SECURITY}.xpc"
             bundle.mkdir(parents=True)
@@ -395,6 +409,8 @@ def case_device_contract() -> None:
     case_bad_product("empty EnhancedSecurity", ENHANCED_SECURITY)
     case_bad_product("aliased EnhancedSecurity", ENHANCED_SECURITY)
     case_bad_product("non-binary EnhancedSecurity", ENHANCED_SECURITY)
+    case_bad_product("dylib EnhancedSecurity", "requires MH_EXECUTE")
+    case_bad_product("execute WebGPU", "requires MH_DYLIB")
 
 
 def case_archive_failure(package_type: str, failure: str, stale: bool = True) -> None:
@@ -760,6 +776,70 @@ def case_unparseable_image() -> None:
         if deb.exists():
             failures.append(f"{label}: a package was written despite the failed check")
             return
+    print(f"PASS {label}")
+
+
+def case_filetype_check() -> None:
+    """The filetype reader must judge every slice, not just the first.
+
+    `file` prints "Mach-O" for one header filetype as for another, and the loader picks how it may
+    open a file from that field, so the packaging script asks the Mach-O tool for the shape it needs.
+    The 64-bit universal header keeps the same offset and filetype fields in one big-endian wrapper,
+    and a universal image is accepted only when every slice has the wanted type: a package whose
+    arm64e slice is right and whose arm64 slice is not is still a package the device can refuse.
+    """
+    label = "the filetype reader accepts a matching thin image and rejects every wrong slice"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        tool = extract_tool(root / "macho-load-paths.py")
+
+        execute = root / "execute"
+        execute.write_bytes(build_macho(((LC_LOAD_DYLIB, WEBKIT),), filetype=MH_EXECUTE))
+        dylib = root / "dylib"
+        dylib.write_bytes(build_macho(((LC_LOAD_DYLIB, WEBKIT),), filetype=MH_DYLIB))
+
+        def universal(slices: list[bytes]) -> bytes:
+            header = struct.pack(">II", 0xCAFEBABF, len(slices))
+            offset = 8 + 32 * len(slices)
+            entries = b""
+            body = b""
+            for blob in slices:
+                entries += struct.pack(">iiQQII", CPU_TYPE_ARM64, 3, offset, len(blob), 14, 0)
+                offset += len(blob)
+                body += blob
+            return header + entries + body
+
+        dylib_slices = root / "dylib-slices"
+        dylib_slices.write_bytes(universal([build_macho(filetype=MH_DYLIB),
+                                            build_macho(filetype=MH_DYLIB)]))
+        mixed_slices = root / "mixed-slices"
+        mixed_slices.write_bytes(universal([build_macho(filetype=MH_DYLIB),
+                                            build_macho(filetype=MH_EXECUTE)]))
+
+        def filetype_result(image: Path, wanted: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, str(tool), "filetype", str(image), wanted],
+                                  capture_output=True, text=True)
+
+        wanted_cases = [
+            (execute, "MH_EXECUTE", True),
+            (dylib, "MH_DYLIB", True),
+            (dylib, "MH_EXECUTE", False),
+            (execute, "MH_DYLIB", False),
+            (dylib_slices, "MH_DYLIB", True),
+            (mixed_slices, "MH_DYLIB", False),
+        ]
+        for image, wanted, accepted in wanted_cases:
+            result = filetype_result(image, wanted)
+            combined = result.stdout + result.stderr
+            if accepted and result.returncode != 0:
+                failures.append(f"{label}: {image.name} as {wanted} was rejected\n{combined}")
+                return
+            if not accepted and (result.returncode == 0 or "requires" not in combined):
+                failures.append(f"{label}: {image.name} as {wanted} was accepted\n{combined}")
+                return
+            if not accepted and image is mixed_slices and "slice 1" not in combined:
+                failures.append(f"{label}: the mixed universal image does not name the wrong slice\n{combined}")
+                return
     print(f"PASS {label}")
 
 
@@ -2344,6 +2424,7 @@ exec {CP} "$@"''',
     case_stray_top_level_copy()
     case_no_system_dependencies()
     case_debug_marker_missing()
+    case_filetype_check()
     case_unparseable_image()
     case_missing_table_destination()
     case_nonstandard_lc_str()
