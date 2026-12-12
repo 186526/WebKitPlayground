@@ -853,11 +853,15 @@ jobs:
           #
           # The flag needs the bare declarations: the gate hunks call
           # CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup and the block around it
-          # unguarded, which is the shape of the 626 tree. 18.3.1 and every 16.x tag have no CMTag
-          # occurrence at all, so both answer 0 and the whole family is skipped there, which is the
-          # behaviour those refs had before the patches existed. A ref that already carries the
-          # switch has nothing left to gate, and its skipped family is correct as well.
+          # unguarded, which is the shape of the 626 tree. The symbol name survives the gate patch
+          # because the hunks only indent it inside an #if, so the predicate also requires the
+          # switch to be absent: the same file carrying CM_TAGGED_BUFFER_GROUP is already gated
+          # and answers 0, which is the skip shape. 18.3.1 and every 16.x tag have no CMTag
+          # occurrence at all, so both answer 0 and the whole family is skipped there, which is
+          # the behaviour those refs had before the patches existed.
           if grep -qF 'CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup' \
+                "WebKit/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h" 2>/dev/null && \
+              ! grep -qF 'CM_TAGGED_BUFFER_GROUP' \
                 "WebKit/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h" 2>/dev/null; then
             ref_needs_cmtag_decode_gates=1
           fi

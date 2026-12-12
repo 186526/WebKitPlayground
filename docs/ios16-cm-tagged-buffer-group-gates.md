@@ -75,20 +75,23 @@ iOS 侧的条件是 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000`，也就是部�
 
 ## 5. `CMTaggedBufferGroupRef` 的不完整类型兜底
 
-`CoreMediaSoftLink.h` 把 tag 区块整段圈掉之后，该头文件自己不再声明 `CMTaggedBufferGroupRef`，而这棵树的多个声明仍然引用它：
+开关关闭后，`CoreMediaSoftLink.h` 不再声明 `CMTaggedBufferGroupRef`。全树 grep 该名字只命中 6 个文件：`CoreMediaSoftLink.h` 与 `.cpp`、`WebCoreDecompressionSession.h` 与 `.mm`、`VideoDecoderVTB.h`、`WebRTCVideoDecoderVTB.mm`，没有第七个使用点。
 
-- `WebCoreDecompressionSession.h:46`，文件顶部自带 `typedef struct OpaqueCMTaggedBufferGroup *CMTaggedBufferGroupRef;`
-- `WebCoreDecompressionSession.mm:181`、`:223`、`:242`、`:324`、`:356`、`:526`
-- `VideoDecoderVTB.h:38` 自带同一行 typedef，`:61` 用它做 `CallbackMultiImage` 的块签名
-- `WebRTCVideoDecoderVTB.mm:121`
+其中每个使用它的编译单元都已经从别处拿到声明：
 
-gate 补丁在 `#else` 分支补一行与上述两个头文件完全相同的声明：
+- `WebCoreDecompressionSession.mm:27` 的 `#import "WebCoreDecompressionSession.h"` 带来 `:46` 的 `typedef struct OpaqueCMTaggedBufferGroup *CMTaggedBufferGroupRef;`
+- `WebRTCVideoDecoderVTB.mm` 经 `WebRTCVideoDecoderVTB.h:30` 的 `#include "VideoDecoderVTB.h"` 带来 `:38` 的同一行 typedef
+- `VideoDecoderVTB.h:61` 用该名字写 `CallbackMultiImage` 的块签名，声明就在同文件 `:38`
+
+因此兜底不是这几个文件的依赖：没有它这些文件照样编译。它服务的是只包含 PAL 头文件、不经过上面两个头文件的编译单元，让这类编译单元在开关关闭时仍然拿得到这个名字。三处 typedef 指向同一个 `struct OpaqueCMTaggedBufferGroup`，重复声明同一种类型是合法的。
+
+gate 补丁在 `#else` 分支补这一行：
 
 ```c
 typedef struct OpaqueCMTaggedBufferGroup* CMTaggedBufferGroupRef;
 ```
 
-该名字是指向不完整结构体的指针别名。开关关闭时每一处使用都只是传参、判空、存进 `RetainPtr` 或写进块签名，没有任何一处解引用结构体本身，所以只有声明就够，不需要结构体定义。同一个类型在多个头文件里重复 typedef 成同一个类型是允许的，`WebCoreDecompressionSession.h:46` 与 `VideoDecoderVTB.h:38` 一直都在各自重复这一行。
+该名字是指向不完整结构体的指针别名。开关关闭时每一处使用都只是传参、判空、存进 `RetainPtr` 或写进块签名，没有任何一处解引用结构体本身，所以只有声明就够，不需要结构体定义。
 
 ## 6. 两处无条件调用点使运行时判断不够
 
