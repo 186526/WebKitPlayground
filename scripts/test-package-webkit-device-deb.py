@@ -272,8 +272,12 @@ def write_shims(bin_dir: Path, cp_body: str | None = None) -> None:
 
 
 def run_script(product: Path, output: Path, mode: str, bin_dir: Path,
-               ldid_log: Path | None = None) -> subprocess.CompletedProcess[str]:
+               ldid_log: Path | None = None, *, targets: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     environment = dict(os.environ)
+    if targets is not None:
+        environment.pop("WK_BUILD_DEPLOYMENT_TARGET", None)
+        environment.pop("IPHONEOS_DEPLOYMENT_TARGET", None)
+        environment.update(targets)
     environment["PATH"] = f"{bin_dir}:{environment['PATH']}"
     if ldid_log is not None:
         environment["LDID_LOG"] = str(ldid_log)
@@ -281,8 +285,132 @@ def run_script(product: Path, output: Path, mode: str, bin_dir: Path,
     if mode:
         command.append(mode)
     return subprocess.run(
-        command, capture_output=True, text=True, env=environment,
+        command, capture_output=True, text=True, env=environment, timeout=60,
     )
+
+
+def case_firmware_dependency(mode: str, targets: dict[str, str], expected: str) -> None:
+    label = f"{mode or 'rootful'} firmware dependency with {targets}"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        if mode != "--rootless":
+            shutil.rmtree(product / "WebGPU.framework")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        deb = root / "webkit.deb"
+        result = run_script(product, deb, mode, bin_dir, targets=targets)
+        if result.returncode:
+            failures.append(f"{label}: exit {result.returncode}\n{result.stdout}{result.stderr}")
+            return
+        depends = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Depends"], text=True, timeout=10).strip()
+        if depends != expected:
+            failures.append(f"{label}: got {depends!r}, expected {expected!r}")
+            return
+    print(f"PASS {label}")
+
+
+ENHANCED_SECURITY = "com.apple.WebKit.WebContent.EnhancedSecurity"
+XPC_SERVICES = Path("WebKit.framework/XPCServices")
+
+
+def case_enhanced_security(embedded: bool) -> None:
+    label = f"EnhancedSecurity ships from {'embedded bundle' if embedded else 'relative link'}"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        services = product / XPC_SERVICES
+        services.mkdir()
+        bundle = f"{ENHANCED_SECURITY}.xpc"
+        write_macho((services if embedded else product) / bundle / ENHANCED_SECURITY,
+                    build_macho(((LC_LOAD_DYLIB, WEBKIT),), filetype=MH_EXECUTE))
+        if not embedded:
+            (services / bundle).symlink_to(f"../../{bundle}")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        deb = root / "webkit.deb"
+        result = run_script(product, deb, "--rootless", bin_dir)
+        if result.returncode:
+            failures.append(f"{label}: exit {result.returncode}\n{result.stdout}{result.stderr}")
+            return
+        unpack(deb, root / "unpacked")
+        frameworks = root / "unpacked/var/jb/Library/Frameworks"
+        shipped = frameworks / XPC_SERVICES / bundle
+        executable = shipped / ENHANCED_SECURITY
+        if (shipped.is_symlink() or not executable.is_file() or executable.is_symlink()
+                or (frameworks / bundle).exists() or load_commands(executable)[1] != ["@rpath/WebKit.framework/WebKit"]):
+            failures.append(f"{label}: missing or invalid packaged executable {executable}")
+            return
+    print(f"PASS {label}")
+
+
+def case_bad_product(label: str, expected: str, *, targets: dict[str, str] | None = None) -> None:
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        if label == "missing WebGPU":
+            shutil.rmtree(product / "WebGPU.framework")
+        elif label == "empty WebGPU":
+            (product / "WebGPU.framework/WebGPU").unlink()
+        elif label == "dangling EnhancedSecurity":
+            services = product / XPC_SERVICES
+            services.mkdir()
+            bundle = f"{ENHANCED_SECURITY}.xpc"
+            (services / bundle).symlink_to(f"../../{bundle}")
+        elif label == "empty EnhancedSecurity":
+            (product / f"{ENHANCED_SECURITY}.xpc").mkdir()
+        elif label == "dylib EnhancedSecurity":
+            # The same file the positive case ships, with one header field changed: an
+            # XPC service's main executable is launched by launchd, which refuses an
+            # image that is not MH_EXECUTE.
+            executable = product / XPC_SERVICES / f"{ENHANCED_SECURITY}.xpc" / ENHANCED_SECURITY
+            write_macho(executable,
+                        build_macho(((LC_LOAD_DYLIB, WEBKIT),), filetype=MH_DYLIB))
+            executable.chmod(0o755)
+        elif label == "execute WebGPU":
+            # The mirror image: a framework's binary is dlopen'ed, and dyld refuses to
+            # load an MH_EXECUTE in that role.
+            binary = product / "WebGPU.framework" / "WebGPU"
+            write_macho(binary, build_macho(((LC_LOAD_DYLIB, JSC),), filetype=MH_EXECUTE))
+            binary.chmod(0o755)
+        elif label in ("non-binary EnhancedSecurity", "aliased EnhancedSecurity"):
+            bundle = product / XPC_SERVICES / f"{ENHANCED_SECURITY}.xpc"
+            bundle.mkdir(parents=True)
+            if label == "aliased EnhancedSecurity":
+                (bundle / ENHANCED_SECURITY).symlink_to("../../WebKit")
+            else:
+                (bundle / ENHANCED_SECURITY).write_bytes(b"not an executable")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        deb = root / "webkit.deb"
+        log = root / "ldid.log"
+        result = run_script(product, deb, "--rootless", bin_dir, log, targets=targets)
+        if not result.returncode or expected not in result.stderr or deb.exists() or log.exists():
+            failures.append(f"{label}: expected rejection naming {expected} before signing; "
+                            f"exit {result.returncode}, deb={deb.exists()}, signed={log.exists()}\n{result.stderr}")
+            return
+    print(f"PASS rejected {label}")
+
+
+def case_device_contract() -> None:
+    case_firmware_dependency("--rootless", {"WK_BUILD_DEPLOYMENT_TARGET": "16.1", "IPHONEOS_DEPLOYMENT_TARGET": "15.0"},
+                             "firmware (>= 16.1), coreutils")
+    case_firmware_dependency("--roothide", {"IPHONEOS_DEPLOYMENT_TARGET": "17.2.1"}, "firmware (>= 17.2.1)")
+    case_firmware_dependency("", {}, "firmware (>= 14.0)")
+    case_bad_product("invalid firmware", "DEPLOYMENT_TARGET", targets={"WK_BUILD_DEPLOYMENT_TARGET": "16.1)\nFoo: ("})
+    case_bad_product("missing WebGPU", "WebGPU.framework/WebGPU")
+    case_bad_product("empty WebGPU", "WebGPU.framework/WebGPU")
+    case_enhanced_security(embedded=False)
+    case_enhanced_security(embedded=True)
+    case_bad_product("dangling EnhancedSecurity", ENHANCED_SECURITY)
+    case_bad_product("empty EnhancedSecurity", ENHANCED_SECURITY)
+    case_bad_product("aliased EnhancedSecurity", ENHANCED_SECURITY)
+    case_bad_product("non-binary EnhancedSecurity", ENHANCED_SECURITY)
+    case_bad_product("dylib EnhancedSecurity", "requires MH_EXECUTE")
+    case_bad_product("execute WebGPU", "requires MH_DYLIB")
 
 
 def case_archive_failure(package_type: str, failure: str, stale: bool = True) -> None:
@@ -648,6 +776,70 @@ def case_unparseable_image() -> None:
         if deb.exists():
             failures.append(f"{label}: a package was written despite the failed check")
             return
+    print(f"PASS {label}")
+
+
+def case_filetype_check() -> None:
+    """The filetype reader must judge every slice, not just the first.
+
+    `file` prints "Mach-O" for one header filetype as for another, and the loader picks how it may
+    open a file from that field, so the packaging script asks the Mach-O tool for the shape it needs.
+    The 64-bit universal header keeps the same offset and filetype fields in one big-endian wrapper,
+    and a universal image is accepted only when every slice has the wanted type: a package whose
+    arm64e slice is right and whose arm64 slice is not is still a package the device can refuse.
+    """
+    label = "the filetype reader accepts a matching thin image and rejects every wrong slice"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        tool = extract_tool(root / "macho-load-paths.py")
+
+        execute = root / "execute"
+        execute.write_bytes(build_macho(((LC_LOAD_DYLIB, WEBKIT),), filetype=MH_EXECUTE))
+        dylib = root / "dylib"
+        dylib.write_bytes(build_macho(((LC_LOAD_DYLIB, WEBKIT),), filetype=MH_DYLIB))
+
+        def universal(slices: list[bytes]) -> bytes:
+            header = struct.pack(">II", 0xCAFEBABF, len(slices))
+            offset = 8 + 32 * len(slices)
+            entries = b""
+            body = b""
+            for blob in slices:
+                entries += struct.pack(">iiQQII", CPU_TYPE_ARM64, 3, offset, len(blob), 14, 0)
+                offset += len(blob)
+                body += blob
+            return header + entries + body
+
+        dylib_slices = root / "dylib-slices"
+        dylib_slices.write_bytes(universal([build_macho(filetype=MH_DYLIB),
+                                            build_macho(filetype=MH_DYLIB)]))
+        mixed_slices = root / "mixed-slices"
+        mixed_slices.write_bytes(universal([build_macho(filetype=MH_DYLIB),
+                                            build_macho(filetype=MH_EXECUTE)]))
+
+        def filetype_result(image: Path, wanted: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, str(tool), "filetype", str(image), wanted],
+                                  capture_output=True, text=True)
+
+        wanted_cases = [
+            (execute, "MH_EXECUTE", True),
+            (dylib, "MH_DYLIB", True),
+            (dylib, "MH_EXECUTE", False),
+            (execute, "MH_DYLIB", False),
+            (dylib_slices, "MH_DYLIB", True),
+            (mixed_slices, "MH_DYLIB", False),
+        ]
+        for image, wanted, accepted in wanted_cases:
+            result = filetype_result(image, wanted)
+            combined = result.stdout + result.stderr
+            if accepted and result.returncode != 0:
+                failures.append(f"{label}: {image.name} as {wanted} was rejected\n{combined}")
+                return
+            if not accepted and (result.returncode == 0 or "requires" not in combined):
+                failures.append(f"{label}: {image.name} as {wanted} was accepted\n{combined}")
+                return
+            if not accepted and image is mixed_slices and "slice 1" not in combined:
+                failures.append(f"{label}: the mixed universal image does not name the wrong slice\n{combined}")
+                return
     print(f"PASS {label}")
 
 
@@ -2206,6 +2398,7 @@ def main() -> int:
         print(f"missing required tool(s): {', '.join(missing)}", file=sys.stderr)
         return 1
 
+    case_device_contract()
     case_override_lifecycle()
     case_shipped_layout("a rootless package ships the overlay inside WebKit.framework",
                         "--rootless", "var/jb")
@@ -2231,6 +2424,7 @@ exec {CP} "$@"''',
     case_stray_top_level_copy()
     case_no_system_dependencies()
     case_debug_marker_missing()
+    case_filetype_check()
     case_unparseable_image()
     case_missing_table_destination()
     case_nonstandard_lc_str()
