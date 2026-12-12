@@ -1,0 +1,22 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..df94624 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1469,7 +1469,16 @@
+ #define HAVE_UI_PASTE_CONFIGURATION 1
+ #endif
+ 
+-#if PLATFORM(COCOA)
++/* -initWithString:encodingInvalidCharacters: and +URLWithString:encodingInvalidCharacters: are iOS 17.
++   A probe of NSURL on the 16.1 device answers false from class_respondsToSelector: for both, while
++   -initWithString: answers true in the same run. 18.3.1 carries this version clause; 626 dropped it
++   for PLATFORM(COCOA), which compiles the send at PlatformPasteboardIOS.mm:455 into a 16.1 build. The
++   #else arm at :457 is the 16.1 initializer, so turning the macro off selects code that already exists. */
++#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) \
++    || PLATFORM(VISION) \
++    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 100000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 170000)
+ #define HAVE_NSURL_ENCODING_INVALID_CHARACTERS 1
+ #endif
+ 
