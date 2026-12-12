@@ -299,6 +299,35 @@ def case_defines(label: str) -> dict[str, str]:
     raise SystemExit(f"Error: no {label} case in the table")
 
 
+def if_condition(lines: list[str], start: int) -> str:
+    """Fold the #if at `start` and its backslash continuations into one line."""
+    parts: list[str] = []
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.endswith("\\"):
+            parts.append(stripped[:-1])
+            continue
+        parts.append(stripped)
+        break
+    return " ".join(parts)
+
+
+def require_not_defined_guard(condition: str, header: Path) -> None:
+    """Fail unless the block's condition keeps the "only define when not already defined" guard.
+
+    Without this assertion a header that gates the macro correctly on deployment target but drops
+    `!defined(...)` still passes: every case below evaluates as intended, yet a `-D` on the command
+    line or an earlier defining block would win. The patch and README both promise the guard, so the
+    checker has to see it. `#ifndef MACRO` is the same guard written the other way.
+    """
+    if f"!defined({MACRO})" in condition or f"#ifndef {MACRO}" in condition:
+        return
+    raise SystemExit(
+        f"Error: the #if block around {MACRO} in {header} no longer carries the "
+        f"!defined({MACRO}) guard: {condition}"
+    )
+
+
 def extract_block(header: Path) -> str | None:
     """Return the #if/#endif block that defines MACRO, or None when the header has no such macro.
 
@@ -306,6 +335,10 @@ def extract_block(header: Path) -> str | None:
     or a patch that rewords it, still yields the block the compiler would read. None is a legitimate
     answer: the 18.3.1 tree never defines this macro, which is why the patch cannot apply there and
     the workflow skips it.
+
+    A block that exists but whose condition dropped `!defined(MACRO)` is a failure, not a skip: the
+    macro would then be defined on any tree that already set it, including the deployment targets
+    this gate is meant to keep it off.
     """
     lines = header.read_text(encoding="utf-8").splitlines()
     defines = [n for n, line in enumerate(lines) if line.strip().startswith(f"#define {MACRO} ")]
@@ -320,6 +353,8 @@ def extract_block(header: Path) -> str | None:
         end += 1
     if start < 0 or end >= len(lines):
         raise SystemExit(f"Error: could not find the #if/#endif block around {MACRO} in {header}")
+    condition = re.sub(r"/\*.*?\*/|//.*$", " ", if_condition(lines, start))
+    require_not_defined_guard(condition, header)
     return "\n".join(lines[start : end + 1]) + "\n"
 
 
