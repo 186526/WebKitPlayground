@@ -237,18 +237,38 @@ write_macho "${WORK}/dylib-e" 16.1 0x0100000C 0x80000002 --dylib
 "${LIPO_BIN}" -create "${WORK}/dylib-a" "${WORK}/fat-good-e" -output "${WORK}/fat-wrong-filetype"
 
 layout="${WORK}/layout"
+frameworks="${layout}/var/jb/Library/Frameworks"
 mkdir -p "${layout}/DEBIAN" "${layout}/var/jb/usr/lib"
-for framework in WebKit WebCore WebKitLegacy JavaScriptCore; do
-    mkdir -p "${layout}/var/jb/Library/Frameworks/${framework}.framework"
-    cp "${WORK}/fat-dylib" "${layout}/var/jb/Library/Frameworks/${framework}.framework/${framework}"
+for framework in WebKit WebCore WebKitLegacy JavaScriptCore WebGPU; do
+    mkdir -p "${frameworks}/${framework}.framework"
+    cp "${WORK}/fat-dylib" "${frameworks}/${framework}.framework/${framework}"
 done
 dpkg-deb -e "${WORK}/thin-good.deb" "${layout}/DEBIAN"
 webrtc="${layout}/var/jb/usr/lib/libwebrtc.dylib"
 cp "${WORK}/fat-dylib" "${webrtc}"
-chmod +x "${webrtc}" "${layout}"/var/jb/Library/Frameworks/*.framework/*
+chmod +x "${webrtc}" "${frameworks}"/*.framework/*
 dpkg-deb --build --root-owner-group -Zgzip "${layout}" "${WORK}/layout-good.deb" >/dev/null
 check "all required paths contain dylibs in every slice" 0 "Result: PASS" \
     "${CHECKER}" --deb "${WORK}/layout-good.deb" --require-webkit-layout
+
+webgpu="${frameworks}/WebGPU.framework/WebGPU"
+mv "${webgpu}" "${WORK}/WebGPU"
+dpkg-deb --build --root-owner-group -Zgzip "${layout}" "${WORK}/layout-no-webgpu.deb" >/dev/null
+check "strict layout requires the WebGPU binary" 1 \
+    "var/jb/Library/Frameworks/WebGPU.framework/WebGPU: missing executable Mach-O file" \
+    "${CHECKER}" --deb "${WORK}/layout-no-webgpu.deb" --require-webkit-layout
+check "non-strict inspection allows a package without WebGPU" 0 "Result: PASS" \
+    "${CHECKER}" --deb "${WORK}/layout-no-webgpu.deb"
+check "build directory inspection does not require WebGPU" 0 "Result: PASS" \
+    "${CHECKER}" --build-dir "${frameworks}"
+mv "${WORK}/WebGPU" "${webgpu}"
+cp "${WORK}/fat-wrong-filetype" "${webgpu}"
+dpkg-deb --build --root-owner-group -Zgzip "${layout}" "${WORK}/layout-wrong-webgpu.deb" >/dev/null
+check "strict layout requires a dylib in every WebGPU slice" 1 \
+    "var/jb/Library/Frameworks/WebGPU.framework/WebGPU: arm64e expected MH_DYLIB (6), got filetype 2" \
+    "${CHECKER}" --deb "${WORK}/layout-wrong-webgpu.deb" --require-webkit-layout
+cp "${WORK}/fat-dylib" "${webgpu}"
+
 cp "${WORK}/fat-wrong-filetype" "${webrtc}"
 dpkg-deb --build --root-owner-group -Zgzip "${layout}" "${WORK}/layout-wrong-dylib.deb" >/dev/null
 check "libwebrtc rejects an executable slice despite a matching dylib slice" 1 \
@@ -262,7 +282,6 @@ check "a framework path rejects an executable Mach-O" 1 \
     "${CHECKER}" --deb "${WORK}/layout-wrong-framework.deb" --require-webkit-layout
 cp "${WORK}/fat-dylib" "${layout}/${WEBKIT_REL}"
 
-frameworks="${layout}/var/jb/Library/Frameworks"
 ln -s WebKit.framework "${frameworks}/Optional.framework"
 dpkg-deb --build --root-owner-group -Zgzip "${layout}" "${WORK}/layout-optional-link.deb" >/dev/null
 check "strict layout allows an optional framework symlink" 0 "Result: PASS" \
