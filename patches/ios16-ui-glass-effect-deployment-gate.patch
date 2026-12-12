@@ -1,7 +1,7 @@
 diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
 --- a/Source/WTF/wtf/PlatformHave.h
 +++ b/Source/WTF/wtf/PlatformHave.h
-@@ -1737,9 +1737,16 @@
+@@ -1737,8 +1737,15 @@
  #define HAVE_UI_CONVERSATION_CONTEXT 1
  #endif
  

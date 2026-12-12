@@ -20,7 +20,7 @@
 
 ## 2. 全树只有两个使用点，都在同一个文件里
 
-`grep -rn 'UI_GLASS_EFFECT' Source/` 只返回三行：宏定义本身一行，加 `Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm` 的两行。注意路径是 `UIProcess/PDF/`，不是 `UIProcess/API/Cocoa/`。两处都在 `-[WKPDFPageNumberIndicator initWithFrame:view:pageCount:]` 里：
+`grep -rn 'UI_GLASS_EFFECT' Source/` 只返回四行，全部是预处理行：`Source/WTF/wtf/PlatformHave.h` 的 `:1740` 与 `:1743`（块的 `#if` 与 `#define`），加 `Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm` 的 `:68` 与 `:79`（两处 `#if`）。注意路径是 `UIProcess/PDF/`，不是 `UIProcess/API/Cocoa/`。两处都在 `-[WKPDFPageNumberIndicator initWithFrame:view:pageCount:]` 里：
 
 ```c
 68: #if HAVE(UI_GLASS_EFFECT)
@@ -57,7 +57,7 @@
 | --- | --- |
 | `Source/WebKit/WebProcess/Plugins/PDF/UnifiedPDF/UnifiedPDFPlugin.mm:4125` | `updatePageNumberIndicatorVisibility()` 在 `shouldShowPageNumberIndicator()` 为真时调用 `createPDFPageNumberIndicator` |
 | `Source/WebKit/UIProcess/ios/PageClientImplIOS.mm:1440` | `PageClientImpl::createPDFPageNumberIndicator` 转发到 `-[WKWebView _createPDFPageNumberIndicator:withFrame:pageCount:]` |
-| `Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm:3425` | 该私有方法 `alloc` 并初始化 `WKPDFPageNumberIndicator` |
+| `Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm:3424` | 该私有方法 `alloc` 并初始化 `WKPDFPageNumberIndicator`（`:3425` 是紧随其后的 `addSubview:`） |
 
 这条路径上没有任何 `BEGIN_BLOCK_OBJC_EXCEPTIONS`，所以抛出的异常不会被吞掉，直接终止进程。
 
@@ -118,16 +118,22 @@ tvOS 保持无条件成立，因为补丁的任务只是把 iOS 家族挡在 26.
 `scripts/check-ui-glass-effect-gate.py` 用真实 clang 预处理这个 `#if` 块，每次换一组平台宏与部署目标宏，逐条比对宏的值。判定表里的关键三档是 iOS 16.1、25.0、26.0，另有 macCatalyst 16.1、25.0、26.0 与 tvOS 25、26，以及 macOS、watchOS、visionOS 三个不该受影响的平台。
 
 ```bash
-scripts/check-ui-glass-effect-gate.py --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+scripts/check-ui-glass-effect-gate.py \
+  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+  --source-root WebKit/Source
 ```
+
+`--source-root` 扫描 `WKPDFPageNumberIndicator.mm`，要求每一行含 `glassButtonConfiguration` 的语句都落在宏为真的分支里。它按分支而非按外层 `#if` 判断：写在 `#elif HAVE(UI_GLASS_EFFECT)` 里算已被宏保护，写在 `#else` 里不算；以 `#if !HAVE(UI_GLASS_EFFECT)` 开头的分支是宏关闭后才会编译的臂，同样不算保护。补丁不动这个文件，两处使用点本来就带好宏关闭时的退路，这项扫描防的是将来有人把其中一处挪出宏门的那次编辑。
 
 | 退出码 | 含义 |
 | --- | --- |
-| 0 | 每个用例都与表中期望一致；或该树根本没有这个宏，打印 `SKIP` |
-| 1 | 有用例不符、块读不出来，或 `PlatformHave.h` 不存在 |
+| 0 | 每个用例都与表中期望一致，且每个使用点都在宏门内；或该树根本没有这个宏，打印 `SKIP` |
+| 1 | 有用例不符、有使用点不在宏门内、块读不出来，或 `PlatformHave.h` 不存在 |
 
 ```bash
-scripts/check-ui-glass-effect-gate.py --needs-gate --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+scripts/check-ui-glass-effect-gate.py --needs-gate \
+  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+  --source-root WebKit/Source
 ```
 
 `--needs-gate` 是给工作流在打补丁之前用的，三种答案分开是因为「不需要补丁」和「判断不了」共用一个退出码会让预检把解析失败读成合法跳过：
@@ -138,7 +144,7 @@ scripts/check-ui-glass-effect-gate.py --needs-gate --platform-have WebKit/Source
 | 1 | 判断不了 |
 | 3 | 不需要补丁，可以跳过 |
 
-判定只看三个被版本化的平台中 26.0 以下的用例。tvOS 每个版本都期望 1，不参与「是否需要补丁」的判断，因为它本来就是无条件成立的。
+判定只看三个被版本化的平台中 26.0 以下的用例。tvOS 每个版本都期望 1，不参与「是否需要补丁」的判断，因为它本来就是无条件成立的。带 `--source-root` 时，宏为真的分支外出现使用点同样判为需要补丁，两组结论都先打印再返回退出码，因为同时命中两组的 ref 正是会走进构建的那种。
 
 ## 9. 工作流中的四个注册点
 
@@ -147,4 +153,4 @@ scripts/check-ui-glass-effect-gate.py --needs-gate --platform-have WebKit/Source
 1. `ref_needs_ui_glass_effect_gate=0` 初始化，随后在预检步骤里跑 `--needs-gate`。退出码 0 置位，1 直接 `::error::` 退出，3 静默跳过。
 2. `echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ..."` 把判定结果打进日志。
 3. 跳过分支 `ios16-ui-glass-effect-deployment-gate.patch)`：标志为 1 时 `REQUIRED PATCH DOES NOT APPLY` 退出，否则说明该 ref 已经把宏键在部署目标上。
-4. 打完补丁后按文件名再跑一次普通模式，不过就 `PATCH APPLIED BUT HAS NO EFFECT` 退出；另有一个独立的 gate 步骤，`if: inputs.apply_patch == 'true'`，不管 `apply_patch` 说什么都跑，因为跳过补丁的那次运行同时跳过了第 4 步。
+4. 打完补丁后按文件名再跑一次普通模式，不过就 `PATCH APPLIED BUT HAS NO EFFECT` 退出；另有一个独立的 gate 步骤，条件是 `if: success()`，前序步骤没失败就跑，`apply_patch` 为 false 时也跑，因为那次运行同时跳过了第 3 步的补丁应用和第 4 步的复查。
