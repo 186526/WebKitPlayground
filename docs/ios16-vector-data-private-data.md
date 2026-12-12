@@ -59,7 +59,7 @@ Building workspace WebKit with scheme Everything up to WebKit + Tools and config
     [[nodiscard]] const T* data() const LIFETIME_BOUND { return Base::buffer(); }
 ```
 
-`:1000` 大于 `:959`，两者都在最后一个 `private:` 之后，因此从 `WebMAudioUtilitiesCocoa.mm` 的成员函数里调用 `magicCookie.data()` 会被 clang 判成访问私有成员。这条就是日志里那唯一一条错误的来源。
+`:1000` 大于 `:959`，两者都在最后一个 `private:` 之后，因此从 `WebMAudioUtilitiesCocoa.mm` 的静态自由函数 `cookieFromOpusCookieContents`（`:370`，namespace `WebMAudioUtilities` 内、无任何类或结构体）调用 `magicCookie.data()` 会被 clang 判成访问私有成员。这条就是日志里那唯一一条错误的来源。
 
 public 段（`:642` 至 `:958`）里留了两个按 span 取缓冲区的入口：
 
@@ -102,7 +102,7 @@ public 段（`:642` 至 `:958`）里留了两个按 span 取缓冲区的入口�
 | `:323` | `CCSymmetricKeyUnwrap(..., kek.mutableSpan().data(), &kekSize)` |
 | `:337` | `key.mutableSpan().data()` |
 
-同一文件另有 5 处 `span().data()` 的只读用法（`:231`、`:242`、`:245`、`:323`、`:333`），说明这套写法在该树上已经是通行做法。`WebMAudioUtilitiesCocoa.mm` 的 `:397` 没有被一并改掉，因为它在 626 树原本的宏条件下是死代码（第 2 节），直到部署目标补丁把 `#else` 段放进编译集合才暴露出来。
+同一文件另有 6 处 `span().data()` 的只读用法，摊在 5 行上（`:231` 一行两处：`masterKey.span().data()` 与 `kek.span().data()`；`:242`、`:245`、`:323`、`:333` 各一处），说明这套写法在该树上已经是通行做法。`WebMAudioUtilitiesCocoa.mm` 的 `:397` 没有被一并改掉，因为它在 626 树原本的宏条件下是死代码（第 2 节），直到部署目标补丁把 `#else` 段放进编译集合才暴露出来。
 
 18.3.1 树把这个文件叫 `SerializedCryptoKeyWrapMac.mm`，其中 `mutableSpan()` 出现 0 次，全部直接写裸 `.data()`。两棵树的差别与 `Vector` 的访问段一致：`data()` 公开时不需要绕路，转成私有之后才需要。
 
@@ -142,7 +142,7 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 读数是 `626 rc=0` 与 `183 rc=1`。`183` 侧的输出是 `错误：打补丁失败：Source/WebCore/platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm:394`。两条命令的 `git status --porcelain | wc -l` 随后都是 0，`--check` 不落盘。
 
-这里 `--unidiff-zero` 与工作流的应用命令（`.github/workflows/build-webkit.yml:1219` 的 `git -C WebKit apply --unidiff-zero -v`）保持一致。这条补丁不依赖该参数：去掉之后 626 树仍得 0、18.3.1 树仍得 1。区分两棵树的来源是 hunk 的长度。
+这里 `--unidiff-zero` 与工作流的应用命令（`.github/workflows/build-webkit.yml:1220` 的 `git -C WebKit apply --unidiff-zero -v`）保持一致。这条补丁不依赖该参数：去掉之后 626 树仍得 0、18.3.1 树仍得 1。区分两棵树的来源是 hunk 的长度。
 
 ## 7. 工作流的两个判定条件与各树的答案
 
@@ -171,11 +171,11 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && \
 
 读数为 `626 rc=0`、`183 rc=1`：626 树需要补丁，18.3.1 树跳过。两个条件都不看 ref 名，所以一个 tag 和一个 sha 对同一个问题给出同一个答案。
 
-flag 为 1 而 `git apply --check` 失败时，`ios16-vector-data-private-callers.patch` 的 case 臂（`:1100-1115`）打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`；flag 为 0 时打印 `<ref> does not write a Vector through the private data()` 并跳过。run `48931727125` 里这条补丁没有出现在应用日志中，因为那次运行用的提交 `2c78fb2bd` 早于本补丁进入 `patches/`，这正是该 run 报出这个错误的原因；`ios16-platform-have-deployment-gates.patch` 在同一 run 里正常应用（日志第 1700 行 `== patches/ios16-platform-have-deployment-gates.patch`，第 1710 行 `APPLIED:`，flag 在第 1546 行打印为 `1`）。
+flag 为 1 而 `git apply --check` 失败时，`ios16-vector-data-private-callers.patch` 的 case 臂（同一文件 `:1100-1115`）打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`；flag 为 0 时打印 `<ref> does not write a Vector through the private data()` 并跳过。run `48931727125` 里这条补丁没有出现在应用日志中，因为那次运行用的提交 `2c78fb2bd` 早于本补丁进入 `patches/`，这正是该 run 报出这个错误的原因。`ios16-platform-have-deployment-gates.patch` 在同一 run 里正常应用：`== patches/ios16-platform-have-deployment-gates.patch`、`APPLIED:` 与 flag `1` 这三行分别在该 run 的 GitHub Actions job log 第 1700、1710、1546 行，那份日志覆盖 `Fetch, patch, build` 各步；第 1 节引用的 `build.log` 只含 `Build` 这一步，两处行号不能混用。
 
 ## 8. 全树扫描：16.1 下只有 `:397` 一处是活的
 
-在 626 树的 `Source/WTF`、`Source/WebCore`、`Source/JavaScriptCore`、`Source/WebKit`、`Source/WebCore/PAL` 六个目录里按 `.data()` 扫描，再逐个核对接收者的类型，结论如下。
+在 626 树的 `Source/WTF`、`Source/WebCore`、`Source/JavaScriptCore`、`Source/WebKit`、`Source/WebCore/PAL` 五个目录里按 `.data()` 扫描，再逐个核对接收者的类型，结论如下。
 
 `Source/JavaScriptCore/runtime/RegExp.cpp:485` 的 `interpreterOvector.data()` 是 `WTF::Vector<int>`，被 `:480` 的 `#if ENABLE(YARR_JIT_DEBUG)` 包住。这个宏在 626 树里没有任何有效定义：全树只有 `Source/WTF/wtf/PlatformEnable.h:892` 一处 `#define ENABLE_YARR_JIT_DEBUG 0`，而它的守卫是 `:891` 的 `#if !defined(ENABLE_YARR_JIT) && ENABLE(JIT)`；`:886-888` 已经在前一段把 `ENABLE_YARR_JIT` 定义为 1，所以 `:891` 恒假，`:892` 永远不会执行。`ENABLE_YARR_JIT_DEBUG` 因此处于未定义状态，`ENABLE(YARR_JIT_DEBUG)`（定义在 `PlatformEnable.h:36`）取假，`:480` 整段不参与编译。18.3.1 树的对应位置是 `PlatformEnable.h:819-821`，形态相同。
 

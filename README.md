@@ -371,9 +371,9 @@ from the checkout says the ref needs nothing from it.
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
+| `ios16-vector-data-private-callers` | rewrites `magicCookie.data()` at `WebMAudioUtilitiesCocoa.mm:397` to `mutableSpan().data()`; 626 keeps `Vector::data()` in its private section while the deployment-target patch makes that line compile at 16.1 |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
 | `ios16-xpc-service-bundle-identifier` | drops the `.Service` suffix from the three service bundle identifiers, without which launchd never selects the service the UI process asks for |
-| `ios16-vector-data-private-callers` | rewrites `magicCookie.data()` at `WebMAudioUtilitiesCocoa.mm:397` to `mutableSpan().data()`; 626 keeps `Vector::data()` in its private section while the deployment-target patch makes that line compile at 16.1 |
 
 `ios18-public-sdk-*` — 17 patches for building an 18.3 or 626 tree against the public SDK at deployment
 target 16.1:
