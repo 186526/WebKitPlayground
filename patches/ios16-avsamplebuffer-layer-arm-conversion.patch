@@ -1,0 +1,23 @@
+diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
+--- a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
++++ b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm
+@@ -1646,4 +1646,15 @@
+-        case AcceleratedVideoMode::Layer:
+-            m_expiringSampleBufferVideoRenderers.append(m_sampleBufferVideoRenderer);
+-            rendererToExpire = std::exchange(m_sampleBufferVideoRenderer, { });
+-            break;
++        case AcceleratedVideoMode::Layer:
++            // 宏为 0 时 m_sampleBufferVideoRenderer 恒为 nil：两处写入点分别在 ensureVideoRenderer
++            // 与 destroyVideoRenderer 内，这两个函数的全部语句都位于 #if ENABLE(LINEAR_MEDIA_PLAYER) 内，
++            // 而 PlatformEnable.h:1074-1076 要求 USE(LINEARMEDIAKIT) 为 1 才打开这个特性，
++            // 本树没有定义 USE_LINEARMEDIAKIT，两处写入都不参与编译。
++            // 声明 AVSampleBufferVideoRenderer 符合 WebSampleBufferVideoRendering 的 category 位于
++            // #if HAVE(AVSAMPLEBUFFERVIDEORENDERER) 内，宏为 0 时它不声明，RetainPtr 在两种类型之间
++            // 找不到可用的构造函数，下面两行因此只在宏为 1 时保留。
++            // m_expiringSampleBufferVideoRenderers 只在 ENABLE(LINEAR_MEDIA_PLAYER) 下被取走，
++            // 宏为 0 时 append 写入的条目永远不会清空，所以两行一起门控。
++#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)
++            m_expiringSampleBufferVideoRenderers.append(m_sampleBufferVideoRenderer);
++            rendererToExpire = std::exchange(m_sampleBufferVideoRenderer, { });
++#endif
++            break;
