@@ -2,9 +2,9 @@
 
 本文说明 626 基线树在 16.1 部署目标下编译 `pal/cf/CoreMediaSoftLink.h` 时失败的原因，以及 `patches/ios16-cm-tagged-buffer-group-gate.patch`、`-decode.patch`、`-session.patch` 三张补丁如何用同一个 `HAVE(CM_TAGGED_BUFFER_GROUP)` 开关避开这些符号。所有行号取自 `/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树）未打补丁的状态。
 
-## 1. 编译错误来自三个位置，共 19 行
+## 1. 编译错误来自三个位置，共 20 处声明，报出 19 条
 
-CI run `47940702991` 在 626 树上构建约 71 分钟后停在 target PAL，`WebKitBuild/Release-iphoneos/usr/local/include/pal/cf/CoreMediaSoftLink.h` 报出 19 条 `-Werror,-Wunguarded-availability-new`。位置只有三处：
+CI run `47940702991` 在 626 树上构建约 71 分钟后停在 target PAL，`WebKitBuild/Release-iphoneos/usr/local/include/pal/cf/CoreMediaSoftLink.h` 报出 19 条 `-Werror,-Wunguarded-availability-new`。位置只有三处，合计 20 处声明：
 
 | 位置 | 内容 |
 | --- | --- |
@@ -12,7 +12,11 @@ CI run `47940702991` 在 626 树上构建约 71 分钟后停在 target PAL，`We
 | `CoreMediaSoftLink.h:210` | `SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMSampleBufferCreateForTaggedBufferGroup, ...)` |
 | `CoreMediaSoftLink.h:499` 至 `:536` | 四个 `SOFT_LINK_CONSTANT_FOR_HEADER` 与十四个 `SOFT_LINK_FUNCTION_FOR_HEADER`，是 `kCMTag*` 与 `CMTag*` 的整块声明 |
 
-19 条按报错句点名的类型分：`CMTag` 11 条、`CMTaggedBufferGroupRef` 4 条、`CMTagCategory` 4 条。`CMTagCollectionRef` 没有被单独点名，因为它本身不带版本标注。
+19 条按报错句点名的类型分：`CMTag` 11 条、`CMTaggedBufferGroupRef` 4 条、`CMTagCategory` 4 条。`CMTagCollectionRef` 没有被单独点名。
+
+表格列出的 20 处声明与 CI 报出的 19 条相差一条，这一条差额来自 `CMTaggedBufferGroupFormatDescriptionRef`。该类型在 `WebKitLibraries/SDKDBs/iphoneos/CoreMedia.partial.sdkdb` 的 `typedefs` 记录里有 `name` 而没有 `introduced` 字段，作为形参出现时不带可用性标注，本身不产生这条警告；同一数据库里 `CMTag`、`CMTagCategory`、`CMTaggedBufferGroupRef`、`CMTagCollectionRef` 的 `introduced` 都是 17，带标注的是这四个。`CoreMediaSoftLink.h:208` 的 `CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup` 同时带 `CMTaggedBufferGroupRef` 与 `CMTaggedBufferGroupFormatDescriptionRef` 两个形参，计入 19 条的是前者。至于哪一处声明正好是第 19 条、哪一处因合并计算而少报一条，要以编译器实际输出为准，CI 日志不在手边，本文不指定具体行。
+
+gate 补丁围住的范围覆盖全部 20 处声明，比 CI 报出的 19 条更宽，方向上安全。
 
 三处都在同一个头文件里，`CoreMediaSoftLink.cpp` 的同名 `SOFT_LINK_*_FOR_SOURCE_WITH_EXPORT` 定义也要一起围起来，否则头文件的声明被编掉、源文件的定义还在，链接期会缺符号。
 
@@ -71,7 +75,7 @@ RELEASE_ASSERT_WITH_MESSAGE(softLink##framework##functionName, "%s", dlerror());
 #endif
 ```
 
-iOS 侧的条件是 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000`，也就是部署目标至少 17.0。以 16.1 为目标时宏不定义，整个 tag 区块被预处理去掉，上面 19 条报错随之消失。开关不受 `HAVE_*` 一族里常见的 SDK 条件影响，因为 CoreMedia 的这些符号在 16.1 的 SDK 头文件里也不存在，用 SDK 版本判断会让 16.1 目标配新 SDK 的组合漏掉。
+iOS 侧的条件是 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000`，也就是部署目标至少 17.0。以 16.1 为目标时宏不定义，整个 tag 区块被预处理去掉，上面那 19 条报错随之消失。开关不受 `HAVE_*` 一族里常见的 SDK 条件影响，因为 CoreMedia 的这些符号在 16.1 的 SDK 头文件里也不存在，用 SDK 版本判断会让 16.1 目标配新 SDK 的组合漏掉。
 
 ## 5. `CMTaggedBufferGroupRef` 的不完整类型兜底
 
