@@ -236,6 +236,32 @@ CONDITIONAL = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 # The macro may be spelled HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER) or HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER;
 # Platform.h expands the first to the second, and a patch is free to write either inside an #if.
 GUARD = re.compile(r"HAVE\s*\(\s*" + MACRO.removeprefix("HAVE_") + r"\s*\)|\b" + MACRO + r"\b")
+# The same two spellings under a negation. Such a branch compiles when the macro is off, so it is the
+# opposite of a fence: reading it as one would pass the shape this gate exists to catch. The search is
+# not anchored to the first term, because `#if A || !HAVE(...)` and `#if (!HAVE(...))` are the same
+# miss as `#if !HAVE(...)`; a branch that tests the macro both ways cannot be a fence either.
+NEGATED_GUARD = re.compile(
+    r"!\s*\(*\s*(?:defined\s*\(\s*" + MACRO + r"\s*\)"
+    r"|HAVE\s*\(\s*" + MACRO.removeprefix("HAVE_") + r"\s*\)"
+    r"|\b" + MACRO + r"\b)"
+)
+
+
+def is_guard_branch(kind: str, condition: str) -> bool:
+    """Say whether a branch compiles only when the macro is on.
+
+    `#ifndef HAVE_X`, `#if !HAVE(...)` and `#elif !defined(HAVE_X)` compile when the macro is off,
+    so they do not fence a send even though the macro name appears in the condition. The test is not
+    anchored to the first term, so `#if (!HAVE(...))` and `#if A || !HAVE(...)` are caught too.
+    `#ifdef` counts: PlatformHave.h defines this macro either to 1 or not at all, so testing
+    definedness is testing the value. `#else` counts for nothing on its own; an `#else` nested inside
+    a positive arm stays fenced because the enclosing entry is still on the stack.
+    """
+    if kind in ("if", "elif"):
+        return bool(GUARD.search(condition)) and not NEGATED_GUARD.search(condition)
+    if kind == "ifdef":
+        return bool(GUARD.search(condition))
+    return False
 
 
 def find_clang() -> str:
@@ -303,34 +329,38 @@ def unguarded_sends(source_root: Path) -> list[str]:
     """Return each send of the macro-guarded getter that is not under HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER).
 
     The walk tracks the condition of the branch each line sits in, not merely the outer #if, so a
-    send moved into an `#elif HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER)` arm counts as guarded. A
-    missing caller file is not an error: the 18.3.1 tree has no such send, and a ref that renamed the
-    file is caught by the compile rather than by a path this script would have to keep current.
+    send moved into an `#elif HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER)` arm counts as guarded, while
+    one under `#if !HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER)` does not: that arm compiles exactly when
+    the macro is off. An `#else` never fences on its own, because the send in it compiles only when
+    the `#if` above did not; an `#else` nested inside a positive arm stays fenced through the outer
+    entry still on the stack. A missing caller file is not an error: the 18.3.1 tree has no such
+    send, and a ref that renamed the file is caught by the compile rather than by a path this script
+    would have to keep current.
     """
     findings: list[str] = []
     for relative, token in SEND_SOURCES:
         path = source_root / relative
         if not path.is_file():
             continue
-        branches: list[str] = []
+        branches: list[bool] = []
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             conditional = CONDITIONAL.match(line)
             if conditional:
                 kind, rest = conditional.group(1), conditional.group(2).strip()
                 if kind in ("if", "ifdef", "ifndef"):
-                    branches.append(f"#{kind} {rest}")
+                    branches.append(is_guard_branch(kind, rest))
                 elif kind == "elif":
                     if branches:
-                        branches[-1] = f"#elif {rest}"
+                        branches[-1] = is_guard_branch(kind, rest)
                 elif kind == "else":
                     if branches:
-                        branches[-1] = "#else"
+                        branches[-1] = False
                 elif branches:
                     branches.pop()
                 continue
             if token not in line:
                 continue
-            if not any(GUARD.search(branch) for branch in branches):
+            if not any(branches):
                 findings.append(f"{relative}:{number}: {line.strip()}")
     return findings
 
