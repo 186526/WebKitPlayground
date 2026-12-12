@@ -170,7 +170,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 | `Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm` | `@@ -446,0 +447,3 @@`、`@@ -457,0 +461,1 @@` | 用 `ALLOW_NEW_API_WITHOUT_GUARDS` 包住 `RetainPtr<AVVideoPerformanceMetrics>` 那个 lambda 的声明行与结尾 | 预防，未在 CI 出现 |
 | `Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.h` | `@@ -94,3 +94,1 @@` | 删掉 `changeRenderer` 声明前后的 `#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 与 `#endif`，声明变成无条件 | 见下文「把 changeRenderer 移出宏门」 |
 | `Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm` | 见下方分项 | 见下方分项 | 第一条、预防与运行时正确性 |
-| `Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h` | `@@ -340,0 +341,3 @@`、`@@ -341,0 +345,1 @@`、`@@ -342,0 +347,1 @@`、`@@ -343,0 +349,1 @@` | 用同样的宏包住 `RetainPtr<AVSampleBufferVideoRenderer>` 与 `Vector<RetainPtr<AVSampleBufferVideoRenderer>>` 两个成员声明，三行中文注释加上两对起止标记 | 预防，未在 CI 出现 |
+| `Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h` | `@@ -340,0 +341,3 @@`、`@@ -341,0 +345,1 @@`、`@@ -342,0 +347,1 @@`、`@@ -343,0 +349,1 @@` | 用同样的宏包住 `RetainPtr<AVSampleBufferVideoRenderer>` 与 `Vector<RetainPtr<AVSampleBufferVideoRenderer>>` 两个成员声明，两行中文注释加上两对起止标记 | 预防，未在 CI 出现 |
 
 `VideoMediaSampleRenderer.mm` 的十五个 hunk 分成四组：
 
@@ -181,7 +181,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 | `@@ -454,0 +474,2 @@`、`@@ -455,0 +477,1 @@` | 用同样的宏包住 `[renderer videoPerformanceMetrics]` 那行点语法访问 | 预防，未在 CI 出现 |
 | `@@ -1138,0 +1161,2 @@`、`@@ -1139,0 +1164,1 @@` | 同上，包住 `RetainPtr metrics = [renderer videoPerformanceMetrics];` |
 
-`AudioVideoRendererAVFObjC.mm` 不在补丁的七个文件里。该文件里 `Ref<GenericPromise> promise = videoRenderer->changeRenderer(renderer);` 这一处调用保持 626 树原样，`changeRenderer` 被移出宏门之后它在宏为 0 时也能编译。
+`AudioVideoRendererAVFObjC.mm` 不在补丁的七个文件里。该文件里 `return videoRenderer->changeRenderer(renderer)->whenSettled(...)` 这一处调用保持 626 树原样，`changeRenderer` 被移出宏门之后它在宏为 0 时也能编译。
 
 ### 把 changeRenderer 移出宏门
 
@@ -209,7 +209,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 `:249` 改法保留语义：低版本上 `AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification` 不会到来，`NO` 不会让回调提前触发；17.4 及以上仍读真实值。这里用 `@available` 而不是宏，是因为该方法在无条件代码里，宏能压掉诊断但会让 16.1 真的发送该消息，`@available` 保住了运行时安全。
 
-`AudioVideoRendererAVFObjC.h` 的四个 hunk 落在 626 原 `:340`、`:341`、`:342`、`:343` 四行之后：`:341` 前面插三行中文注释与 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN`，`:342` 之后插 `_END`，`:343` 前面再插 `_BEGIN`，`:344` 之后插 `_END`。两行成员声明 `m_sampleBufferVideoRenderer` 与 `m_expiringSampleBufferVideoRenderers` 本身不动，`:48` 的 `OBJC_CLASS AVSampleBufferVideoRenderer;` 前置声明不在这四个 hunk 的范围内。补丁作者判断模板实参点名该类型会触发诊断，本分支没有编译验证。
+`AudioVideoRendererAVFObjC.h` 的四个 hunk 落在 626 原 `:340`、`:341`、`:342`、`:343` 四行之后：`:341` 前面插两行中文注释与 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN`，`:341` 之后插 `_END`，`:343` 前面再插 `_BEGIN`，`:343` 之后插 `_END`。两行成员声明 `m_sampleBufferVideoRenderer` 与 `m_expiringSampleBufferVideoRenderers` 本身不动，`:48` 的 `OBJC_CLASS AVSampleBufferVideoRenderer;` 前置声明不在这四个 hunk 的范围内。补丁作者判断模板实参点名该类型会触发诊断，本分支没有编译验证。
 
 ## 7. 未在 CI 出现的抑制没有编译读数
 
@@ -224,7 +224,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 ## 8. 本分支的实测：判据、应用与叠加
 
-`main` 上已有 `ec354b1` 登记了这条补丁与工作流判据，工作流 `:1150` 的 `case` 臂与 `README.md:365` 的条目都在；本分支在其上追加四个提交，把补丁本体与本节的行号读数收进来。因此本分支能验证判据、两棵树上的应用结果与叠加后的行号，不能验证编译效果：CI 的 626 构建只跑到 `WebAVSampleBufferListener.o`。
+`main` 上已有 `ec354b1` 登记了这条补丁与工作流判据，工作流 `:1150` 的 `case` 臂与 `README.md:365` 的条目都在；本分支在其上追加四个补丁提交与两个文档同步提交，共六个提交，把补丁本体与本节的行号读数收进来。因此本分支能验证判据、两棵树上的应用结果与叠加后的行号，不能验证编译效果：CI 的 626 构建只跑到 `WebAVSampleBufferListener.o`。
 
 判据读的是未打补丁的树的守卫块，不是 ref 名。`.github/workflows/build-webkit.yml:631` 初始化 `ref_needs_avsamplebuffer_video_renderer_gate=0`，`:903-921` 计算它，`:967` 回显，`:1150-1165` 是失败分支的 `case` 臂，紧随 `ios16-vector-data-private-callers.patch` 的臂之后。awk 先找到 `#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1` 所在行，再向上找最近的 `#if`，把区间原样打印；块非空且不含 `__IPHONE_OS_VERSION_MAX_ALLOWED` 时置 1。
 
