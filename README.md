@@ -353,18 +353,19 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   window scene geometry reads are unreachable from the 16.1 build`, `Check the scroll indicator color
   sends are behind a capability test`, `Check the Liquid Glass scroll-pocket API is behind a 26.0
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
-  UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, then
+  UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the UI glass effect
+  macro is off below an iOS 26 deployment target`, then
   `Assert iOS 16.1 deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 49 files: 47 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 50 files: 48 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 25 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 26 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -386,6 +387,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
 | `ios16-spi-audit-legacy-allowlist-split` | moves six names out of the one ungated `[[legacy]]` block in `AllowedSPI-legacy.toml` into four blocks carrying `requires-os = ["iOS >= 17.00"]`; at a 16.1 deployment target the audit sees no import for any of them and stops `PhaseScriptExecution "Audit SPI use"`, which is run 49002233461's failure. The four names it recorded are `PKDisbursementPaymentRequest`, `initWithMediaEnvironment:`, and the two `UIAccessibility` inline-completion symbols; the two privacy selectors join them because the privacy gate turns off their only send sites |
+| `ios16-ui-glass-effect-deployment-gate` | turns the 626 tree's unconditional `HAVE_UI_GLASS_EFFECT` into a deployment-target condition, so a 16.1 build stops compiling `WKPDFPageNumberIndicator.mm:80`'s `+[UIButtonConfiguration glassButtonConfiguration]`; the 16.1 UIKit implements `+plainButtonConfiguration` but not this one, which the SDK database dates to `"introduced": "26"` |
 | `ios16-ui-window-scene-geometry-coordinate-space-gate` | puts an `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000` clause on `HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE`, so a 16.1 build takes the `#elif PLATFORM(IOS) || PLATFORM(MACCATALYST)` arm and records `CGSizeZero` instead of sending `coordinateSpace`, which neither `UIWindowSceneGeometry` nor `UIScene` implements on 16.1; it also adds a `respondsToSelector:` test in front of the `isInteractivelyResizing` read at `WKWebViewIOS.mm:1247`, which 16.1 does not implement either |
 | `ios16-uikit-scrollbar-color-spi-deployment-gate` | restores the deployment-target term upstream wrote for `HAVE_UIKIT_SCROLLBAR_COLOR_SPI` and the 626 tree dropped: the block is `b98f504bcb`'s three arms with the `260000` terms `2726e5dbb0` deleted alongside its 26.2 deployment floor, so at 16.1 all fourteen lines across the five UIKit sites compile out, including the six reads of the two indicator-colour getters that no runtime test covers; the same patch also gives the `ScrollingTreeScrollingNodeDelegateIOS.mm` sends the `respondsToSelector:` test `WKWebViewIOS.mm` already carries, inside the exception block that site already had, while `WKWebViewIOS.mm` keeps the test alone because an exception block in `-_updateScrollViewForTransaction:` would swallow unrelated failures |
 | `ios16-uiscrollview-scroll-indicator-color-guard` | wraps the four `-_setHorizontal/VerticalScrollIndicatorColor:` sends in `WKWebViewIOS.mm` behind one `respondsToSelector:` test on both setters; the 16.1 `UIScrollView` implements neither, and the block is not inside `BEGIN_BLOCK_OBJC_EXCEPTIONS`, so an ungated send throws uncaught |
@@ -452,7 +454,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 39 records, grouped by what they answer.
+`docs/` holds 40 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -526,7 +528,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (10):
+Building (11):
 
 - [`ios16-advanced-privacy-protections-deployment-gate.md`](docs/ios16-advanced-privacy-protections-deployment-gate.md)
   — why `/usr/lib/libobjc.A.dylib` on 16.1 implements neither privacy selector, what the four send
@@ -559,6 +561,9 @@ Building (10):
 - [`ios16-content-swipe-gesture-recognizer-gate.md`](docs/ios16-content-swipe-gesture-recognizer-gate.md)
   — the two `contentSwipeGestureRecognizer` sends a 16.1 build compiles, and why
   `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` belongs at a 26.0 deployment target.
+- [`ios16-ui-glass-effect-gate.md`](docs/ios16-ui-glass-effect-gate.md) — `+[UIButtonConfiguration
+  glassButtonConfiguration]` is iOS 26, the PDF page number indicator sends it on every iOS device,
+  and the patch gates `HAVE_UI_GLASS_EFFECT` on the deployment target.
 
 ## Known limitations and troubleshooting
 

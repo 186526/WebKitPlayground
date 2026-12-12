@@ -638,6 +638,7 @@ jobs:
           ref_needs_liquid_glass_gate=0
           ref_needs_uikit_scrollbar_color_gate=0
           ref_needs_content_swipe_gesture_recognizer_gate=0
+          ref_needs_ui_glass_effect_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1144,6 +1145,28 @@ jobs:
                 --source-root WebKit/Source; then
             ref_needs_content_swipe_gesture_recognizer_gate=1
           fi
+          # patches/ios16-ui-glass-effect-deployment-gate.patch adds the iOS 26.0 clause that 626
+          # dropped from HAVE_UI_GLASS_EFFECT. The 626 tree keys the macro on
+          # PLATFORM(IOS), PLATFORM(MACCATALYST) and PLATFORM(APPLETV) alone, so a 16.1 build
+          # compiles WKPDFPageNumberIndicator.mm:80 and sends +[UIButtonConfiguration
+          # glassButtonConfiguration], which the 16.1 UIKit does not implement. The decision is the
+          # checker's, not a grep for the macro name: it evaluates the block's condition for each
+          # deployment target and platform, so a ref that already keys the macro on a version
+          # answers 3 and is skipped, and a ref that never defines the macro (the 18.3.1 tree, which
+          # has neither the macro nor WKPDFPageNumberIndicator.mm) answers 3 as well. Exit 1 means
+          # the block could not be read, which must stop the run here instead of being read as a
+          # skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            gate_status=0
+            python3 scripts/check-ui-glass-effect-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || gate_status=$?
+            if [ "$gate_status" = 0 ]; then
+              ref_needs_ui_glass_effect_gate=1
+            elif [ "$gate_status" != 3 ]; then
+              echo "::error::the UI glass effect gate check could not read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-ui-glass-effect-deployment-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -1224,6 +1247,7 @@ jobs:
           echo "the Liquid Glass deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_liquid_glass_gate}"
           echo "the UIScrollView scrollbar colour SPI deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_uikit_scrollbar_color_gate}"
           echo "the content swipe gesture recognizer gate patch is required in ${WEBKIT_REF}: ${ref_needs_content_swipe_gesture_recognizer_gate}"
+          echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1568,6 +1592,21 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-ui-glass-effect-deployment-gate.patch)
+                  # A ref whose PlatformHave.h defines HAVE_UI_GLASS_EFFECT for every
+                  # PLATFORM(IOS) and PLATFORM(MACCATALYST) needs this patch: at a 16.1 deployment
+                  # target the macro is 1, WKPDFPageNumberIndicator.mm:80 compiles, and the send
+                  # reaches +[UIButtonConfiguration glassButtonConfiguration], which the 16.1 UIKit
+                  # does not implement. 18.3.1 has no such macro and no such file, so it answers 3
+                  # and a skip there is correct. What must not pass silently is a ref that still
+                  # defines the macro bare and whose block no longer matches the hunk: that ref
+                  # fails the way the checker describes, one unrecognized selector into the run.
+                  if [ "$ref_needs_ui_glass_effect_gate" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} already keys HAVE_UI_GLASS_EFFECT on a deployment target: $p"
+                  ;;
                 ios16-content-swipe-gesture-recognizer-deployment-gate.patch)
                   # A ref whose PlatformHave.h defines HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER for
                   # every iOS-family platform needs this patch: that shape compiles both
@@ -1805,6 +1844,19 @@ jobs:
               if ! python3 scripts/check-content-swipe-gesture-recognizer-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The deployment-target gates have the same failure shape, and the exit code of their
+            # prechecks cannot rule it out: a ref whose block was reworded so the hunk no longer
+            # matches reads as "nothing to gate", the gate leaves the flag at 0, the loop skips the
+            # patch, and the build ships the unguarded shape. When the patch does apply, running the
+            # checker against the patched file is the proof it landed: it requires every
+            # iOS-family case below 26.0 to answer 0 and the 26.0 case to answer 1.
+            if [ "$(basename "$p")" = ios16-ui-glass-effect-deployment-gate.patch ]; then
+              if ! python3 scripts/check-ui-glass-effect-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -2255,6 +2307,33 @@ jobs:
           python3 scripts/check-uikit-scrollbar-color-spi-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
+
+      - name: Check the UI glass effect macro is off below an iOS 26 deployment target
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-ui-glass-effect-deployment-gate.patch is what keeps HAVE_UI_GLASS_EFFECT
+          # off below 26.0. The 626 tree defines it for PLATFORM(IOS), PLATFORM(MACCATALYST) and
+          # PLATFORM(APPLETV) with no deployment-target test, so a 16.1 build compiles
+          # WKPDFPageNumberIndicator.mm:80 and sends +[UIButtonConfiguration
+          # glassButtonConfiguration], which the 16.1 UIKit does not implement:
+          #
+          #   +[UIButtonConfiguration glassButtonConfiguration]: unrecognized selector sent to class
+          #   NSInvalidArgumentException
+          #
+          # The positive control in the same device harness, +[UIButtonConfiguration
+          # plainButtonConfiguration], answers non-null, and the 626 tree's own
+          # WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb records the selector with
+          # "introduced": "26". The two consumers are already inside #if HAVE(UI_GLASS_EFFECT) and
+          # each spells a working fallback, so the macro is the only switch: nothing outside the
+          # preprocessor interprets it, and the workflow passes no -D for it.
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's own post-apply check too. A ref with no such macro (the 18.3.1 tree, which
+          # has no WKPDFPageNumberIndicator.mm either) has no send to gate, so the checker prints
+          # SKIP and exits 0.
+          python3 scripts/check-ui-glass-effect-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true
