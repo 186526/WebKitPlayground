@@ -351,11 +351,11 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 38 files: 36 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 39 files: 37 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 15 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 16 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -371,6 +371,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
+| `ios16-vector-data-private-callers` | rewrites `magicCookie.data()` at `WebMAudioUtilitiesCocoa.mm:397` to `mutableSpan().data()`; 626 keeps `Vector::data()` in its private section while the deployment-target patch makes that line compile at 16.1 |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
 | `ios16-xpc-service-bundle-identifier` | drops the `.Service` suffix from the three service bundle identifiers, without which launchd never selects the service the UI process asks for |
 
