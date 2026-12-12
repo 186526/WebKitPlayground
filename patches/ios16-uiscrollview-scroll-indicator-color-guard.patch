@@ -1,0 +1,39 @@
+diff --git a/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm b/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+index 9d2c557..5881c50 100644
+--- a/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
++++ b/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+@@ -1077,14 +1077,26 @@ static void changeContentOffsetBoundedInValidRange(UIScrollView *scrollView, Web
+     }
+ 
+ #if HAVE(UIKIT_SCROLLBAR_COLOR_SPI)
+-    auto scrollbarColor = scrollingCoordinator->mainFrameScrollbarColor();
+-    if (scrollbarColor) {
+-        RetainPtr thumbColor = cocoaColor(scrollbarColor->thumbColor);
+-        [_scrollView _setHorizontalScrollIndicatorColor:thumbColor.get()];
+-        [_scrollView _setVerticalScrollIndicatorColor:thumbColor.get()];
+-    } else {
+-        [_scrollView _setHorizontalScrollIndicatorColor:nil];
+-        [_scrollView _setVerticalScrollIndicatorColor:nil];
++    // -[UIScrollView _setHorizontalScrollIndicatorColor:] and -[_setVerticalScrollIndicatorColor:]
++    // are iOS 17 SPI. The 16.1 device lists 49 indicator-related UIScrollView methods and neither
++    // setter is among them, while HAVE(UIKIT_SCROLLBAR_COLOR_SPI) is keyed on the platform alone, so
++    // a 16.1 build compiles both sends and the first scrollbar color update throws
++    // -[UIScrollView _setHorizontalScrollIndicatorColor:]: unrecognized selector sent to instance.
++    // This block is not inside BEGIN_BLOCK_OBJC_EXCEPTIONS, so nothing catches it. The macro stays
++    // on, because the AppKit, WPE and GTK scrollbar color paths and WebPreferencesDefaultValues.cpp
++    // read it too and turning it off would change them for a 16.1-only problem. respondsToSelector:
++    // tests the receiver's class, which is the fact the crash turns on, and covers both the
++    // non-nil and the nil branch, since both send the two setters.
++    if ([_scrollView respondsToSelector:@selector(_setHorizontalScrollIndicatorColor:)] && [_scrollView respondsToSelector:@selector(_setVerticalScrollIndicatorColor:)]) {
++        auto scrollbarColor = scrollingCoordinator->mainFrameScrollbarColor();
++        if (scrollbarColor) {
++            RetainPtr thumbColor = cocoaColor(scrollbarColor->thumbColor);
++            [_scrollView _setHorizontalScrollIndicatorColor:thumbColor.get()];
++            [_scrollView _setVerticalScrollIndicatorColor:thumbColor.get()];
++        } else {
++            [_scrollView _setHorizontalScrollIndicatorColor:nil];
++            [_scrollView _setVerticalScrollIndicatorColor:nil];
++        }
+     }
+ #endif
+     auto horizontalOverscrollBehavior = scrollingCoordinator->mainFrameHorizontalOverscrollBehavior();

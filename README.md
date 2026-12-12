@@ -347,18 +347,24 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   the deployment-target switch`, `Check every corecrypto curve25519 symbol resolves at 16.1`, `Check
   every WebKitSwift text-extraction type is gated for the types it references`, `Check the iOS 17
   trait API is unreachable from the 16.1 build`, `Check the iOS 17 proxy configuration write is behind
-  a runtime guard`, then `Assert iOS 16.1 deployment gates` over the built images.
+  a runtime guard`, `Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0`,
+  `Check the advanced privacy protections macro is off at an iOS 16 deployment target`, `Check the
+  window scene geometry reads are unreachable from the 16.1 build`, `Check the scroll indicator color
+  sends are behind a capability test`, then `Assert iOS 16.1 deployment gates` over the built images.
+  The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
+  run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 42 files: 40 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 46 files: 44 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 19 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 23 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
+| `ios16-advanced-privacy-protections-deployment-gate` | 626 leaves `HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS` on for every `PLATFORM(COCOA)` with no deployment-target test, so four sends compile in that reach `-[NSMutableURLRequest _useEnhancedPrivacyMode]` and `-_blockTrackers`; the 16.1 CFNetwork implements neither selector, and `ResourceRequestCocoa.mm:55` runs for every request built from a platform request. The patch restores the 18.3.1 five-platform version clause, keeping the `!defined` guard |
 | `ios16-asc-presenter-login-choice-guards` | 16.x `AuthenticationServicesCore` implements the `identifier:` login-choice initializers only; the unguarded `userHandle:` send raises `doesNotRecognizeSelector:` in the UI process |
 | `ios16-asc-publickeycredential-selector-guards` | same for `setClientDataJSON:`, the six-argument `clientDataJSON:` assertion initializer and `setWindowSceneIdentifier:`, where 16.x has the `clientDataHash:` forms |
 | `ios16-avfoundation-softlink-availability` | annotates `allocAVSampleBufferVideoRendererInstance` (iOS 17.0) and `allocAVVideoPerformanceMetricsInstance` (iOS 17.4) in both `AVFoundationSoftLink` files; bare, clang rejects their iOS 17 return types with `-Wunguarded-availability-new` while compiling PAL at 16.1 |
@@ -373,6 +379,9 @@ from the checkout says the ref needs nothing from it.
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
+| `ios16-spi-audit-legacy-allowlist-split` | moves six names out of the one ungated `[[legacy]]` block in `AllowedSPI-legacy.toml` into four blocks carrying `requires-os = ["iOS >= 17.00"]`; at a 16.1 deployment target the audit sees no import for any of them and stops `PhaseScriptExecution "Audit SPI use"`, which is run 49002233461's failure. The four names it recorded are `PKDisbursementPaymentRequest`, `initWithMediaEnvironment:`, and the two `UIAccessibility` inline-completion symbols; the two privacy selectors join them because the privacy gate turns off their only send sites |
+| `ios16-ui-window-scene-geometry-coordinate-space-gate` | puts an `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000` clause on `HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE`, so a 16.1 build takes the `#elif PLATFORM(IOS) || PLATFORM(MACCATALYST)` arm and records `CGSizeZero` instead of sending `coordinateSpace`, which neither `UIWindowSceneGeometry` nor `UIScene` implements on 16.1; it also adds a `respondsToSelector:` test in front of the `isInteractivelyResizing` read at `WKWebViewIOS.mm:1247`, which 16.1 does not implement either |
+| `ios16-uiscrollview-scroll-indicator-color-guard` | wraps the four `-_setHorizontal/VerticalScrollIndicatorColor:` sends in `WKWebViewIOS.mm` behind one `respondsToSelector:` test on both setters; the 16.1 `UIScrollView` implements neither, and the block is not inside `BEGIN_BLOCK_OBJC_EXCEPTIONS`, so an ungated send throws uncaught |
 | `ios16-vector-data-private-callers` | rewrites `magicCookie.data()` at `WebMAudioUtilitiesCocoa.mm:397` to `mutableSpan().data()`; 626 keeps `Vector::data()` in its private section while the deployment-target patch makes that line compile at 16.1 |
 | `ios16-webcore-unguarded-availability-downgrade` | appends `-Wno-error=unguarded-availability` to `Source/WebCore/Configurations/Base.xcconfig:90`, the same downgrade the two `ios27-*` patches make for ANGLE and WebGPU; 626 hands the group to every target as an error through `Configurations/CommonBase.xcconfig:119`, while 18.3.1 sets no such group at `:62` and logs 2839 diagnostics across 114 file:line sites with no error; the eight sites this patch is written for (`CoreMLSoftLink.h:32`/`:33`, `PassKitSoftLink.h:81`, `AVFoundationSPI.h:257`, `CDMInstanceFairPlayStreamingAVFObjC.mm:1637`, `GradientRendererCG.cpp:693`, `IOSurface.mm:620`, `VideoMediaSampleRenderer.mm:59`) all fire inside WebCore-target compilations at 18.3.1 and those WebCore instances are covered by the WebCore flag list; `PassKitSoftLink.h:81` also fires under `WebKit`, `WebKitPlatform` and `TestIPC`, and `AVFoundationSPI.h:257` under `PAL` and `WebKit`, and those non-WebCore instances are not covered because each target sets its own `WARNING_CFLAGS`; on 626 target `PAL` reports none of these diagnostics; the four soft-link headers wrap their declarations in `#if !__has_feature(modules)` and every PAL unit carries `-fmodules`, but a local clang drops `-fmodules` when `-fno-cxx-modules` appears on the same command line (626 PAL carries both), so the counts are recorded here without a confirmed cause |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
@@ -436,7 +445,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 34 records, grouped by what they answer.
+`docs/` holds 36 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -510,8 +519,16 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (5):
+Building (7):
 
+- [`ios16-advanced-privacy-protections-deployment-gate.md`](docs/ios16-advanced-privacy-protections-deployment-gate.md)
+  — why `/usr/lib/libobjc.A.dylib` on 16.1 implements neither privacy selector, what the four send
+  sites do with them, and why the `PlatformHave.h` macro is the one seam instead of four call-site
+  guards. The same record covers the two iOS 17.0 geometry reads (`UIWindowSceneGeometry.coordinateSpace`
+  and `UIScene.coordinateSpace`) and the two missing `UIScrollView` indicator-colour setters.
+- [`ios16-spi-audit-legacy-allowlist-split.md`](docs/ios16-spi-audit-legacy-allowlist-split.md) — the
+  six ungated `AllowedSPI-legacy.toml` names the 16.1 audit reports as unused, and why the gate is
+  `requires-os` rather than `requires`.
 - [`ios16-ccache-cross-run-reuse.md`](docs/ios16-ccache-cross-run-reuse.md) — why ccache looks like it
   never hits across runs, and how the cache layers.
 - [`ios16-cm-tagged-buffer-group-gates.md`](docs/ios16-cm-tagged-buffer-group-gates.md) — why 626 fails

@@ -632,6 +632,9 @@ jobs:
           ref_needs_avsamplebuffer_layer_arm_conversion=0
           ref_needs_webcore_unguarded_availability_downgrade=0
           ref_needs_spi_audit_legacy_split=0
+          ref_needs_advanced_privacy_gate=0
+          ref_needs_geometry_coordinate_space_gate=0
+          ref_needs_scrollbar_color_guard=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -870,6 +873,69 @@ jobs:
                 "WebKit/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h" 2>/dev/null; then
             ref_needs_cmtag_decode_gates=1
           fi
+          # patches/ios16-advanced-privacy-protections-deployment-gate.patch restores the
+          # __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000 clause that 18.3.1 puts on
+          # HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS and 626 dropped for
+          # PLATFORM(COCOA). With the macro unconditional, ResourceRequestCocoa.mm:55 and :254 and
+          # NetworkDataTaskCocoa.mm:92 and :95 compile into a 16.1 build and send
+          # -_useEnhancedPrivacyMode and -_blockTrackers to a 16.1 CFNetwork that does not
+          # implement either. The decision is the checker's, not a grep for the macro name: it
+          # evaluates the block's condition for each deployment target, so a ref that already keys
+          # the macro on a version answers 3 and is skipped, and a ref that never defines the
+          # macro (every tag before Safari-17.0) answers 3 as well. Exit 1 means the block could
+          # not be read, which must stop the run here instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            gate_status=0
+            python3 scripts/check-advanced-privacy-protections-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || gate_status=$?
+            if [ "$gate_status" = 0 ]; then
+              ref_needs_advanced_privacy_gate=1
+            elif [ "$gate_status" != 3 ]; then
+              echo "::error::the advanced privacy protections gate check could not read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-advanced-privacy-protections-deployment-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
+          # patches/ios16-ui-window-scene-geometry-coordinate-space-gate.patch is two edits with
+          # one cause: the 16.1 device has neither -[UIWindowSceneGeometry coordinateSpace] nor
+          # -[UIScene coordinateSpace], and no -isInteractivelyResizing. PlatformHave.h keys
+          # HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE on the platform alone in the 626 tree, so
+          # -_updateLastKnownWindowSizeAndOrientation's #else arm sends coordinateSpace to UIScene
+          # and :1247 sends isInteractivelyResizing, both unguarded. The decision is the checker's:
+          # it evaluates the macro block per deployment target and scans the method body and both
+          # getter sites, so a ref that already gates the macro and both reads answers 3 and is
+          # skipped, and a ref with no such macro (18.3.1) answers 3 as well. Exit 1 means a file
+          # could not be read, which stops the run here instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ] && \
+              [ -f WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm ]; then
+            gate_status=0
+            python3 scripts/check-ui-window-scene-geometry-coordinate-space.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+              --webkit-m WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm || gate_status=$?
+            if [ "$gate_status" = 0 ]; then
+              ref_needs_geometry_coordinate_space_gate=1
+            elif [ "$gate_status" != 3 ]; then
+              echo "::error::the window scene geometry gate check could not read WebKit/Source/WTF/wtf/PlatformHave.h or WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm, so whether ${WEBKIT_REF} needs patches/ios16-ui-window-scene-geometry-coordinate-space-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
+          # patches/ios16-uiscrollview-scroll-indicator-color-guard.patch guards the four
+          # -[_setHorizontal/VerticalScrollIndicatorColor:] sends in WKWebViewIOS.mm:1079 against a
+          # class that implements neither setter. HAVE(UIKIT_SCROLLBAR_COLOR_SPI) is keyed on the
+          # platform alone and the block is not inside BEGIN_BLOCK_OBJC_EXCEPTIONS, so the first
+          # color update throws in the UI process. The checker requires every send in the block to
+          # answer 0 (needs the patch) only while one is reachable, and 3 once all four sit behind a
+          # respondsToSelector: test; a ref with no such block (18.3.1) answers 3 as well.
+          if [ -f WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm ]; then
+            guard_status=0
+            python3 scripts/check-uikit-scrollbar-color-guard.py --needs-guard \
+              --source WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm || guard_status=$?
+            if [ "$guard_status" = 0 ]; then
+              ref_needs_scrollbar_color_guard=1
+            elif [ "$guard_status" != 3 ]; then
+              echo "::error::the scrollbar color guard check could not read WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm, so whether ${WEBKIT_REF} needs patches/ios16-uiscrollview-scroll-indicator-color-guard.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-vector-data-private-callers.patch rewrites the one WebCore caller that
           # writes a Vector through data(). The 626 tree moved data() behind the private: at
           # Source/WTF/wtf/Vector.h:959, so WebMAudioUtilitiesCocoa.mm:397 stops compiling with
@@ -1009,9 +1075,9 @@ jobs:
               ! sed -n '90p' WebKit/Source/WebCore/Configurations/Base.xcconfig 2>/dev/null | grep -qF -- '-Wno-error=unguarded-availability'; then
             ref_needs_webcore_unguarded_availability_downgrade=1
           fi
-          # patches/ios16-spi-audit-legacy-allowlist-split.patch moves four names out of the one
+          # patches/ios16-spi-audit-legacy-allowlist-split.patch moves six names out of the one
           # 765-line [[legacy]] block in Source/WebCore/Configurations/AllowedSPI-legacy.toml into
-          # three blocks gated with requires-os = ["iOS >= 17.00"]. At a 16.1 deployment target the
+          # four blocks gated with requires-os = ["iOS >= 17.00"]. At a 16.1 deployment target the
           # audit compiled every reference to them out and reported each one as unused, which is
           # what stopped run 49002233461 at PhaseScriptExecution "Audit SPI use". The checker
           # answers exit 3 when the file already satisfies the split, which is the skip case, 0 when
@@ -1077,6 +1143,9 @@ jobs:
           echo "the AVSampleBufferVideoRenderer Layer arm conversion patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_layer_arm_conversion}"
           echo "the WebCore unguarded-availability downgrade patch is required in ${WEBKIT_REF}: ${ref_needs_webcore_unguarded_availability_downgrade}"
           echo "the WebCore SPI audit allowlist split is required in ${WEBKIT_REF}: ${ref_needs_spi_audit_legacy_split}"
+          echo "the advanced privacy protections gate patch is required in ${WEBKIT_REF}: ${ref_needs_advanced_privacy_gate}"
+          echo "the window scene geometry coordinateSpace gate patch is required in ${WEBKIT_REF}: ${ref_needs_geometry_coordinate_space_gate}"
+          echo "the UIScrollView scroll indicator color guard patch is required in ${WEBKIT_REF}: ${ref_needs_scrollbar_color_guard}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1227,6 +1296,50 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-advanced-privacy-protections-deployment-gate.patch)
+                  # A ref whose PlatformHave.h defines
+                  # HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS for every COCOA platform
+                  # needs this patch: at a 16.1 deployment target the four sends in
+                  # ResourceRequestCocoa.mm and NetworkDataTaskCocoa.mm compile in and reach
+                  # -[NSMutableURLRequest _useEnhancedPrivacyMode] and -_blockTrackers, which the
+                  # 16.1 CFNetwork does not implement. 18.3.1 keys the same macro on
+                  # __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000, so it answers 3 and a skip there is
+                  # correct. What must not pass silently is a ref that still defines the macro bare
+                  # and whose block no longer matches the hunk: that ref fails the way the checker
+                  # describes, one unrecognized selector into the run.
+                  if [ "$ref_needs_advanced_privacy_gate" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} already keys HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS on a deployment target: $p"
+                  ;;
+                ios16-ui-window-scene-geometry-coordinate-space-gate.patch)
+                  # Two files, one cause. A ref that defines
+                  # HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE for every PLATFORM(IOS) and sends
+                  # -isInteractivelyResizing without a capability test needs both hunks. 18.3.1 has
+                  # no such macro at all and reads scene.coordinateSpace against an iOS 18 system,
+                  # so it answers 3 and a skip there is correct. A ref whose macro is already gated
+                  # but whose :1247 still sends the getter bare also answers 3 here; the patched-file
+                  # check below is what proves the edit landed.
+                  if [ "$ref_needs_geometry_coordinate_space_gate" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} has no unguarded window scene geometry read: $p"
+                  ;;
+                ios16-uiscrollview-scroll-indicator-color-guard.patch)
+                  # A ref whose HAVE(UIKIT_SCROLLBAR_COLOR_SPI) block sends the two indicator-color
+                  # setters with no capability test needs this patch: the 16.1 UIScrollView
+                  # implements neither and the block is outside BEGIN_BLOCK_OBJC_EXCEPTIONS, so the
+                  # first color update throws in the UI process. 18.3.1 has no such block, so it
+                  # answers 3 and a skip there is correct. A ref whose sends are all guarded also
+                  # answers 3; the patched-file check below proves the guard landed.
+                  if [ "$ref_needs_scrollbar_color_guard" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} has no unguarded scroll indicator color send: $p"
+                  ;;
                 ios16-cm-tagged-buffer-group-*)
                   # The gate patch rewrites the bare CMTag block in CoreMediaSoftLink.h and its
                   # .cpp twin; the decode and session patches wrap the callers that block serves,
@@ -1348,7 +1461,7 @@ jobs:
                   echo "skipping $p: ref has none of the unguarded login-choice sends"
                   ;;
                 ios16-spi-audit-legacy-allowlist-split.patch)
-                  # A ref whose AllowedSPI-legacy.toml still holds one of the four names in a block
+                  # A ref whose AllowedSPI-legacy.toml still holds one of the six names in a block
                   # without a version clause needs this patch: at a 16.1 deployment target the audit
                   # sees no import for the name and stops PhaseScriptExecution "Audit SPI use", which
                   # is run 49002233461's failure. 18.3.1 has no such file at all (and no
@@ -1489,15 +1602,42 @@ jobs:
               fi
             fi
             # The SPI audit split has the same failure shape, and the exit code of --needs-patch
-            # above cannot rule it out: a ref whose four names were dropped from the file rather
+            # above cannot rule it out: a ref whose six names were dropped from the file rather
             # than gated leaves nothing for the checker to find, so the gate keeps its flag at 1
             # (the file is still there and fails the split), the patch applies to whatever else
             # the file holds, and the build ships without the gate. When the patch does apply, the
             # plain run against the patched file is the proof it landed: it requires every one of
-            # the four names to sit in its own block with requires-os = ["iOS >= 17.00"].
+            # the six names to sit in its own block with requires-os = ["iOS >= 17.00"].
             if [ "$(basename "$p")" = ios16-spi-audit-legacy-allowlist-split.patch ]; then
               if ! python3 scripts/check-allowedspi-legacy-split.py \
                   --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The same failure shape covers the two gate patches, and the exit code of their
+            # prechecks cannot rule it out: a ref whose block was edited without gating the sends
+            # reads as "nothing to gate", so the gate leaves the flag at 0, the loop skips the
+            # patch, and the build ships the unguarded shape. When the patch does apply, running the
+            # checker against the patched file is the proof it landed.
+            if [ "$(basename "$p")" = ios16-advanced-privacy-protections-deployment-gate.patch ]; then
+              if ! python3 scripts/check-advanced-privacy-protections-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-ui-window-scene-geometry-coordinate-space-gate.patch ]; then
+              if ! python3 scripts/check-ui-window-scene-geometry-coordinate-space.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --webkit-m WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-uiscrollview-scroll-indicator-color-guard.patch ]; then
+              if ! python3 scripts/check-uikit-scrollbar-color-guard.py \
+                  --source WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -1787,7 +1927,7 @@ jobs:
           python3 scripts/check-network-session-proxy-configurations.py \
             --source WebKit/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm
 
-      - name: Check the WebCore SPI allowlist gates the four legacy names behind iOS 17.0
+      - name: Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0
         if: success()
         run: |
           set -euo pipefail
@@ -1801,10 +1941,20 @@ jobs:
           #   error: allowed symbol "UIAccessibilityAcceptedInlineTextCompletion" is not used
           #   error: allowed symbol "UIAccessibilityInlineTextCompletion" is not used
           #
+          # The same tree carries two more names that go missing the same way but that run never
+          # reached: the allowlist entries -_useEnhancedPrivacyMode and
+          # -_setUseEnhancedPrivacyMode: name the getter and setter of the property declared at
+          # pal/spi/cf/CFNetworkSPI.h:274, inside HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS).
+          # The 626 PlatformHave.h defines that macro for every PLATFORM(COCOA) with no
+          # deployment-target test, so at 16.1 the four sends compile in while the 16.1 CFNetwork
+          # implements neither selector. The read-only NSURLRequest._useEnhancedPrivacyMode at :304
+          # is outside the macro and stays. So the gate has to move six names, and this step fails
+          # if any one of them is back in an ungated block.
+          #
           # This step runs whatever apply_patch says, because a run that skips the patch skips the
           # apply loop's own post-apply check too, and that is the run that needs the answer most.
           # The reason is the same one the two steps above give for their patches: at 16.1 the
-          # references to all four are preprocessed out, so an ungated allowlist entry is exactly
+          # references to all six are preprocessed out, so an ungated allowlist entry is exactly
           # the unused name the audit reports as an error.
           #
           # The file the audit reads is the patched one in the tree. A ref with no such file (the
@@ -1812,6 +1962,57 @@ jobs:
           # audit to pass, so the checker prints SKIP and exits 0.
           python3 scripts/check-allowedspi-legacy-split.py \
             --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+
+      - name: Check the advanced privacy protections macro is off at an iOS 16 deployment target
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-advanced-privacy-protections-deployment-gate.patch is what keeps
+          # HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS off at 16.1. The 626 tree defines it
+          # for every PLATFORM(COCOA) with no deployment-target test, so four sends compile in:
+          # ResourceRequestCocoa.mm:55 and :254 send -_useEnhancedPrivacyMode, and
+          # NetworkDataTaskCocoa.mm:92 and :95 send -_blockTrackers. The 16.1 CFNetwork implements
+          # neither, which is the tower reading recorded in
+          # docs/ios16-advanced-privacy-protections-deployment-gate.md.
+          #
+          # This gate is a preprocessor macro, not an SPI-audit allowlist: the compiler reads
+          # PlatformHave.h directly, the workflow passes no -DHAVE_... for it, and nothing outside
+          # the preprocessor interprets the value. So the block is the only switch, and the exit
+          # code of the apply loop's --needs-gate cannot say the patch had an effect. This step runs
+          # whatever apply_patch says, because a run that skips the patch skips the post-apply check
+          # too.
+          python3 scripts/check-advanced-privacy-protections-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+
+      - name: Check the window scene geometry reads are unreachable from the 16.1 build
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-ui-window-scene-geometry-coordinate-space-gate.patch covers two reads that
+          # 16.1 cannot serve: -[UIWindowSceneGeometry coordinateSpace] and -[UIScene coordinateSpace]
+          # are both absent (tower reading: class_copyMethodList lists seven instance methods on
+          # UIWindowSceneGeometry and coordinateSpace is not one of them), and
+          # -isInteractivelyResizing is absent too. The script evaluates the macro per deployment
+          # target and requires the method's three arms plus a respondsToSelector: test in front of
+          # every isInteractivelyResizing read, so a patch that landed without gating either one
+          # fails here instead of on the device.
+          python3 scripts/check-ui-window-scene-geometry-coordinate-space.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+            --webkit-m WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+
+      - name: Check the scroll indicator color sends are behind a capability test
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-uiscrollview-scroll-indicator-color-guard.patch guards the four
+          # -[_setHorizontal/VerticalScrollIndicatorColor:] sends in WKWebViewIOS.mm. The 16.1
+          # UIScrollView implements neither setter (tower reading: 49 indicator-related instance
+          # methods, neither setter among them) and the block is not inside
+          # BEGIN_BLOCK_OBJC_EXCEPTIONS, so the throw is not caught. The script requires every send
+          # inside HAVE(UIKIT_SCROLLBAR_COLOR_SPI) to sit behind a test that names that setter; a
+          # guard that covers only the horizontal one leaves the vertical send reachable and fails.
+          python3 scripts/check-uikit-scrollbar-color-guard.py \
+            --source WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true
