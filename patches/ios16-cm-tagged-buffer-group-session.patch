@@ -1,0 +1,78 @@
+diff --git a/Source/WebCore/platform/graphics/cocoa/WebCoreDecompressionSession.mm b/Source/WebCore/platform/graphics/cocoa/WebCoreDecompressionSession.mm
+--- a/Source/WebCore/platform/graphics/cocoa/WebCoreDecompressionSession.mm
++++ b/Source/WebCore/platform/graphics/cocoa/WebCoreDecompressionSession.mm
+@@ -82,7 +82,11 @@
+ WebCoreDecompressionSession::WebCoreDecompressionSession(NSDictionary *pixelBufferAttributes, GuaranteedSerialFunctionDispatcher* dispatcher)
+     : m_pixelBufferAttributes(pixelBufferAttributes ? pixelBufferAttributes : defaultPixelBufferAttributes())
+     , m_dispatcher(dispatcher ? *dispatcher : queueSingleton())
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+     , m_stereoSupported(VTIsStereoMVHEVCDecodeSupported())
++#else
++    , m_stereoSupported(false)
++#endif
+ {
+ }
+ 
+@@ -116,6 +120,7 @@
+         IOSurface::setOwnershipIdentity(surface.get(), m_resourceOwner);
+ }
+ 
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+ static RetainPtr<CFArrayRef> createMVHEVCVideoLayersArray(CMVideoFormatDescriptionRef videoFormatDescription)
+ {
+     if (!videoFormatDescription)
+@@ -246,6 +251,7 @@
+     }
+     return adoptCF(refinedTaggedBufferGroup);
+ }
++#endif
+ 
+ std::expected<RefPtr<VideoDecoderVTB>, OSStatus> WebCoreDecompressionSession::ensureDecoderForSample(CMSampleBufferRef cmSample)
+ {
+@@ -363,6 +369,7 @@
+     if (flags.contains(WebCoreDecompressionSession::DecodingFlag::NonDisplaying) || (!imageBuffer && !group))
+         return { };
+ 
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+     if (group) {
+         RetainPtr groupFormatDescription = currentImageDescription;
+         if (!groupFormatDescription) {
+@@ -377,6 +384,7 @@
+             return makeUnexpected(status);
+         return adoptCF(rawGroupSampleBuffer);
+     }
++#endif
+ 
+     RetainPtr imageBufferDescription = currentImageDescription;
+     if (!imageBufferDescription) {
+@@ -527,6 +535,7 @@
+         if (producer.isSettled())
+             return;
+         RetainPtr group = taggedBufferGroup;
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+         if (taggedBufferGroup) {
+             if (!tagCollections) {
+                 auto map = createMVHEVCStereoViewMap(originalDescription.get());
+@@ -544,6 +553,7 @@
+             }
+             group = createTaggedBufferGroupWithRequiredVideoTagsFromVideoToolboxOutput(taggedBufferGroup, tagCollections.get());
+         }
++#endif
+         auto result = handleDecompressionOutput(flags, status, infoFlags, imageBuffer, group.get(), presentationTimeStamp, presentationDuration, currentImageDescription.get(), originalDescription.get());
+         if (!result) {
+             producer.reject(result.error());
+@@ -569,12 +579,14 @@
+     if (flags.contains(DecodingFlag::RealTime))
+         decodeInfoFlags |= kVTDecodeFrame_1xRealTimePlayback;
+ 
++#if HAVE(CM_TAGGED_BUFFER_GROUP)
+     if (m_stereoSupported && flags.contains(DecodingFlag::EnableStereo) && !m_stereoConfigured) {
+         m_stereoConfigured = true;
+         RetainPtr videoFormatDescription = PAL::CMSampleBufferGetFormatDescription(sample);
+         if (RetainPtr layers = createMVHEVCVideoLayersArray(videoFormatDescription.get()))
+             videoDecoderVTB->setProperty(kVTDecompressionPropertyKey_RequestedMVHEVCVideoLayerIDs, layers.get());
+     }
++#endif
+ 
+     videoDecoderVTB->decodeMultiImageFrame(sample, decodeInfoFlags, handler.get());
+     return promise;
