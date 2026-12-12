@@ -635,6 +635,7 @@ jobs:
           ref_needs_advanced_privacy_gate=0
           ref_needs_geometry_coordinate_space_gate=0
           ref_needs_scrollbar_color_guard=0
+          ref_needs_liquid_glass_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1095,6 +1096,34 @@ jobs:
                 --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml; then
             ref_needs_spi_audit_legacy_split=1
           fi
+          # patches/ios16-liquid-glass-deployment-gate.patch closes the same window for the Liquid
+          # Glass scroll-pocket API. PlatformHave.h:1769-1776 in the 626 tree defines
+          # HAVE_LIQUID_GLASS for every iOS, macCatalyst, visionOS, watchOS and tvOS build with no
+          # deployment-target test, and PlatformEnableCocoa.h:1156-1161 turns on
+          # ENABLE(CONTENT_INSET_BACKGROUND_FILL) for every iOS build, so a 16.1 deployment target
+          # compiles nine sends of -[UIScrollView topEdgeEffect], -[UIScrollView
+          # _setPocketColor:forEdge:] and -[UIScrollView _setPrefersSolidColorHardPocket:forEdge:]
+          # that UIKit only provides from iOS 26. The declarations in WKScrollView.h:58-66 are
+          # inside the same macro, so leaving the macro set also keeps the sends compiling. The
+          # patch lowers the macro to a 26.0 deployment-target test on all five platforms and
+          # fences the sends with #if HAVE(LIQUID_GLASS).
+          #
+          # The flag is the checker's --needs-gate answer: 0 when a header still opens the macro
+          # without a version test or a send sits outside the guard, 3 when every case already
+          # answers the way iOS 26 asks, 1 when the checker cannot read the tree. The 18.3.1 tree
+          # has no HAVE_LIQUID_GLASS anywhere, so it answers 3 and the patch skips there.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            liquid_glass_gate_status=0
+            python3 scripts/check-liquid-glass-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+              --source-root WebKit/Source || liquid_glass_gate_status=$?
+            if [ "$liquid_glass_gate_status" = 0 ]; then
+              ref_needs_liquid_glass_gate=1
+            elif [ "$liquid_glass_gate_status" != 3 ]; then
+              echo "::error::check-liquid-glass-gate.py cannot decide for ${WEBKIT_REF}: exit ${liquid_glass_gate_status}"
+              exit 1
+            fi
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -1147,6 +1176,7 @@ jobs:
           echo "the advanced privacy protections gate patch is required in ${WEBKIT_REF}: ${ref_needs_advanced_privacy_gate}"
           echo "the window scene geometry coordinateSpace gate patch is required in ${WEBKIT_REF}: ${ref_needs_geometry_coordinate_space_gate}"
           echo "the UIScrollView scroll indicator color guard patch is required in ${WEBKIT_REF}: ${ref_needs_scrollbar_color_guard}"
+          echo "the Liquid Glass deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_liquid_glass_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1480,6 +1510,20 @@ jobs:
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
                   ;;
+                ios16-liquid-glass-deployment-gate.patch)
+                  # A ref whose PlatformHave.h still defines HAVE_LIQUID_GLASS for every iOS build,
+                  # or whose scroll-pocket sends sit outside the macro, needs this patch: on a 16.1
+                  # device each send raises doesNotRecognizeSelector: inside the UI process. The
+                  # 18.3.1 tree has no HAVE_LIQUID_GLASS at all, so a skip there is correct. A ref
+                  # that still carries the open macro but whose file no longer matches the hunks
+                  # would fail the build 90 minutes later, so it stops here instead.
+                  if [ "$ref_needs_liquid_glass_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} has no HAVE_LIQUID_GLASS deployment-target test to add: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 webkit_iOS_16.*)
                   # These two are the tag-specific worktree dumps: they record a whole worktree
                   # against one tag and match no other, so a skip is the designed outcome.
@@ -1639,6 +1683,19 @@ jobs:
             if [ "$(basename "$p")" = ios16-uiscrollview-scroll-indicator-color-guard.patch ]; then
               if ! python3 scripts/check-uikit-scrollbar-color-guard.py \
                   --source WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The Liquid Glass gate has the same failure shape. --needs-gate answers 0 while the
+            # macro is open or a send is unguarded, and the patch can land on a tree whose
+            # PlatformHave.h block was rewritten around it without either test passing. When the
+            # patch does apply, the plain run over the patched tree is the proof: it requires the
+            # 26.0 deployment-target answer on all five platforms and every send behind the macro.
+            if [ "$(basename "$p")" = ios16-liquid-glass-deployment-gate.patch ]; then
+              if ! python3 scripts/check-liquid-glass-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --source-root WebKit/Source; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -2014,6 +2071,27 @@ jobs:
           # guard that covers only the horizontal one leaves the vertical send reachable and fails.
           python3 scripts/check-uikit-scrollbar-color-guard.py \
             --source WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+
+      - name: Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-liquid-glass-deployment-gate.patch is what keeps the UI process from
+          # sending -[UIScrollView topEdgeEffect], -[UIScrollView _setPocketColor:forEdge:] and
+          # -[UIScrollView _setPrefersSolidColorHardPocket:forEdge:] to a 16.1 UIKit. All three
+          # selectors arrived in iOS 26; on an iPad14,4 running 16.1 each send raises
+          # NSInvalidArgumentException and terminates the process. The 626 tree compiles them
+          # because PlatformHave.h defines HAVE_LIQUID_GLASS for every iOS build with no
+          # deployment-target test, and PlatformEnableCocoa.h turns
+          # ENABLE(CONTENT_INSET_BACKGROUND_FILL) on for every iOS build.
+          #
+          # This step runs whatever apply_patch says, because the run that skips the patch is the
+          # run that needs the answer most. A ref with no HAVE_LIQUID_GLASS at all (18.3.1) has
+          # nothing to gate and the checker prints SKIP: the macro's block is absent, so no
+          # deployment-target case applies and no send names the selectors.
+          python3 scripts/check-liquid-glass-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+            --source-root WebKit/Source
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true
