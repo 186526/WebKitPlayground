@@ -2,7 +2,7 @@
 
 本文说明 626 基线树在 16.1 部署目标下编译 `pal/cf/CoreMediaSoftLink.h` 时失败的原因，以及 `patches/ios16-cm-tagged-buffer-group-gate.patch`、`-decode.patch`、`-session.patch` 三张补丁如何用同一个 `HAVE(CM_TAGGED_BUFFER_GROUP)` 开关避开这些符号。所有行号取自 `/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树）未打补丁的状态。
 
-## 1. 编译错误来自三个位置，共 20 处声明，报出 19 条
+## 1. 编译错误来自三处，报告 19 条，其后的声明被 -ferror-limit 截断
 
 CI run `47940702991` 在 626 树上构建约 71 分钟后停在 target PAL，`WebKitBuild/Release-iphoneos/usr/local/include/pal/cf/CoreMediaSoftLink.h` 报出 19 条 `-Werror,-Wunguarded-availability-new`。位置只有三处，合计 20 处声明：
 
@@ -12,11 +12,53 @@ CI run `47940702991` 在 626 树上构建约 71 分钟后停在 target PAL，`We
 | `CoreMediaSoftLink.h:210` | `SOFT_LINK_FUNCTION_FOR_HEADER(PAL, CoreMedia, CMSampleBufferCreateForTaggedBufferGroup, ...)` |
 | `CoreMediaSoftLink.h:499` 至 `:536` | 四个 `SOFT_LINK_CONSTANT_FOR_HEADER` 与十四个 `SOFT_LINK_FUNCTION_FOR_HEADER`，是 `kCMTag*` 与 `CMTag*` 的整块声明 |
 
+报出的 19 条是截断之后的读数：编译器发出第 19 条后被 `-ferror-limit` 停住，后面还有同类诊断没有发出。第三处恰好有 18 处声明，可以在 626 树根目录用下面的命令复算，加上 `:208` 与 `:210` 两处正好是 20：
+
+```bash
+f=Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h
+awk 'NR>=499&&NR<=536 && /^SOFT_LINK_(CONSTANT|FUNCTION)_FOR_HEADER/{c++} END{print c}' $f   # 18
+awk 'NR>=513&&NR<=536 && /^SOFT_LINK_(CONSTANT|FUNCTION)_FOR_HEADER/{c++} END{print c}' $f   # 11
+```
+
 19 条按报错句点名的类型分：`CMTag` 11 条、`CMTaggedBufferGroupRef` 4 条、`CMTagCategory` 4 条。`CMTagCollectionRef` 没有被单独点名。
 
-表格列出的 20 处声明与 CI 报出的 19 条相差一条，这一条差额来自 `CMTaggedBufferGroupFormatDescriptionRef`。该类型在 `WebKitLibraries/SDKDBs/iphoneos/CoreMedia.partial.sdkdb` 的 `typedefs` 记录里有 `name` 而没有 `introduced` 字段，作为形参出现时不带可用性标注，本身不产生这条警告；同一数据库里 `CMTag`、`CMTagCategory`、`CMTaggedBufferGroupRef`、`CMTagCollectionRef` 的 `introduced` 都是 17，带标注的是这四个。`CoreMediaSoftLink.h:208` 的 `CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup` 同时带 `CMTaggedBufferGroupRef` 与 `CMTaggedBufferGroupFormatDescriptionRef` 两个形参，计入 19 条的是前者。至于哪一处声明正好是第 19 条、哪一处因合并计算而少报一条，要以编译器实际输出为准，CI 日志不在手边，本文不指定具体行。
+报出的 19 条摊在九个源码行上，按行计数如下：
 
-gate 补丁围住的范围覆盖全部 20 处声明，比 CI 报出的 19 条更宽，方向上安全。
+| 源码行 | 条数 | 句点名的类型与列号 |
+| --- | --- | --- |
+| `:208` | 2 | `CMTaggedBufferGroupRef`，列 149 |
+| `:210` | 2 | `CMTaggedBufferGroupRef`，列 126 |
+| `:499` | 1 | `CMTag`，列 62 |
+| `:501` | 1 | `CMTag`，列 69 |
+| `:503` | 1 | `CMTag`，列 68 |
+| `:505` | 1 | `CMTag`，列 69 |
+| `:507` | 4 | `CMTag`，列 74 与列 86 各两条 |
+| `:509` | 4 | `CMTagCategory` 列 81 两条，`CMTag` 列 73 两条 |
+| `:511` | 3 | `CMTagCategory` 列 80 两条，`CMTag` 列 72 一条 |
+
+九个源码行相加是 2 + 2 + 1 + 1 + 1 + 1 + 4 + 4 + 3 = 19。在日志文件所在目录执行下面两条命令即可重现，第二条的 `cut -d: -f2` 取的是报错行里的源码行号：
+
+```bash
+grep -E '^[^ ]+:[0-9]+:[0-9]+: error:' build.log | wc -l          # 19
+grep -E '^[^ ]+:[0-9]+:[0-9]+: error:' build.log \
+  | cut -d: -f2 | sort -n | uniq -c                                # 按行计数
+```
+
+差额的来源是 clang 默认的 `-ferror-limit=20`，它把诊断条数截在 20 条。日志第 126237 行是 `fatal error: too many errors emitted, stopping now [-ferror-limit=]`，紧接着第 126238 行是 `20 errors generated.`，这 20 由 19 条普通 `error:` 行加 1 条 `fatal error` 行组成。这里要留意两个 20 含义不同：`20 errors generated.` 数的是 19 条诊断加截断标记，与上面 20 处声明数值相同只是巧合，二者没有对应关系。
+
+每条 `SOFT_LINK_FUNCTION_FOR_HEADER` 展开后有两个声明（`Source/WTF/wtf/cocoa/SoftLinking.h:646` 的 `extern resultType (*softLink...)(...)` 与 `:647` 的 `inline resultType softLink_...(...)`），参数表里每出现一次带可用性标注的类型就产生两条诊断；`SOFT_LINK_CONSTANT_FOR_HEADER` 只展开一个 `get_...Singleton()` 声明（同文件 `:543`），每个常量产生一条。按这条规则回推九个源码行的应发条数，`:208`、`:210` 各为 2，四个常量各为 1，`:507` 的形参含两个 `CMTag` 为 4，`:509` 的返回类型 `CMTag` 与形参 `CMTagCategory` 各一次为 4，`:511` 同形为 4，合计 20。`:511` 实际只报出 3 条，缺的是 `CMTag` 的第二个声明，截断正好落在这一处。
+
+因此第 19 条之后编译器就停了，`:513`、`:515`、`:518`、`:520`、`:522`、`:524`、`:526`、`:528`、`:531`、`:533`、`:535` 这 11 处声明一条也没有报出。它们同样引用 iOS 17 才有的类型：`:513` 与 `:515` 用 `CMTag`，`:518` 返回 `CMTaggedBufferGroupRef`，`:520` 用 `CMTag` 与 `CMTagCollectionRef`，`:522` 用 `CMTagCollectionRef`、`CMTagCategory` 与 `CMTag`，`:524` 用 `CMTaggedBufferGroupRef`，`:526` 返回 `CMTagCollectionRef` 并接收 `CMTaggedBufferGroupRef`，`:528` 用 `CMTagCollectionRef` 与 `CMTag`，`:531`、`:533`、`:535` 接收 `CMTaggedBufferGroupRef`。报出的 9 处加未报出的 11 处合起来是 20 处声明。
+
+`CMTaggedBufferGroupFormatDescriptionRef` 在 `WebKitLibraries/SDKDBs/iphoneos/CoreMedia.partial.sdkdb` 的 `typedefs` 记录里有 `name` 而没有 `introduced` 字段，同一文件里 `CMTag` 与 `CMTaggedBufferGroupRef` 的 `introduced` 是 17，`CMTagCategory` 在 `enums` 一节里的 `introduced` 是 17。这个事实解释的是 `:208` 与 `:210` 为什么各只报 `CMTaggedBufferGroupRef` 一条名字：`:208` 的形参同时有 `CMTaggedBufferGroupRef` 与 `CMTaggedBufferGroupFormatDescriptionRef`，后者不带可用性标注，不产生诊断，计入的只有前者；`:210` 的 `CMTaggedBufferGroupFormatDescriptionRef` 形参同样不产生诊断。在 626 树根目录可以这样读取：
+
+```bash
+python3 -c "import json; d = json.load(open('WebKitLibraries/SDKDBs/iphoneos/CoreMedia.partial.sdkdb')); print([r for e in d['PublicSDKContentRoot'] for r in e.get('typedefs', []) if r.get('name') == 'CMTaggedBufferGroupFormatDescriptionRef'])"
+```
+
+两个 `'access': 'public'` 的记录都只有 `access` 与 `name` 两个键，没有 `introduced`。
+
+gate 补丁围住的范围覆盖全部 20 处声明。编译器只报到第 9 个声明所在的 `:511` 就停下，剩下 11 处从未出现在日志里，所以补丁把整块声明围进开关是必需的，不能按日志里出现过的 9 行裁剪。
 
 三处都在同一个头文件里，`CoreMediaSoftLink.cpp` 的同名 `SOFT_LINK_*_FOR_SOURCE_WITH_EXPORT` 定义也要一起围起来，否则头文件的声明被编掉、源文件的定义还在，链接期会缺符号。
 
