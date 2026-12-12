@@ -32,7 +32,7 @@ WK_COMMON_WARNING_CFLAGS = -Wall -Wc99-designator ... -Wunused-but-set-variable 
 WARNING_CFLAGS = $(inherited) $(WK_COMMON_WARNING_CFLAGS) $(WK_SANITIZER_WARNING_CFLAGS);
 ```
 
-18.3.1 树 `:62` 少了 `-Werror=unguarded-availability` 与 `-Wthread-safety` 两项，其余词相同。两棵树各工程都在 `Configurations/Base.xcconfig` 里 `#include` 这个文件，所以这一组错误对每个继承它的 target 都成立。
+18.3.1 树 `:62` 比 626 少四个选项：`-Wpointer-to-int-cast`、`-Wunused-but-set-variable`、`-Werror=unguarded-availability`、`-Wthread-safety`。其中只有 `-Werror=unguarded-availability` 会把这批诊断升级成错误，另外三项与本文无关。两棵树各工程都在 `Configurations/Base.xcconfig` 里 `#include` 这个文件，所以这一组错误对每个继承它的 target 都成立。
 
 ## 3. 18.3.1 收到同一批诊断却构建成功
 
@@ -105,9 +105,9 @@ void f(void) { (void)[Gated class]; }
 
 最后两行说明两件事：组名写 `unguarded-availability` 就能覆盖它旗下的 `unguarded-availability-new`，与 Apple 在 `ios27-*` 两条补丁里的写法一致；顺序决定结果，撤销标志必须排在组级 `-Werror` 之后。626 树 `Base.xcconfig:90` 在 `$(inherited)` 之后追加，所以补丁落点天然满足顺序要求。
 
-## 6. 补丁覆盖七个站点，且只覆盖 WebCore 工程
+## 6. 补丁覆盖八行诊断，其中四行由 WebCore 工程自己编译
 
-18.3.1 日志里下列站点是 WebCore 与 PAL 两个工程共有的同一批诊断，其中七个落在 WebCore 工程的编译单元里，四个软链接站点由 PAL 工程编入。日志里的行号是 18.3.1 树的，626 树的对应行号单列一栏：
+18.3.1 日志里下列站点是 WebCore 与 PAL 两个工程共有的同一批诊断：七个文件、八行。日志里的行号是 18.3.1 树的，626 树的对应行号单列一栏：
 
 | 站点（18.3.1 树行号 → 626 树行号） | 名称 | 可用版本 | 自哪个工程编入 | 本补丁生效 |
 | --- | --- | --- | --- | --- |
