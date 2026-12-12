@@ -14,6 +14,18 @@ diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
 +    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 170000) \
 +    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 100000) \
 +    || PLATFORM(VISION))
+diff --git a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h
+--- a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h
++++ b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.h
+@@ -451,1 +451,1 @@
+-SOFT_LINK_CONSTANT_FOR_HEADER(PAL, AVFoundation, AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification, NSNotificationName)
++SOFT_LINK_CONSTANT_MAY_FAIL_FOR_HEADER(PAL, AVFoundation, AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification, NSNotificationName)
+diff --git a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm
+--- a/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm
++++ b/Source/WebCore/PAL/pal/cocoa/AVFoundationSoftLink.mm
+@@ -311,1 +311,1 @@
+-SOFT_LINK_CONSTANT_FOR_SOURCE_WITH_EXPORT(PAL, AVFoundation, AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification, NSNotificationName, PAL_EXPORT)
++SOFT_LINK_CONSTANT_MAY_FAIL_FOR_SOURCE_WITH_EXPORT(PAL, AVFoundation, AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification, NSNotificationName, PAL_EXPORT)
 diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
 --- a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
 +++ b/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h
@@ -30,10 +42,17 @@ diff --git a/Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVF
 diff --git a/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm b/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm
 --- a/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm
 +++ b/Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm
-@@ -249,1 +249,5 @@
+@@ -124,1 +124,2 @@
+-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(layerReadyForDisplayChanged:) name:AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification object:renderer];
++    if (PAL::canLoad_AVFoundation_AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification())
++        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(layerReadyForDisplayChanged:) name:AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification object:renderer];
+@@ -140,1 +141,2 @@
+-    [NSNotificationCenter.defaultCenter removeObserver:self name:AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification object:renderer];
++    if (PAL::canLoad_AVFoundation_AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification())
++        [NSNotificationCenter.defaultCenter removeObserver:self name:AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification object:renderer];
+@@ -249,1 +251,4 @@
 -    BOOL isReadyForDisplay = [layer isReadyForDisplay];
-+    // isReadyForDisplay 是 iOS 17.4 才公开的属性；低版本上该通知本身不会到来，
-+    // 保留 NO 作为默认值，回调签名与语义都不变。
++    // 通知名可用并不保证系统已经公开 isReadyForDisplay 属性。
 +    BOOL isReadyForDisplay = NO;
 +    if (@available(iOS 17.4, *))
 +        isReadyForDisplay = [layer isReadyForDisplay];
