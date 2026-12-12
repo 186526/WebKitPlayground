@@ -80,7 +80,7 @@ run `48939417381` 的 `build.log` 共 134895 行，`WebAVSampleBufferListener.o`
 | WebGPU | 111300 | 116 | 146 | 147、152 |
 | ANGLE | 86434 | 120 | 131 | 137、142 |
 
-WebGPU 与 ANGLE 的组级 `-Wno-error` 来自 `patches/ios27-webgpu-unguarded-availability.patch` 与 `patches/ios27-angle-unguarded-availability.patch`，作业日志里两条都记了 `APPLIED`；WebCore 与 PAL 没有对应的降级。该 run 里 `-Wunguarded-availability-new` 共 155 次，其中 `warning:` 152 条、`error:` 3 条，152 条全部来自 WebGPU（120）与 ANGLE（32），WebCore 与 PAL 两条编译行因为组级错误在第一个诊断处就终止，只剩 `error:` 那三条。
+WebGPU 与 ANGLE 的组级 `-Wno-error` 来自 `patches/ios27-webgpu-unguarded-availability.patch` 与 `patches/ios27-angle-unguarded-availability.patch`，作业日志里两条都记了 `APPLIED`；WebCore 与 PAL 没有对应的降级。该 run 里 `-Wunguarded-availability-new` 共 155 次，其中 `warning:` 152 条、`error:` 3 条，152 条全部来自 WebGPU（120）与 ANGLE（32）。target WebCore 的那条编译行在三条 `error:` 上终止，它没有留下 `warning:`；target PAL 一条这类诊断都没有产生，97 个编译单元全部编完并链接成 `libPAL.a`。
 
 三条错误都在 target WebCore 的同一个编译单元里，位置分别是 `WebSampleBufferVideoRendering.h:33:13`（`AVVideoPerformanceMetrics`，17.4）、`WebAVSampleBufferListener.mm:56:17`（`AVSampleBufferVideoRenderer`，17.0）与 `:249:37`（`isReadyForDisplay`，17.4），随后 `BUILD FAILED` 出现在 `:134889`。这三处由 `patches/ios16-avsamplebuffer-video-renderer-gate.patch` 处理；本补丁处理的是同一个 target 里其后才会编到的那批单元。
 
@@ -109,42 +109,46 @@ void f(void) { (void)[Gated class]; }
 
 18.3.1 日志里下列站点是七个文件、八行诊断。日志里的行号是 18.3.1 树的，626 树的对应行号单列一栏。「自哪个 target 编入」一列按最近一个 `CompileC` 行的 target 逐条统计，同一行可以在多个 target 里各报一次：
 
-| 站点（18.3.1 树行号 → 626 树行号） | 名称 | 可用版本 | 18.3.1 日志里报出该行的 target（条数） | 本补丁生效 |
+| 站点（18.3.1 树行号 → 626 树行号） | 名称 | 可用版本 | 18.3.1 日志里报出该行的 target（条数） | 补丁对哪些 target 的实例生效 |
 | --- | --- | --- | --- | --- |
-| `PAL/pal/cocoa/CoreMLSoftLink.h:32:33` → `:35` | `MLCPUComputeDevice` | 17.0 | `WebCore`（2） | 否 |
-| `PAL/pal/cocoa/CoreMLSoftLink.h:33:33` → `:36` | `MLGPUComputeDevice` | 17.0 | `WebCore`（2） | 否 |
-| `PAL/pal/cocoa/PassKitSoftLink.h:81:33` → `:84` | `PKDeferredPaymentRequest` | 16.4 | `WebCore`（8）、`WebKitPlatform`（6）、`WebKit`（14）、`TestIPC`（2） | 否 |
-| `PAL/pal/spi/cocoa/AVFoundationSPI.h:257:4` → `:267` | `AVExternalContentProtectionStatus` | 17.4 | `PAL`（2）、`WebCore`（18）、`WebKit`（3） | 否 |
-| `platform/graphics/avfoundation/objc/CDMInstanceFairPlayStreamingAVFObjC.mm:1637:72` → `:1662` | `AVExternalContentProtectionStatus` | 17.4 | `WebCore`（1） | 是 |
-| `platform/graphics/cg/GradientRendererCG.cpp:693:13` → `:266` | `CGContextDrawConicGradient` | 17.0 | `WebCore`（1） | 是 |
-| `platform/graphics/cocoa/IOSurface.mm:620:19` → `:923` | `IOSurfaceSetOwnershipIdentity` | 17.4 | `WebCore`（1） | 是 |
-| `platform/graphics/cocoa/VideoMediaSampleRenderer.mm:59:49` → `:156` | `AVSampleBufferVideoRenderer` | 17.0 | `WebCore`（1） | 是 |
+| `PAL/pal/cocoa/CoreMLSoftLink.h:32:33` → `:35` | `MLCPUComputeDevice` | 17.0 | `WebCore`（2） | WebCore 的实例被降级 |
+| `PAL/pal/cocoa/CoreMLSoftLink.h:33:33` → `:36` | `MLGPUComputeDevice` | 17.0 | `WebCore`（2） | WebCore 的实例被降级 |
+| `PAL/pal/cocoa/PassKitSoftLink.h:81:33` → `:84` | `PKDeferredPaymentRequest` | 16.4 | `WebCore`（8）、`WebKitPlatform`（6）、`WebKit`（14）、`TestIPC`（2） | WebCore 的实例被降级；`WebKit`、`WebKitPlatform`、`TestIPC` 的实例不被降级 |
+| `PAL/pal/spi/cocoa/AVFoundationSPI.h:257:4` → `:267` | `AVExternalContentProtectionStatus` | 17.4 | `PAL`（2）、`WebCore`（18）、`WebKit`（3） | WebCore 的实例被降级；`PAL`、`WebKit` 的实例不被降级 |
+| `platform/graphics/avfoundation/objc/CDMInstanceFairPlayStreamingAVFObjC.mm:1637:72` → `:1662` | `AVExternalContentProtectionStatus` | 17.4 | `WebCore`（1） | WebCore 的实例被降级 |
+| `platform/graphics/cg/GradientRendererCG.cpp:693:13` → `:266` | `CGContextDrawConicGradient` | 17.0 | `WebCore`（1） | WebCore 的实例被降级 |
+| `platform/graphics/cocoa/IOSurface.mm:620:19` → `:923` | `IOSurfaceSetOwnershipIdentity` | 17.4 | `WebCore`（1） | WebCore 的实例被降级 |
+| `platform/graphics/cocoa/VideoMediaSampleRenderer.mm:59:49` → `:156` | `AVSampleBufferVideoRenderer` | 17.0 | `WebCore`（1） | WebCore 的实例被降级 |
 
-复算（按最近一个 `CompileC` 行的 target 归属，`RuleScriptExecution` 行不计入）：
+补丁追加的是 `Source/WebCore/Configurations/Base.xcconfig:90` 的 `WARNING_CFLAGS`，WebCore 工程的每个编译单元都带这组 flag，因此凡是落在 WebCore 单元里的诊断都被降级，无论诊断来自哪个头文件。其余 target 各自有独立的 `WARNING_CFLAGS`，那些实例不在本补丁的作用范围里。
+
+复算（按最近一个 `CompileC` 行的 target 归属，`RuleScriptExecution` 行不计入；`totals` 累加的是诊断条数，`sites` 只用来给每行分组）：
 
 ```bash
 python3 - /path/to/run47167532813/build.log <<'PY'
 import re, sys
 from collections import Counter, defaultdict
-target_re = re.compile(r"^\s*CompileC .* \(in target '([^']+)' from project '([^']+)'\)")
-warn_re = re.compile(r"^(.*?):(\d+):\d+: warning: .*unguarded-availability-new")
+target_re = re.compile(r"^\s*CompileC .* \(in target '([^']+)' from project '[^']+'\)")
+diag_re = re.compile(r"^(.*?):(\d+):\d+: (warning|error): .*unguarded-availability-new")
 cur = None
+totals = Counter()
 sites = defaultdict(Counter)
 for line in open(sys.argv[1], 'r', errors='replace'):
     m = target_re.match(line)
     if m:
         cur = m.group(1)
         continue
-    w = warn_re.match(line)
-    if w:
-        sites[(w.group(1).rsplit('/', 1)[-1], int(w.group(2)))][cur] += 1
-print(Counter(t for c in sites.values() for t in c))
+    d = diag_re.match(line)
+    if d:
+        totals[cur] += 1
+        sites[(d.group(1).rsplit('/', 1)[-1], int(d.group(2)))][cur] += 1
+print("per-target totals:", dict(totals.most_common(6)), "sum:", sum(totals.values()))
 for key in sorted(sites):
     print(key, dict(sites[key]))
 PY
 ```
 
-读数是 2839 条全部归属成功，`WebCore` 1293 条、`libJavaScriptCore` 688 条、`WebKit` 399 条、`PAL` 14 条，其余分布在各测试与 GPU target。上表八行里，三条只由 `WebCore` 编入，一条由四个 target 编入，一条由三个 target 编入（含 `PAL`），四条 `.mm`/`.cpp` 各只由 `WebCore` 编入。
+读数是累加 2839 条，`WebCore` 1293 条、`libJavaScriptCore` 688 条、`WebKit` 399 条、`PAL` 14 条，其余分布在各测试与 GPU target。上表八行里，六条只由 `WebCore` 编入（其中四条是 `.mm`/`.cpp`），一条由四个 target 编入，一条由三个 target 编入（含 `PAL`）。
 
 两棵树的这几个文件内容不同，行号只在本节这种「同一条诊断落在哪一行」的对照里有意义；判据不读行号，只读文件名与 `:90` 那一行的内容。
 
@@ -156,7 +160,7 @@ PAL 是独立工程：`Source/WebCore/PAL/Configurations/Base.xcconfig:24` 自�
 
 ## 7. 626 上 target PAL 一条这类诊断都不产生，本机没有复现出原因
 
-run `48939417381` 的日志 134895 行，按上面的方法归属：`-Wunguarded-availability-new` 共 155 条，其中 `warning:` 152 条、`error:` 3 条。152 条全部来自 `WebGPU`（120）与 `ANGLE (dynamic)`（32），target `PAL` 一条都没有，任何 target 里来自 `SoftLink.h` 或 `SPI.h` 的诊断也是 0 条。target `PAL` 完整跑完 97 个编译单元，`:127180` 有 `Libtool ... libPAL.a normal (in target 'PAL' from project 'PAL')`。
+run `48939417381` 的日志 134895 行，按上面的方法归属：`-Wunguarded-availability-new` 共 155 条，其中 `warning:` 152 条、`error:` 3 条。152 条全部来自 `WebGPU`（120）与 `ANGLE (dynamic)`（32），target `PAL` 一条都没有，任何 target 的 `warning:` 与 `error:` 里来自 `SoftLink.h` 或 `SPI.h` 的也是 0 条；日志里另有 3 条 `note:` 来自 `WebKitBuild/Release-iphoneos/usr/local/include/wtf/spi/cocoa/IOSurfaceSPI.h:142`（`:111044`、`:111355`、`:111974`），不计入上面的统计。target `PAL` 完整跑完 97 个编译单元，`:127180` 有 `Libtool ... libPAL.a normal (in target 'PAL' from project 'PAL')`；日志里 PAL 属下的诊断只有 20 条 `libtool: warning: '...' has no symbols`。
 
 两棵树这四个头文件的守卫写法不同：
 
@@ -170,32 +174,42 @@ done
 
 读数是 626 四个文件各 3 处，18.3.1 四个文件各 0 处。626 这四个文件的 3 处读数由一行注释、守卫的开头 `#if !__has_feature(modules)` 与结尾 `#endif // !__has_feature(modules)` 组成，注释行是 `// FIXME: Remove the \`__has_feature(modules)\` condition when possible.`，`PassKitSoftLink.h` 那句多带一个 `rdar://167375656`。守卫从文件头包到文件尾：`AVFoundationSoftLink.h:29` 到 `:469`，`AVFoundationSPI.h:29` 到 `:503`，`CoreMLSoftLink.h:29` 到 `:38`，`PassKitSoftLink.h:29` 到 `:171`。18.3.1 这四个文件里 `__has_feature` 一次都不出现。
 
-两棵树的编译单元在 `-fmodules` 上也不同。按每个 `CompileC` 行之后的命令行动态统计：
+两棵树的编译单元在 `-fmodules` 上也不同。626 的日志从 run `48939417381` 的 `build-diagnostics` 工件取（该工件 id 为 `16604675056`）：
 
 ```bash
-for tree in 626 1831; do
-  for target in PAL WebCore; do
-    python3 - "$tree" "$target" <<'PY'
-import re, sys
-label, want = sys.argv[1], sys.argv[2]
-log = {'626': '/home/real186/project/ipad-pro-m2/.tmp/m74r3/art489/build.log',
-       '1831': '/home/real186/project/ipad-pro-m2/.tmp/diag-47167532813/build.log'}[label]
-lines = open(log, 'r', errors='replace').read().split('\n')
-t = re.compile(r"^\s*CompileC .* \(in target '([^']+)'")
-total = with_modules = 0
-for i, line in enumerate(lines):
-    m = t.match(line)
-    if not m or m.group(1) != want:
-        continue
-    total += 1
-    with_modules += '-fmodules' in lines[i + 2].split()
-print("%s target %s: %d units, %d carry -fmodules" % (label, want, total, with_modules))
-PY
-  done
-done
+gh run download 48939417381 -R 186526/WebKitPlayground -n build-diagnostics -D art489
 ```
 
-读数：626 的 `PAL` 97 个单元全部带 `-fmodules`（97/97），这不代表两者会同时进入 cc1：本机三个版本的 clang 在 Objective-C++ 命令行上同时收到 `-fmodules` 与 `-fno-cxx-modules` 时，会把 `-fmodules` 整个丢掉。626 的 PAL 命令行正是这组合，97 个单元也全部带 `-fno-cxx-modules`。626 的 `WebCore` 28 个单元里 27 个同时带这两个 flag（该 run 只编到 28 个单元就停在三条错误上）。18.3.1 的 `PAL` 80 个单元、`WebCore` 751 个单元全部不带 `-fmodules`，只带 `-gmodules`。
+按每个 `CompileC` 行之后的命令行动态统计三个模块开关：
+
+```bash
+python3 - art489/build.log /path/to/run47167532813/build.log <<'PY'
+import re, sys
+from collections import Counter
+logs = {'626': sys.argv[1], '1831': sys.argv[2]}
+t = re.compile(r"^\s*CompileC .* \(in target '([^']+)'")
+for label, path in logs.items():
+    lines = open(path, 'r', errors='replace').read().split('\n')
+    total, fmodules, gmodules, no_cxx = Counter(), Counter(), Counter(), Counter()
+    for i, line in enumerate(lines):
+        m = t.match(line)
+        if not m:
+            continue
+        target = m.group(1)
+        cmd = lines[i + 2].split()
+        total[target] += 1
+        fmodules[target] += '-fmodules' in cmd
+        gmodules[target] += '-gmodules' in cmd
+        no_cxx[target] += '-fno-cxx-modules' in cmd
+    for target in ('PAL', 'WebCore'):
+        print(label, target, 'units', total[target], '-fmodules', fmodules[target],
+              '-gmodules', gmodules[target], '-fno-cxx-modules', no_cxx[target])
+PY
+```
+
+读数：626 `PAL` 97 个单元、`-fmodules` 97、`-gmodules` 0、`-fno-cxx-modules` 97；626 `WebCore` 28 条 `CompileC`、`-fmodules` 27、`-gmodules` 27、`-fno-cxx-modules` 27；18.3.1 `PAL` 80 个单元、三个开关都是 0；18.3.1 `WebCore` 751 个单元、`-fmodules` 0、`-gmodules` 751、`-fno-cxx-modules` 0。
+
+626 的 PAL 单元带着 `-fmodules` 不等于它会进入 cc1：本机三个版本的 clang 在 Objective-C++ 命令行上同时收到 `-fmodules` 与 `-fno-cxx-modules` 时，会把 `-fmodules` 整个丢掉。626 的 `WebCore` 在本次构建里编了 27 个不同单元，`CompileC` 行有 28 条，`:134893` 是失败清单里重复列出的同一条 `WebAVSampleBufferListener.o`；这 27 个单元都同时带这两个开关。18.3.1 的 `WebCore` 751 个单元带 `-gmodules`、不带 `-fmodules`，它的 `PAL` 两个开关都不带。
 
 本机 clang 19.1.7、21.1.8、23.1.7 对这三种组合的读数一致。`-fmodules` 单独出现时 `__has_feature(modules)` 为 1，`-gmodules` 与两者都不带时为 0：
 
@@ -216,7 +230,7 @@ $CC -x objective-c++ -target arm64e-apple-ios16.1 -fmodules -fno-cxx-modules -fs
 
 因此本机无法确认 PAL 侧 0 条诊断由 modules 条件造成：守卫是否在 Apple clang 下生效、PAL 侧零诊断由哪一步造成，本节都没有验证，只记录上文的读数与这条反证。
 
-截至本节，626 上能确证的只有两件事：PAL 侧 0 条这类诊断（原因见上，本机未复现）；WebCore 侧这次只编了 28 个单元就失败，失败点是三条 `error:`，位于 `WebSampleBufferVideoRendering.h:33`、`WebAVSampleBufferListener.mm:56` 与 `:249`，这三处由 `patches/ios16-avsamplebuffer-video-renderer-gate.patch` 处理。上表里属于 WebCore 的四条 `.mm`/`.cpp`，在 626 这次构建里 `CDMInstanceFairPlayStreamingAVFObjC.mm`、`GradientRendererCG.cpp`、`VideoMediaSampleRenderer.mm` 一次 `CompileC` 都没有，`IOSurface.mm` 只在 `WebGPU` target 里编了 `PresentationContextIOSurface.o`，不是 WebCore 工程的那一次。所以补丁覆盖的是这四条在 626 上尚未编到的位置，本节按 18.3.1 的日志推断它们会在 626 上以同样形态触发；626 上的直接读数是零，本补丁覆盖它们之后 626 的 WebCore 还剩哪些站点，要等一条越过那三条错误的构建才能回答。
+截至本节，626 上能确证的只有两件事：PAL 侧 0 条这类诊断（原因见上，本机未复现）；WebCore 侧这次编了 27 个不同单元，三条 `error:` 位于 `WebSampleBufferVideoRendering.h:33`、`WebAVSampleBufferListener.mm:56` 与 `:249`，这三处由 `patches/ios16-avsamplebuffer-video-renderer-gate.patch` 处理。这三条错误没有让 target WebCore 立刻停下，`:134768` 与 `:134772` 之后仍编完了 `WebAVPlayerLayerView.o` 与 `WebAVPlayerLayer.o`；它的 `warning:` 计数是 0，因为组级 `-Werror` 把每条这类诊断都变成了错误或随单元终止被丢弃。上表里属于 WebCore 的四条 `.mm`/`.cpp`，在 626 这次构建里 `CDMInstanceFairPlayStreamingAVFObjC.mm`、`GradientRendererCG.cpp`、`VideoMediaSampleRenderer.mm` 一次 `CompileC` 都没有，`IOSurface.mm` 只在 `WebGPU` target 里编了 `PresentationContextIOSurface.o`，不是 WebCore 工程的那一次。所以补丁覆盖的是这四条在 626 上尚未编到的位置，本节按 18.3.1 的日志推断它们会在 626 上以同样形态触发；626 上的直接读数是零，本补丁覆盖它们之后 626 的 WebCore 还剩哪些站点，要等一条越过那三条错误的构建才能回答。
 
 ## 8. 判据：从树读两个文件，626 答 1，18.3.1 答 0
 
@@ -279,7 +293,7 @@ cd /home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-74
 python3 - <<'PY'
 import re, os
 text = open('README.md', encoding='utf-8').read()
-declared = int(re.search(r'docs/ holds (\d+) records', text).group(1))
+declared = int(re.search(r'`docs/` holds (\d+) records', text).group(1))
 on_disk = sorted(f for f in os.listdir('docs') if f.endswith('.md'))
 linked = sorted(set(re.findall(r'\(docs/([^)]+\.md)\)', text)))
 print("declared", declared, "on_disk", len(on_disk), "linked", len(linked))
