@@ -75,7 +75,7 @@ iOS 侧的条件是 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000`，也就是部�
 
 ## 5. `CMTaggedBufferGroupRef` 的不完整类型兜底
 
-开关关闭后，`CoreMediaSoftLink.h` 不再声明 `CMTaggedBufferGroupRef`。全树 grep 该名字只命中 6 个文件：`CoreMediaSoftLink.h` 与 `.cpp`、`WebCoreDecompressionSession.h` 与 `.mm`、`VideoDecoderVTB.h`、`WebRTCVideoDecoderVTB.mm`，没有第七个使用点。
+开关关闭后，`CoreMediaSoftLink.h` 不再声明 `CMTaggedBufferGroupRef`。源码树里 grep 该名字命中 6 个文件：`CoreMediaSoftLink.h` 与 `.cpp`、`WebCoreDecompressionSession.h` 与 `.mm`、`VideoDecoderVTB.h`、`WebRTCVideoDecoderVTB.mm`。不限扩展名时还会命中 `WebKitLibraries/SDKDBs/iphoneos/CoreMedia.partial.sdkdb`，那是符号数据库里的一处字符串，不是使用点。
 
 其中每个使用它的编译单元都已经从别处拿到声明：
 
@@ -83,7 +83,7 @@ iOS 侧的条件是 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000`，也就是部�
 - `WebRTCVideoDecoderVTB.mm` 经 `WebRTCVideoDecoderVTB.h:30` 的 `#include "VideoDecoderVTB.h"` 带来 `:38` 的同一行 typedef
 - `VideoDecoderVTB.h:61` 用该名字写 `CallbackMultiImage` 的块签名，声明就在同文件 `:38`
 
-因此兜底不是这几个文件的依赖：没有它这些文件照样编译。它服务的是只包含 PAL 头文件、不经过上面两个头文件的编译单元，让这类编译单元在开关关闭时仍然拿得到这个名字。三处 typedef 指向同一个 `struct OpaqueCMTaggedBufferGroup`，重复声明同一种类型是合法的。
+因此兜底不是这几个文件的依赖：没有它这些文件照样编译。补它的意图是让 `CoreMediaSoftLink.h` 在开关关闭时仍然对外提供这个类型名，与开关打开时一致；源码树里当前没有依赖这一来源的编译单元，三处实际使用点各有自己的 typedef 或经头文件链取得声明。三处 typedef 指向同一个 `struct OpaqueCMTaggedBufferGroup`，重复声明同一种类型是合法的。
 
 gate 补丁在 `#else` 分支补这一行：
 
@@ -122,6 +122,6 @@ typedef struct OpaqueCMTaggedBufferGroup* CMTaggedBufferGroupRef;
 
 ## 8. 工作流的注册方式
 
-`.github/workflows/build-webkit.yml` 的 `ref_needs_cmtag_decode_gates` 只读未打补丁的树：`grep -qF 'CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup'` 命中 `WebKit/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h` 时置 1。626 树该文件有 38 行含 `CMTag`，`grep -qF` 返回 0；`.tmp183/wk183` 的同名文件一处也没有，返回 1。
+`.github/workflows/build-webkit.yml` 的 `ref_needs_cmtag_decode_gates` 只读未打补丁的树，判定是两个条件同时成立：`grep -qF 'CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup'` 命中 `WebKit/Source/WebCore/PAL/pal/cf/CoreMediaSoftLink.h`，**并且**同一文件里 `grep -qF 'CM_TAGGED_BUFFER_GROUP'` 不命中。626 树该文件有 38 行含 `CMTag` 且没有任何开关字符串，两条同时成立，flag 为 1；`.tmp183/wk183` 的同名文件一处也没有，flag 为 0。已打 gate 补丁的树，符号仍在 `#if` 里但开关字符串已经出现，第二个条件不成立，所以回答 0、整族跳过。
 
 三个文件名共用一个 flag，case 臂以 `ios16-cm-tagged-buffer-group-*` 前缀匹配。flag 为 1 而 `git apply --check` 失败时打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`；flag 为 0 时打印跳过原因。16.x 各 tag 与 18.3.1 基线都回答 0，三个补丁在那些 ref 上整族跳过。
