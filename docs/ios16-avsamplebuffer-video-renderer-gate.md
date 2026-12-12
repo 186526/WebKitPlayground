@@ -1,6 +1,6 @@
 # 626 树在 16.1 部署目标下编译 AVSampleBufferVideoRenderer 相关代码的三条错误
 
-本文说明 CI run `48939417381` 在 16.1 部署目标下编译 626 基线树时，`WebAVSampleBufferListener.o` 报出的三条 `-Wunguarded-availability-new` 错误的来源，`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 七个文件九个 hunk 各自改掉哪一处，以及工作流按什么条件决定跳过这条补丁。行号取自 `/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树，HEAD `2c78fb2b07`）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）两棵未打补丁的检出，以及 run `48939417381` 的 `build-diagnostics` artifact 与 run `47167532813` 的构建日志。
+本文说明 CI run `48939417381` 在 16.1 部署目标下编译 626 基线树时，`WebAVSampleBufferListener.o` 报出的三条 `-Wunguarded-availability-new` 错误的来源，`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 七个文件二十六个 hunk 各自改掉哪一处，以及工作流按什么条件决定跳过这条补丁。行号取自 `/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树，HEAD `2c78fb2b07`）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）两棵未打补丁的检出，以及 run `48939417381` 的 `build-diagnostics` artifact 与 run `47167532813` 的构建日志。
 
 文中 `build.log` 的读数都可用下面三条命令复算，`B` 指 run `48939417381` 的 `build-diagnostics` artifact 解包后的日志：
 
@@ -158,19 +158,45 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 把 `MIN_REQUIRED` 置 `160100` 代入补丁的新条件，五支逐一为假：`PLATFORM(MAC)` 为假；`PLATFORM(IOS)` 为真但 `160100 >= 170000` 为假；`PLATFORM(APPLETV)`、`PLATFORM(WATCHOS)`、`PLATFORM(VISION)` 都为假。宏不定义，`HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 取假，第二条诊断消失，第 3 节列出的另外 10 处引用一并从编译集合中退出。
 
-## 6. 补丁的七个文件九个 hunk
+## 6. 补丁的七个文件二十六个 hunk
 
-`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 改七个文件、九个 hunk（`grep -c '^diff --git'` 得 7，`grep -c '^@@'` 得 9）。逐条：
+`patches/ios16-avsamplebuffer-video-renderer-gate.patch` 改七个文件、二十六个 hunk（`grep -c '^diff --git'` 得 7，`grep -c '^@@'` 得 26）。逐条：
 
 | 文件 | hunk | 改动 | 针对的错误 |
 | --- | --- | --- | --- |
-| `Source/WTF/wtf/PlatformHave.h` | `@@ -1540,3 +1540,13 @@` | 把无条件的 `#if !defined(...) && PLATFORM(COCOA)` 换成五平台的 `__*_OS_VERSION_MIN_REQUIRED` 条件 | 第二条 |
-| `Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h` | `@@ -33,1 +33,7 @@` | 在 `:33` 的声明两侧加 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN` / `_END` | 第一条 |
+| `Source/WTF/wtf/PlatformHave.h` | `@@ -1540,1 +1540,11 @@` | 把无条件的 `#if !defined(...) && PLATFORM(COCOA)` 换成五平台的 `__*_OS_VERSION_MIN_REQUIRED` 条件 | 第二条 |
+| `Source/WebCore/platform/graphics/cocoa/WebSampleBufferVideoRendering.h` | `@@ -32,0 +33,5 @@`、`@@ -33,0 +39,1 @@` | 在 `:33` 的声明前插四行中文注释与 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN`，在声明之后插 `_END` | 第一条 |
 | `Source/WebCore/platform/graphics/avfoundation/WebAVSampleBufferListener.mm` | `@@ -249,1 +249,5 @@` | 把 `[layer isReadyForDisplay]` 改成 `NO` 默认值加 `if (@available(iOS 17.4, *))` | 第三条 |
-| `Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm` | `@@ -447,1 +447,4 @@`、`@@ -457,1 +457,2 @@` | 用 `ALLOW_NEW_API_WITHOUT_GUARDS` 包住 `RetainPtr<AVVideoPerformanceMetrics>` 那个 lambda 的声明行与结尾 | 预防，未在 CI 出现 |
-| `Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm` | `@@ -455,1 +455,4 @@`、`@@ -1139,1 +1139,4 @@` | 用同样的宏包住两处 `[renderer videoPerformanceMetrics]` | 预防，未在 CI 出现 |
-| `Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h` | `@@ -341,3 +341,9 @@` | 用同样的宏包住 `RetainPtr<AVSampleBufferVideoRenderer>` 与 `Vector<RetainPtr<AVSampleBufferVideoRenderer>>` 两个成员声明 | 预防，未在 CI 出现 |
-| `Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.mm` | `@@ -1665,1 +1665,10 @@` | 把 `Ref<GenericPromise> promise = videoRenderer->changeRenderer(renderer);` 包进 `#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)`，宏为假时改用 `GenericPromise::createAndResolve()` | 预防，未在 CI 出现 |
+| `Source/WebCore/platform/graphics/avfoundation/objc/LocalSampleBufferDisplayLayer.mm` | `@@ -446,0 +447,3 @@`、`@@ -457,0 +461,1 @@` | 用 `ALLOW_NEW_API_WITHOUT_GUARDS` 包住 `RetainPtr<AVVideoPerformanceMetrics>` 那个 lambda 的声明行与结尾 | 预防，未在 CI 出现 |
+| `Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.h` | `@@ -94,3 +94,1 @@` | 删掉 `changeRenderer` 声明前后的 `#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 与 `#endif`，声明变成无条件 | 见下文「把 changeRenderer 移出宏门」 |
+| `Source/WebCore/platform/graphics/cocoa/VideoMediaSampleRenderer.mm` | 见下方分项 | 见下方分项 | 第一条、预防与运行时正确性 |
+| `Source/WebCore/platform/graphics/avfoundation/AudioVideoRendererAVFObjC.h` | `@@ -340,0 +341,3 @@`、`@@ -341,0 +345,1 @@`、`@@ -342,0 +347,1 @@`、`@@ -343,0 +349,1 @@` | 用同样的宏包住 `RetainPtr<AVSampleBufferVideoRenderer>` 与 `Vector<RetainPtr<AVSampleBufferVideoRenderer>>` 两个成员声明，两行中文注释加上两对起止标记 | 预防，未在 CI 出现 |
+
+`VideoMediaSampleRenderer.mm` 的十五个 hunk 分成四组：
+
+| hunk | 改动 |
+| --- | --- |
+| `@@ -82,0 +83,3 @@`、`@@ -85,2 +87,0 @@`、`@@ -87,0 +89,1 @@`、`@@ -89,0 +92,1 @@` | 改写 `isRendererThreadSafe`：删掉 `if (!renderering) return true;` 两行早退，两个宏分支各补一行 `UNUSED_PARAM(renderering);`，函数只按宏返回常量 |
+| `@@ -157,0 +161,1 @@`、`@@ -158,0 +163,2 @@`、`@@ -166,0 +173,1 @@`、`@@ -169,0 +177,6 @@`、`@@ -182,0 +196,1 @@`、`@@ -199,1 +213,5 @@`、`@@ -200,0 +219,1 @@` | 把 `#endif` 上移到 `videoRendererFor` 的闭括号之后，`changeRenderer` 因此无条件编译；函数体分成公共段与两段宏分叉 |
+| `@@ -454,0 +474,2 @@`、`@@ -455,0 +477,1 @@` | 用同样的宏包住 `[renderer videoPerformanceMetrics]` 那行点语法访问 | 预防，未在 CI 出现 |
+| `@@ -1138,0 +1161,2 @@`、`@@ -1139,0 +1164,1 @@` | 同上，包住 `RetainPtr metrics = [renderer videoPerformanceMetrics];` |
+
+`AudioVideoRendererAVFObjC.mm` 不在补丁的七个文件里。该文件里 `return videoRenderer->changeRenderer(renderer)->whenSettled(...)` 这一处调用保持 626 树原样，`changeRenderer` 被移出宏门之后它在宏为 0 时也能编译。
+
+### 把 changeRenderer 移出宏门
+
+626 树 `VideoMediaSampleRenderer.mm:148` 的 `#if HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 一直开到 `:200`，把 `videoRendererFor` 与 `changeRenderer` 两个函数一起罩住。宏为 0 时这段整体消失，而 `changeRenderer` 是把新渲染器交给监听器、并写入 `m_displayLayer` 的唯一位置，宏为 0 时它必须仍然存在。
+
+补丁的三步做法：
+
+1. `VideoMediaSampleRenderer.h:94` 前后那对 `#if` / `#endif` 删掉，声明无条件。
+2. `VideoMediaSampleRenderer.mm` 在 `videoRendererFor` 的闭括号之后（626 原 `:157`）补一个 `#endif`，宏只罩住 `videoRendererFor`。
+3. `changeRenderer` 的函数体保留公共段，把只属于一种宏形态的两段分叉出去：
+   - 判定段：宏 1 保留 `RetainPtr videoRenderer = videoRendererFor(renderer);` 与 `std::exchange(m_mainRenderer, videoRenderer) == videoRenderer`；宏 0 没有 `m_mainRenderer` 与 `m_renderer`，改为 `if (previousRenderer == renderer)`，因为 `renderer()` 那时读的就是 `m_displayLayer`。
+   - 尾部段：宏 1 保留原有的 `invokeAsync(dispatcher(), ...)` 整块；宏 0 直接返回 `GenericPromise::createAndResolve()`，因为 `m_rendererIsThreadSafe` 恒为 false，`dispatcher()` 是主线程派发器，接管在公共段已经同步完成。
+   - 公共段包含 `ALWAYS_LOG`、`assertIsMainThread()`、`previousRenderer` 的取值、监听器的 `stopObservingVideoRenderer` / `beginObservingVideoRenderer`、`m_displayLayer` 赋值，以及 `!isUsingDecompressionSession() && previousRenderer` 那对 `flush` / `stopRequestingMediaData`。
+
+`isRendererThreadSafe` 的改写与这条移出同时进行。626 原函数在宏分支之前先判 `if (!renderering) return true;`，于是以 nil 构造的对象在宏 0 下仍被记成线程安全，`dispatcher()` 返回 `queueSingleton()`；这时 `changeRenderer` 在主线程写 `m_displayLayer`，`decodedFrameAvailable` 又经 `rendererOrDisplayLayer()` 在工作队列上读它，两边跨线程读写同一个 `RetainPtr`，断言开启的构建还会撞上 `rendererOrDisplayLayer()` 里的 `assertIsMainThread()`。改写后结论只由宏决定，宏 0 下无论构造时传什么，`dispatcher()` 都是主线程派发器。
 
 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN` 的定义在 `Source/WTF/wtf/Compiler.h:543`：
 
@@ -183,22 +209,22 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 `:249` 改法保留语义：低版本上 `AVSampleBufferDisplayLayerReadyForDisplayDidChangeNotification` 不会到来，`NO` 不会让回调提前触发；17.4 及以上仍读真实值。这里用 `@available` 而不是宏，是因为该方法在无条件代码里，宏能压掉诊断但会让 16.1 真的发送该消息，`@available` 保住了运行时安全。
 
-`AudioVideoRendererAVFObjC.h` 的两行不在 `HAVE(...)` 里：`:48` 的 `OBJC_CLASS AVSampleBufferVideoRenderer;` 是前置声明，两个成员在 `:341` 与 `:343`。补丁作者判断模板实参点名该类型会触发诊断，本分支没有编译验证。
+`AudioVideoRendererAVFObjC.h` 的四个 hunk 落在 626 原 `:340`、`:341`、`:342`、`:343` 四行之后：`:341` 前面插两行中文注释与 `ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN`，`:341` 之后插 `_END`，`:343` 前面再插 `_BEGIN`，`:343` 之后插 `_END`。两行成员声明 `m_sampleBufferVideoRenderer` 与 `m_expiringSampleBufferVideoRenderers` 本身不动，`:48` 的 `OBJC_CLASS AVSampleBufferVideoRenderer;` 前置声明不在这四个 hunk 的范围内。补丁作者判断模板实参点名该类型会触发诊断，本分支没有编译验证。
 
-## 7. 未在 CI 出现的四处抑制没有编译读数
+## 7. 未在 CI 出现的抑制没有编译读数
 
 这是本补丁最需要说清的部分。该 run 的 `build.log` 里 `LocalSampleBufferDisplayLayer.o`、`VideoMediaSampleRenderer.o`、`AudioVideoRendererAVFObjC.o` 各出现 0 次，构建停在 `WebAVSampleBufferListener.o` 之前那批单元。所以：
 
-- `LocalSampleBufferDisplayLayer.mm:447` 的 lambda 返回类型是否真的报诊断，没有 CI 读数。
-- `VideoMediaSampleRenderer.mm:455`、`:1139` 是否真的报诊断，没有 CI 读数。
-- `AudioVideoRendererAVFObjC.h:341`、`:343` 是头文件，会被所有 include 它的单元带进来；`WebAVSampleBufferListener.mm` 的 include 链里是否包含它，本分支没有单独核对。
-- `AudioVideoRendererAVFObjC.mm:1665` 改的是运行时代码路径，不产生诊断抑制；`changeRenderer` 的声明在宏为假时不存在这一点由补丁注释断言，本分支没有编译读数。
+- `LocalSampleBufferDisplayLayer.mm` 的 lambda 返回类型（补丁在 626 原 `:446` 之后插三行、`:457` 之后插一行）是否真的报诊断，没有 CI 读数。
+- `VideoMediaSampleRenderer.mm` 的两处 `videoPerformanceMetrics` 点语法访问（补丁在 626 原 `:454` 之后插两行、`:455` 之后插一行，在 `:1138` 之后插两行、`:1139` 之后插一行）是否真的报诊断，没有 CI 读数。
+- `AudioVideoRendererAVFObjC.h` 的两处成员声明是头文件内容，会被所有 include 它的单元带进来；`WebAVSampleBufferListener.mm` 的 include 链里是否包含它，本分支没有单独核对。
+- `isRendererThreadSafe` 与 `changeRenderer` 那十一个 hunk 改的是运行时代码，不产生诊断抑制；宏为 0 时那两条 `return` 与两段分叉能否编译，本分支没有编译读数。
 
-这四处改动都没有 CI 编译读数，直接依据是补丁作者在别的分支上的判断。本分支能确认的是它们不会破坏编译：宏在 `Compiler.h` 已存在，`IGNORE_CLANG_WARNINGS_BEGIN` 的展开在 `Compiler.h` 里有既有用例。它们是否必要，要等补丁落到 626 树上跑一次完整构建才能有读数。
+这些改动都没有 CI 编译读数。本分支能确认的是它们不引入明显的编译错误：宏在 `Compiler.h` 已存在，`IGNORE_CLANG_WARNINGS_BEGIN` 的展开在 `Compiler.h` 里有既有用例，`isRendererThreadSafe` 的两种宏取值用预处理展开核对过（见第 8 节）。`changeRenderer` 的宏 0 形态只做过文本比对，它能否编译要等补丁落到 626 树上跑一次完整构建才能有读数。
 
 ## 8. 本分支的实测：判据、应用与叠加
 
-登记先于补丁本身：本分支的 `patches/` 里没有这条补丁（`ls patches/ | grep avsample` 为空），补丁由 M71 在另一条分支上创建。因此本分支能验证判据与 `case` 臂，不能验证编译效果。
+`main` 上已有 `ec354b1` 登记了这条补丁与工作流判据，工作流 `:1150` 的 `case` 臂与 `README.md:365` 的条目都在；本分支在其上追加四个补丁提交与两个文档同步提交，共六个提交，把补丁本体与本节的行号读数收进来。因此本分支能验证判据、两棵树上的应用结果与叠加后的行号，不能验证编译效果：CI 的 626 构建只跑到 `WebAVSampleBufferListener.o`。
 
 判据读的是未打补丁的树的守卫块，不是 ref 名。`.github/workflows/build-webkit.yml:631` 初始化 `ref_needs_avsamplebuffer_video_renderer_gate=0`，`:903-921` 计算它，`:967` 回显，`:1150-1165` 是失败分支的 `case` 臂，紧随 `ios16-vector-data-private-callers.patch` 的臂之后。awk 先找到 `#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1` 所在行，再向上找最近的 `#if`，把区间原样打印；块非空且不含 `__IPHONE_OS_VERSION_MAX_ALLOWED` 时置 1。
 
@@ -237,25 +263,36 @@ cd /home/real186/project/ipad-pro-m2/.tmp626 && git apply --check --unidiff-zero
 cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidiff-zero "$P"; echo "183 rc=$?"
 ```
 
-本分支的 `patches/` 里还没有这个文件，上面的 `<仓库根>` 指向 M71 分支上创建它的检出。
+`<仓库根>` 指本分支的检出，补丁就是它的 `patches/ios16-avsamplebuffer-video-renderer-gate.patch`。
 
-读数：`626 rc=0`、`183 rc=1`。18.3.1 树五处失败：`PlatformHave.h:1540`、`LocalSampleBufferDisplayLayer.mm:447`、`VideoMediaSampleRenderer.mm:455`，以及 `AudioVideoRendererAVFObjC.h` 与 `AudioVideoRendererAVFObjC.mm` 两个文件不存在（`find Source -name 'AudioVideoRenderer*'` 无命中）。两棵树执行后 `git status --porcelain | wc -l` 都是 0，`--check` 不落盘。
+读数：`626 rc=0`、`183 rc=1`。18.3.1 树四处失败：`PlatformHave.h:1540`（守卫块文本不同）、`AudioVideoRendererAVFObjC.h` 文件不存在（`find Source -name 'AudioVideoRenderer*'` 无命中）、`VideoMediaSampleRenderer.h:94`（该树没有 `changeRenderer` 声明）、`VideoMediaSampleRenderer.mm:85`（该树没有 `isRendererThreadSafe` 这个函数，`grep -rn isRendererThreadSafe Source/` 得 0）。余下三块通过：`WebAVSampleBufferListener.mm` 的块 #1 成功应用于 `:261`（偏移 12 行），`LocalSampleBufferDisplayLayer.mm` 与 `WebSampleBufferVideoRendering.h` 都没有报错。两棵树执行后 `git status --porcelain | wc -l` 都是 0，`--check` 不落盘。
 
-同一棵 626 树上还有 6 张补丁改到与本补丁重叠的文件：`ios16-cm-tagged-buffer-group-decode`（`VideoMediaSampleRenderer.mm`）、`ios16-cm-tagged-buffer-group-gate`、`ios16-corecrypto-curve25519-inline`、`ios16-platform-have-deployment-gates`（三者都改 `PlatformHave.h`）、`ios18-public-sdk-avplayerlayer-metrics`（`LocalSampleBufferDisplayLayer.mm`）、`ios18-public-sdk-videoperformancemetrics`（`VideoMediaSampleRenderer.mm`）。按字母序把含本补丁在内的 7 张全部应用，实测七条全部 `APPLIED`。叠加后 `VideoMediaSampleRenderer.mm` 的 `#if !PLATFORM(WATCHOS)` 仍在 `:454`，未被误改；`#if PLATFORM(WATCHOS) || PLATFORM(IOS_FAMILY)` 最终落在 `:1140`。
+同一棵 626 树上还有 6 张补丁改到与本补丁重叠的文件：`ios16-cm-tagged-buffer-group-decode`（`VideoMediaSampleRenderer.mm`）、`ios16-cm-tagged-buffer-group-gate`、`ios16-corecrypto-curve25519-inline`、`ios16-platform-have-deployment-gates`（三者都改 `PlatformHave.h`）、`ios18-public-sdk-avplayerlayer-metrics`（`LocalSampleBufferDisplayLayer.mm`）、`ios18-public-sdk-videoperformancemetrics`（`VideoMediaSampleRenderer.mm`）。按字母序把含本补丁在内的 7 张全部应用，实测七条全部成功（rc 都是 0），本补丁排第一。叠加后 `VideoMediaSampleRenderer.mm` 的 `#if !PLATFORM(WATCHOS)` 落在 `:473`，`#if PLATFORM(WATCHOS) || PLATFORM(IOS_FAMILY)` 落在 `:1159`。两个读数在只含 13 个补丁目标文件的副本上与 626 完整 `Source` 副本上一致。
 
-这个行号是两步推出来的。本补丁在 `:455` 把一行换成四行，把 626 树原来的 `:1135` 推到 `:1138`；`ios16-cm-tagged-buffer-group-decode` 的 `@@ -1038,6 +1038,7 @@` 与 `@@ -1062,6 +1063,7 @@` 两处各插一行，且都在该行之前，于是再推 2 行到 `:1140`。评审时读到的 `:1138` 是本补丁单独应用后的落点，两个数都对，区别在有没有叠加 `ios16-cm-tagged-buffer-group-decode`。
+`#if !PLATFORM(WATCHOS)` 从 626 原 `:454` 推到 `:473` 是本补丁自身的净增行数决定的。本补丁在 `VideoMediaSampleRenderer.mm` 上有 15 个 hunk，落在 `:454` 之前的 11 个分两组：`isRendererThreadSafe` 一带四个 hunk（`@@ -82,0 +83,3 @@` 净 +3、`@@ -85,2 +87,0 @@` 净 -2、`@@ -87,0 +89,1 @@` 与 `@@ -89,0 +92,1 @@` 各 +1）合计 +3；`changeRenderer` 一带七个 hunk（`@@ -157`、`@@ -158`、`@@ -166`、`@@ -169`、`@@ -182`、`@@ -199`、`@@ -200`）分别 +1、+2、+1、+6、+1、+4、+1，合计 +16。两组相加 19，`:454` 那一行本身因此被推到 `:473`；随后 `@@ -454,0 +474,2 @@` 与 `@@ -455,0 +477,1 @@` 在它之后插三行，不影响它自己。`:1135` 推到 `:1157` 同理，`:1135` 之前的 13 个 hunk 累计净增 22 行（上面 19 行再加 `:454` 与 `:455` 那两块的 3 行），`:1138` 与 `:1139` 两处在它之后，不改变它的位置。`ios16-cm-tagged-buffer-group-decode` 的 `@@ -1038,6 +1038,7 @@` 与 `@@ -1062,6 +1063,7 @@` 各插一行且都在 `:1135` 之前，于是再 +2 到 `:1159`，它自己的 `@@ -1182` 与 `@@ -1190` 两处在 `:1135` 之后。`ios18-public-sdk-videoperformancemetrics` 那一行零上下文替换不改变任何行位置。
 
-其中 `ios18-public-sdk-videoperformancemetrics.patch` 值得单独说明，因为它的 hunk 头是 `@@ -463,1 +463,1 @@`，而 `463` 是 18.3.1 树的行号：18.3.1 树 `VideoMediaSampleRenderer.mm` 有四处 `#if PLATFORM(WATCHOS)`，分别在 `:463`、`:474`、`:485`、`:496`；626 树同样的行只有一处，在 `:1135`，两棵树相差 672 行。626 树未打补丁时 `:463` 是 `if (!protectedThis)`，`++m_pendingSamplesCount;` 在 `:460`，本补丁在 `:455` 插入三行后才把它推到 `:463`。这条零上下文 hunk 在 626 树上因此既要偏移 672 行，又要被本补丁再推 3 行。
+其中 `ios18-public-sdk-videoperformancemetrics.patch` 值得单独说明，因为它的 hunk 头是 `@@ -463,1 +463,1 @@`，而 `463` 是 18.3.1 树的行号：18.3.1 树 `VideoMediaSampleRenderer.mm` 有四处 `#if PLATFORM(WATCHOS)`，分别在 `:463`、`:474`、`:485`、`:496`；626 树同样的行只有一处，在 `:1135`，两棵树相差 672 行。626 树未打补丁时 `:463` 是 `if (!protectedThis)`、`:460` 是 `++m_pendingSamplesCount;`，与 `#if PLATFORM(WATCHOS)` 无关；这正是零上下文 hunk 的风险所在：hunk 头指到的位置在这棵树上是一段不相干的代码，`git apply` 只能靠内容搜索往前找。本补丁在它之前的 13 个 hunk 合计净增 22 行，把 `:463` 推到 `:485`、`:460` 推到 `:482`，`:1135` 推到 `:1157`，三个落点与 hunk 头里的 463 都不重合。
 
 用 626 树该文件的副本做过三组对照（`git apply --check --unidiff-zero` 加实际应用），三组的 `--check` 都返回 0：
 
 | 变体 | 树里 `#if PLATFORM(WATCHOS)` 的处数与位置 | 实际落点 |
 | --- | --- | --- |
 | 未施加本补丁 | 1 处，`:1135` | `:1135` |
-| 施加本补丁（`:455` 后插入三行），不增同名行 | 1 处，`:1138` | `:1138` |
-| 施加本补丁，并在 `:701` 再放一处同名行 | 2 处，`:701` 与 `:1139` | `:701`（改错了，`:1139` 原处未动） |
+| 施加本补丁，不增同名行 | 1 处，`:1157` | `:1157` |
+| 施加本补丁，并在 `:701` 再放一处同名行 | 2 处，`:701` 与 `:1158` | `:701`（改错了，`:1158` 原处未动） |
 
-第三组是真实风险：`git apply` 先按 hunk 头行号找，找不到再逐行偏移搜索；搜索半径内一旦有多处同内容，它会命中离原行号最近的那一处。当前两棵树上 `#if PLATFORM(WATCHOS)` 的形态并不唯一（18.3.1 树四处，626 树一处 `:1135` 加 `:454` 的 `#if !PLATFORM(WATCHOS)`），实际应用落在正确位置是因为搜索半径内没有第二处逐字相同的 `#if PLATFORM(WATCHOS)`。只要以后 626 树里出现第二处，或这条零上下文 hunk 的行号被别的补丁改到更靠近错误位置，它就会静默改错行而不报错。修法是给 `ios18-public-sdk-videoperformancemetrics.patch` 加有效上下文，或在应用循环里让这两条补丁互斥；本分支不改 `patches/`。
+第二行的 `:1157` 是本补丁单独应用后的落点，`:1159` 是再叠加 `ios16-cm-tagged-buffer-group-decode` 后的落点，两个数都对，区别在有没有叠那张补丁。第三组首先是实测：在副本的 `:701` 插入一行逐字相同的 `#if PLATFORM(WATCHOS)` 后再应用，`git apply` 报「块 #1 成功应用于 701（偏移 238 行）」，把 `:701` 那行改成了 `#if PLATFORM(WATCHOS) || PLATFORM(IOS_FAMILY)`，`:1158` 那一处原样未动。
+
+第三组是真实风险：`git apply` 先按 hunk 头行号找，找不到再逐行偏移搜索；搜索半径内一旦有多处同内容，它会命中离原行号最近的那一处。当前两棵树上 `#if PLATFORM(WATCHOS)` 的形态并不唯一（18.3.1 树四处，626 树一处 `:1135` 加 `:454` 的 `#if !PLATFORM(WATCHOS)`），实际应用落在正确位置是因为搜索半径内没有第二处逐字相同的 `#if PLATFORM(WATCHOS)`。只要以后 626 树里出现第二处，或这条零上下文 hunk 的行号被别的补丁改到更靠近错误位置，它就会静默改错行而不报错。修法是给 `ios18-public-sdk-videoperformancemetrics.patch` 加有效上下文，或在应用循环里让这两条补丁互斥；这两处都不在本分支的修改范围内。
+
+预处理层面另有一项读数。把补丁应用后的 `isRendererThreadSafe` 单独抽出，用 `clang -E -P`（`Debian clang version 23.1.7`）在两种宏取值下展开，`HAVE(x)` 直接给定 1 与 0，`UNUSED_PARAM(x)` 展开为 `((void)(x))`：
+
+```bash
+{ echo '#define HAVE(x) 1'; echo '#define UNUSED_PARAM(x) ((void)(x))'; cat a.mm; } > t1.mm
+clang -E -P t1.mm    # ((void)(renderering)); return true;
+```
+
+宏为 0 时同一段展开成 `((void)(renderering)); return false;`。补丁删掉的两行早退（`if (!renderering)` 与 `return true;`）在应用后的文件里已不存在，所以结论与构造时传入的对象无关。这项读数覆盖 `isRendererThreadSafe` 的一个函数；`changeRenderer` 的宏 0 分支只做过文本比对，没有编译。
 
 ## 9. README 与索引
 
