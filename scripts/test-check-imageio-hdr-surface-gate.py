@@ -28,14 +28,21 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "check-imageio-hdr-surface-gate.py"
 
-# The patched shape: the HDR surface sits at a 26.0 deployment target, the two CGImageSource entry
-# points at the 17.0 one 18.3.1 uses for them.
+# The patched shape: the HDR display surface sits at a 26.0 deployment target, HAVE_SUPPORT_HDR_DISPLAY
+# at the 18.0 one kIOSurfaceContentHeadroom was introduced at, and the two CGImageSource entry points
+# at the 17.0 one 18.3.1 uses for them.
 PLATFORM_HAVE = """\
 #pragma once
 
 #define WTF_PLATFORM_GUARD_AGAINST_INDIRECT_INCLUSION 1
 #define HAVE(x) (defined HAVE_##x && HAVE_##x)
 #define PLATFORM(x) (defined WTF_PLATFORM_##x && WTF_PLATFORM_##x)
+
+#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \\
+    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000) \\
+    || PLATFORM(VISION)
+#define HAVE_SUPPORT_HDR_DISPLAY 1
+#endif
 
 #if !defined(HAVE_SUPPORT_HDR_DISPLAY_APIS) \\
     && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \\
@@ -74,6 +81,10 @@ OPEN_PLATFORM_HAVE = """\
     || PLATFORM(IOS) \\
     || PLATFORM(VISION))
 #define HAVE_SUPPORT_HDR_DISPLAY_APIS 1
+#endif
+
+#if PLATFORM(MAC) || PLATFORM(IOS) || PLATFORM(MACCATALYST) || PLATFORM(VISION)
+#define HAVE_SUPPORT_HDR_DISPLAY 1
 #endif
 """
 
@@ -200,6 +211,21 @@ def main() -> int:
     case("the unpatched header fails the plain run at 16.1",
          HEADER + "}\n", 1, "FAIL iOS 16.1: HAVE_SUPPORT_HDR_DISPLAY_APIS is 1, expected 0",
          None, OPEN_PLATFORM_HAVE)
+
+    # HAVE_SUPPORT_HDR_DISPLAY. The 626 block tests the platform alone, so the unpatched shape must
+    # report at 16.1 in the plain run and as needing the patch in --needs-gate. The two macCatalyst
+    # cases pin the 18.0 clause there: a rewrite that dropped macCatalyst from the condition would
+    # answer 0 at 18.0 and fail the patched-shape case above.
+    case("the unpatched header fails the plain run for HAVE_SUPPORT_HDR_DISPLAY at 16.1",
+         HEADER + "}\n", 1, "FAIL iOS 16.1 display: HAVE_SUPPORT_HDR_DISPLAY is 1, expected 0",
+         None, OPEN_PLATFORM_HAVE)
+    case("--needs-gate reports the unpatched display macro as needing the patch",
+         HEADER + "}\n", 0, "needed: iOS 16.1 display: HAVE_SUPPORT_HDR_DISPLAY is 1, expected 0",
+         None, OPEN_PLATFORM_HAVE, "--needs-gate")
+    case("a macCatalyst 18.0 build opens the display macro",
+         HEADER + "}\n", 0, "ok   macCatalyst 18.0 display: HAVE_SUPPORT_HDR_DISPLAY is 1", None, PLATFORM_HAVE)
+    case("an iOS 17.5 build keeps the display macro off",
+         HEADER + "}\n", 0, "ok   iOS 17.5 display: HAVE_SUPPORT_HDR_DISPLAY is 0", None, PLATFORM_HAVE)
 
     # A tree with no gate macro at all is the 18.3.1 shape: SKIP in plain mode, 3 for --needs-gate.
     no_macro = "#pragma once\n"

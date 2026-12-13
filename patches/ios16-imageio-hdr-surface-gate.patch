@@ -1,8 +1,24 @@
 diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
-index 9e37a33..4c552d6 100644
+index 9e37a33..1c101a4 100644
 --- a/Source/WTF/wtf/PlatformHave.h
 +++ b/Source/WTF/wtf/PlatformHave.h
-@@ -1846,13 +1846,44 @@
+@@ -1651,7 +1651,14 @@
+ #define HAVE_PDFSELECTION_ENUMERATE_RECTS_AND_TRANSFORMS 1
+ #endif
+ 
+-#if PLATFORM(MAC) || PLATFORM(IOS) || PLATFORM(MACCATALYST) || PLATFORM(VISION)
++/* The block in the 626 tree tests the platform alone, so every iOS build defined this macro and a
++   16.1 target compiled IOSurfaceSPI.h's kIOSurfaceContentHeadroom declaration. IOSurface.partial.sdkdb
++   records that symbol introduced in iOS 18, and the 16.2 SDK's IOSurface.tbd exports it nowhere, so
++   the iOS and macCatalyst arms gain the 18.0 test. macOS keeps the 26.0 term its neighbouring block
++   already uses; visionOS keeps the answer upstream gave it. */
++#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000) \
++    || PLATFORM(VISION)
+ #define HAVE_SUPPORT_HDR_DISPLAY 1
+ #endif
+ 
+@@ -1846,13 +1853,44 @@
  #define HAVE_WK_SECURE_CODING_NSURLCREDENTIAL 1
  #endif
  
@@ -70,10 +86,10 @@ index 2ec059e..98334d0 100644
  cleanup = "rdar://175714562"
  symbols = [
 diff --git a/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h b/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h
-index 4d7fe3d..1465b4c 100644
+index 4d7fe3d..a15d113 100644
 --- a/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h
 +++ b/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h
-@@ -50,30 +50,83 @@ typedef CF_CLOSED_ENUM(uint32_t, CGImageHDRTarget)
+@@ -50,30 +50,84 @@ typedef CF_CLOSED_ENUM(uint32_t, CGImageHDRTarget)
  
  typedef struct CF_BRIDGED_TYPE(id) __CVBuffer* CVPixelBufferRef;
  
@@ -103,8 +119,9 @@ index 4d7fe3d..1465b4c 100644
 +   The last two arrive in iOS 17.0 and the macOS 14.0 equivalent, so they carry the macro
 +   PlatformHave.h gains for each of them, which is the condition 18.3.1 uses for the same two names.
 +
-+   The HDR display surface reads seven more names that the same system lacks, all declared by the SDK
-+   headers rather than here: CGImageGetContentHeadroom (NativeImageCG.cpp:289,
++   The HDR display surface reads seven more names that the same system lacks. None of the seven is
++   declared here, none appears in a header under the 16.2 SDK, and neither the 16.2 ImageIO.tbd nor
++   its CoreGraphics.tbd exports one of them: CGImageGetContentHeadroom (NativeImageCG.cpp:289,
 +   Source/WebKit/UIProcess/API/Cocoa/_WKThumbnailView.mm:248), CGImageCreateWithContentHeadroom
 +   (ShareableBitmapCG.mm:249), CGContextSetContentToneMappingInfo (GraphicsContextCG.cpp:344, :449),
 +   CGContextGetEDRTargetHeadroom (GraphicsContextCG.cpp:402), CGContextSetEDRTargetHeadroom
@@ -158,7 +175,7 @@ index 4d7fe3d..1465b4c 100644
  IMAGEIO_EXTERN uint16_t CGImageGetContentAverageLightLevelNits(CGImageRef);
  
  IMAGEIO_EXTERN CFDictionaryRef CGImageSourceCopyAuxiliaryDataInfoAtIndexWithOptions(CGImageSourceRef, size_t index, CFStringRef auxiliaryDataType, CFDictionaryRef options);
-@@ -82,9 +135,10 @@ IMAGEIO_EXTERN OSStatus CGImageApplyHDRGainMap(CVPixelBufferRef inputImage, CVPi
+@@ -82,9 +136,10 @@ IMAGEIO_EXTERN OSStatus CGImageApplyHDRGainMap(CVPixelBufferRef inputImage, CVPi
  
  IMAGEIO_EXTERN CGFloat CGImageGetHDRGainMapHeadroom(CGImageMetadataRef gainMapMetadata, CFDictionaryRef options);
  

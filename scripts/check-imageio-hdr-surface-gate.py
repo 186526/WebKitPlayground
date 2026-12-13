@@ -7,18 +7,22 @@ no build setting in Configurations/, Source/**.xcconfig or Tools/ passes -DIMAGE
 name behind it is a strong dyld import: a missing one stops the load instead of reading as null.
 
 The 626 tree reads 23 names that the 16.1 system does not export. Sixteen of them come from
-Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h; the other seven are declared by the SDK's own CoreGraphics
-and ImageIO headers and are called from WebCore. Each was measured absent on iPad14,4 (iPadOS 16.1,
+Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h; the other seven appear in no header of the local 16.2 SDK
+and in no local tbd, and are called from WebCore. Each was measured absent on iPad14,4 (iPadOS 16.1,
 20B82) by dlsym against the loaded handle, and independently from the iPhoneOS16.2.sdk ImageIO.tbd and
 CoreGraphics.tbd export lists, which agree name for name. The four IMAGEIO_EXTERN names that 16.2 does
 export -- kCGImageAuxiliaryDataInfoMetadata, CGImageSourceGetTypeWithData, CGImageSourceSetAllowableTypes
 and CGImageCreateFromIOSurface -- are not in the list and stay bare.
 
-Two things make those names reachable on a 16.1 build:
+Three things make those names reachable on a 16.1 build:
 
   * Source/WTF/wtf/PlatformHave.h defines HAVE_SUPPORT_HDR_DISPLAY_APIS for every PLATFORM(IOS) build
     with no deployment-target test, and 31 sites treat that macro as the gate for the HDR display
     surface. A 16.1 target therefore compiles them.
+  * The same header defines HAVE_SUPPORT_HDR_DISPLAY from the platform list alone. It guards the
+    kIOSurfaceContentHeadroom declaration in WTF/wtf/spi/cocoa/IOSurfaceSPI.h, which
+    IOSurface.partial.sdkdb records at introduced 18 and the 16.2 IOSurface.tbd does not export, and
+    IOSurface.mm and CVPixelBufferUtilities.cpp read it.
   * Source/WebCore/platform/graphics/cocoa/ShareableGainMap.cpp sits inside `#if PLATFORM(COCOA)`
     alone and is listed in WebCore/SourcesCocoa.txt, so it compiles with no availability test at
     all. It does not exist in the 18.3.1 tree, so there is no upstream gate to copy for it.
@@ -62,10 +66,11 @@ import tempfile
 from pathlib import Path
 
 HDR_MACRO = "HAVE_SUPPORT_HDR_DISPLAY_APIS"
+DISPLAY_MACRO = "HAVE_SUPPORT_HDR_DISPLAY"
 DISABLE_MACRO = "HAVE_CGIMAGESOURCE_DISABLE_HARDWARE_DECODING"
 ENABLE_MACRO = "HAVE_CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING"
 HEADROOM_MACRO = "HAVE_CGIMAGE_GET_CONTENT_HEADROOM"
-GATE_MACROS = (HDR_MACRO, DISABLE_MACRO, ENABLE_MACRO, HEADROOM_MACRO)
+GATE_MACROS = (HDR_MACRO, DISPLAY_MACRO, DISABLE_MACRO, ENABLE_MACRO, HEADROOM_MACRO)
 
 # --needs-gate's three answers. NOT_NEEDED is distinct from 1 so that a parse failure cannot be
 # mistaken for a skip.
@@ -74,10 +79,9 @@ CANNOT_TELL = 1
 NOT_NEEDED = 3
 
 # The 23 names the 16.1 system lacks. Sixteen are declared in ImageIOSPI.h and are listed in the
-# order it declares them; the last seven are declared by the SDK's CoreGraphics and ImageIO headers
-# and are called from WebCore. Each is absent from both the 16.1 device and the iPhoneOS16.2.sdk
-# ImageIO.tbd / CoreGraphics.tbd, and the four IMAGEIO_EXTERN names that 16.2 does export are not
-# here.
+# order it declares them; the last seven are not declared by ImageIOSPI.h, appear in no header under
+# the local 16.2 SDK, and are absent from both the 16.2 ImageIO.tbd and CoreGraphics.tbd. Each is
+# called from WebCore, and the seven IMAGEIO_EXTERN names that 16.2 does export are not here.
 ABSENT_NAMES: tuple[str, ...] = (
     "CGImageSourceDisableHardwareDecoding",
     "CGImageSourceEnableRestrictedDecoding",
@@ -123,6 +127,32 @@ NAME_GUARDS["CGImageGetContentHeadroom"] = (HDR_MACRO, HEADROOM_MACRO)
 CASES: tuple[tuple[str, str, dict[str, str], str], ...] = (
     ("iOS 16.1", HDR_MACRO, {"WTF_PLATFORM_IOS": "1", "WTF_PLATFORM_IOS_FAMILY": "1",
                              "WTF_PLATFORM_COCOA": "1", "__IPHONE_OS_VERSION_MIN_REQUIRED": "160100"}, "0"),
+    # HAVE_SUPPORT_HDR_DISPLAY reaches kIOSurfaceContentHeadroom, which IOSurface.partial.sdkdb records
+    # at introduced 18 and the 16.2 IOSurface.tbd does not export. The new clause is 18.0 rather than
+    # 26.0 for that reason, and it names macCatalyst, which the older bare list also named: the two
+    # macCatalyst cases below pin that widening rather than leaving it to the iOS cases.
+    ("iOS 16.1 display", DISPLAY_MACRO, {"WTF_PLATFORM_IOS": "1", "WTF_PLATFORM_IOS_FAMILY": "1",
+                                         "WTF_PLATFORM_COCOA": "1", "__IPHONE_OS_VERSION_MIN_REQUIRED": "160100"}, "0"),
+    ("iOS 17.5 display", DISPLAY_MACRO, {"WTF_PLATFORM_IOS": "1", "WTF_PLATFORM_IOS_FAMILY": "1",
+                                         "WTF_PLATFORM_COCOA": "1", "__IPHONE_OS_VERSION_MIN_REQUIRED": "170500"}, "0"),
+    ("iOS 18.0 display", DISPLAY_MACRO, {"WTF_PLATFORM_IOS": "1", "WTF_PLATFORM_IOS_FAMILY": "1",
+                                         "WTF_PLATFORM_COCOA": "1", "__IPHONE_OS_VERSION_MIN_REQUIRED": "180000"}, "1"),
+    ("macCatalyst 16.1 display", DISPLAY_MACRO, {"WTF_PLATFORM_MACCATALYST": "1",
+                                                 "WTF_PLATFORM_IOS_FAMILY": "1", "WTF_PLATFORM_COCOA": "1",
+                                                 "__IPHONE_OS_VERSION_MIN_REQUIRED": "160100"}, "0"),
+    ("macCatalyst 18.0 display", DISPLAY_MACRO, {"WTF_PLATFORM_MACCATALYST": "1",
+                                                 "WTF_PLATFORM_IOS_FAMILY": "1", "WTF_PLATFORM_COCOA": "1",
+                                                 "__IPHONE_OS_VERSION_MIN_REQUIRED": "180000"}, "1"),
+    ("macOS 15 display", DISPLAY_MACRO, {"WTF_PLATFORM_MAC": "1", "WTF_PLATFORM_COCOA": "1",
+                                         "__MAC_OS_X_VERSION_MIN_REQUIRED": "150000"}, "0"),
+    ("macOS 26 display", DISPLAY_MACRO, {"WTF_PLATFORM_MAC": "1", "WTF_PLATFORM_COCOA": "1",
+                                         "__MAC_OS_X_VERSION_MIN_REQUIRED": "260000"}, "1"),
+    ("visionOS 1.0 display", DISPLAY_MACRO, {"WTF_PLATFORM_VISION": "1", "WTF_PLATFORM_IOS_FAMILY": "1",
+                                             "WTF_PLATFORM_COCOA": "1",
+                                             "__VISION_OS_VERSION_MIN_REQUIRED": "100000"}, "1"),
+    ("visionOS 26.0 display", DISPLAY_MACRO, {"WTF_PLATFORM_VISION": "1", "WTF_PLATFORM_IOS_FAMILY": "1",
+                                              "WTF_PLATFORM_COCOA": "1",
+                                              "__VISION_OS_VERSION_MIN_REQUIRED": "260000"}, "1"),
     ("iOS 17.0", HDR_MACRO, {"WTF_PLATFORM_IOS": "1", "WTF_PLATFORM_IOS_FAMILY": "1",
                              "WTF_PLATFORM_COCOA": "1", "__IPHONE_OS_VERSION_MIN_REQUIRED": "170000"}, "0"),
     ("iOS 18.4", HDR_MACRO, {"WTF_PLATFORM_IOS": "1", "WTF_PLATFORM_IOS_FAMILY": "1",

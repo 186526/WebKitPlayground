@@ -1,6 +1,6 @@
 # 626 树把 23 个 16.1 系统不导出的 ImageIO 与 CoreGraphics 名字编进产物，以及给 HDR 显示面加部署目标门的补丁
 
-`patches/ios16-imageio-hdr-surface-gate.patch` 把 `Source/WTF/wtf/PlatformHave.h` 的 `HAVE_SUPPORT_HDR_DISPLAY_APIS` 从「所有 iOS 构建都为 1」改成「部署目标到 26.0 才为 1」，给 `HAVE_SUPPORT_HDR_DISPLAY` 加同样一行测试，为两个 `CGImageSource` 入口点各补一个 17.0 的宏，并为 `CGImageGetContentHeadroom` 单独补一个 18.0 的宏。本文记录这 23 个名字为什么在 16.1 上会让进程在 dyld 阶段终止、哪些名字落在同一个宏下、清单位为什么是 23 而不是 15、SPI 审计白名单为什么必须跟着改，以及工作流按什么条件跳过这条补丁。
+`patches/ios16-imageio-hdr-surface-gate.patch` 给 `Source/WTF/wtf/PlatformHave.h` 的两个宏各加一条部署目标条款：`HAVE_SUPPORT_HDR_DISPLAY_APIS` 的 iOS 臂改为部署目标到 26.0 才为 1，`HAVE_SUPPORT_HDR_DISPLAY` 的 iOS 与 macCatalyst 臂改为部署目标到 18.0 才为 1，为两个 `CGImageSource` 入口点各补一个 17.0 的宏，并为 `CGImageGetContentHeadroom` 单独补一个 18.0 的宏。本文记录这 23 个名字为什么在 16.1 上会让进程在 dyld 阶段终止、哪些名字落在同一个宏下、清单位为什么是 23 而不是 15、SPI 审计白名单为什么必须跟着改，以及工作流按什么条件跳过这条补丁。
 
 行号取自两棵未打补丁的检出：`/home/real186/project/ipad-pro-m2/.tmp/wk626`（下称 626 树）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）。
 
@@ -27,7 +27,9 @@
 
 第一个宏没有任何版本测试，四个平台全部无条件为 1。第二个只有 macOS 分支带 `260000` 测试，iOS 与 visionOS 无条件为 1。一个 16.1 部署目标、用 26.x SDK 编译的 iOS 构建，两个宏都成立，因此整个 HDR 显示面进入编译单元。
 
-整树 `HAVE(SUPPORT_HDR_DISPLAY)` 出现 175 处、`HAVE(SUPPORT_HDR_DISPLAY_APIS)` 出现 31 处。哪一处读取仍需单独加门，答案只有一处：`Source/WebCore/platform/graphics/cg/NativeImageCG.cpp:289`。它写的是 `#if HAVE(SUPPORT_HDR_DISPLAY)`，虽然补丁给这个宏也加了部署目标测试，同一天里 `_WKThumbnailView.mm:248` 的同一调用在 `HAVE(SUPPORT_HDR_DISPLAY_APIS)` 内、由另一条臂覆盖，两处读的宏不同，所以 `NativeImageCG.cpp:289` 单独改挂 `HAVE(CGIMAGE_GET_CONTENT_HEADROOM)`，理由见第 4 节。
+整树 `HAVE(SUPPORT_HDR_DISPLAY)` 出现 175 处、`HAVE(SUPPORT_HDR_DISPLAY_APIS)` 出现 31 处。补丁给两个宏各加一条部署目标条款，所以这两处宏关闭后，落在它们内部的读取全部退出编译。`Source/WebCore/platform/graphics/cg/NativeImageCG.cpp:289` 的 `CGImageGetContentHeadroom` 读取原本挂在 `HAVE(SUPPORT_HDR_DISPLAY)` 下，那个宏的门槛改成 18.0 之后它在 16.1 上已经不可达；`_WKThumbnailView.mm:248` 的同一调用在 `HAVE(SUPPORT_HDR_DISPLAY_APIS)` 内，同样由 26.0 条款关掉。补丁仍然把前者改挂到自己的 `HAVE(CGIMAGE_GET_CONTENT_HEADROOM)`，理由是让这处读取带着它真正要求的那个名字，见 4.3。
+
+`HAVE_SUPPORT_HDR_DISPLAY` 之所以也要加门，是因为它守着一个 16.1 缺失的符号：`Source/WTF/wtf/spi/cocoa/IOSurfaceSPI.h:76-78` 在 `#if HAVE(SUPPORT_HDR_DISPLAY)` 下声明 `extern const CFStringRef kIOSurfaceContentHeadroom;`，`Source/WebCore/platform/graphics/cocoa/IOSurface.mm:955`、`:966` 与同目录 `CVPixelBufferUtilities.cpp:59` 读它。`WebKitLibraries/SDKDBs/iphoneos/IOSurface.partial.sdkdb` 把 `kIOSurfaceContentHeadroom` 记为 `introduced 18`，`iPhoneOS16.2.sdk` 的 `IOSurface.tbd` 不导出任何 ContentHeadroom 符号，设备上 `dlsym` 对已加载的 `IOSurface` 句柄探测该名字返回 `MISSING`，同一轮探测里 `kIOSurfaceColorSpace`、`kIOSurfaceWidth`、`IOSurfaceSetValue`、`IOSurfaceCopyValue` 四个对照全部 `PRESENT`。18.3.1 树既不定义 `HAVE_SUPPORT_HDR_DISPLAY`，也不声明这个名字，所以加门是向老树靠拢。
 
 ## 2. `IMAGEIO_EXTERN` 展开成强 dyld 导入
 
@@ -73,7 +75,7 @@
 
 `CGImageCreateFromIOSurface` 在 16.2 tbd 里有导出，但这个理由不足以让它留在原处：它唯一的调用点 `ShareableGainMap.cpp:178` 在 `#if HAVE(SUPPORT_HDR_DISPLAY_APIS)` 内，16.1 不编译那个函数体，imports 表里因此没有它，SPI 审计会报未使用。所以它跟着其余 11 名一起进门。
 
-另外 7 个缺失名字不由 `ImageIOSPI.h` 声明，而是由 SDK 的 CoreGraphics 与 ImageIO 头文件声明，被 WebCore 调用：
+另外 7 个缺失名字不由 `ImageIOSPI.h` 声明，也不出现在本机 16.2 SDK 的任何头文件里，16.2 的 `ImageIO.tbd` 与 `CoreGraphics.tbd` 同样一个都不导出。它们的名字与调用点来自 WebCore 的编译单元：
 
 | 名字 | 调用点 | 引入版本 |
 | --- | --- | --- |
@@ -87,13 +89,15 @@
 
 16 + 7 = 23。这是本文与补丁注释里 23 的口径，也是工作流注释里的数字。
 
-## 4. 门槛与三个新宏
+## 4. 两个已有宏的门槛与三个新宏
 
 ### 4.1 `HAVE_SUPPORT_HDR_DISPLAY_APIS` 与 `HAVE_SUPPORT_HDR_DISPLAY`
 
-两个宏的 iOS 臂各加 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 260000`。macOS 的 `260000` 是上游原有写法，不改。visionOS 臂保持上游形态：那块从没有版本测试，visionOS 1.0 起就配 HDR 屏，本机没有数据支持收窄它，补丁不动它。
+`HAVE_SUPPORT_HDR_DISPLAY_APIS` 的 iOS 臂加 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 260000`，macOS 的 `260000` 是上游原有写法，不改。`HAVE_SUPPORT_HDR_DISPLAY` 换成 `(PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000) || PLATFORM(VISION)`：macOS 用 26.0，iOS 与 macCatalyst 用 18.0。两个块都保留 visionOS 原文的答案，那一块从没有版本测试，visionOS 1.0 起就配 HDR 屏，本机没有数据支持收窄它。
 
 26.0 的依据在 626 树的 SDKDB 里：`QuartzCore.partial.sdkdb` 把 `contentsHeadroom` 与 `preferredDynamicRange` 记在 26，`UIKitCore.partial.sdkdb` 把 `UITraitHDRHeadroomUsageLimit` 与 `hdrHeadroomUsageLimit` 记在 26，与 macOS 臂已有的 `260000` 一致。
+
+18.0 的依据是 `HAVE_SUPPORT_HDR_DISPLAY` 守着的那个符号：`IOSurface.partial.sdkdb` 把 `_kIOSurfaceContentHeadroom` 记为 `introduced 18`，16.2 的 `IOSurface.tbd` 不导出它；同一代 CoreGraphics 的 `CoreGraphics.partial.sdkdb` 把 `CGImageGetContentHeadroom`、`CGImageCreateWithContentHeadroom`、`CGContextGetEDRTargetHeadroom`、`CGContextSetEDRTargetHeadroom` 一并记在 18。门槛定在 18.0 而不是 26.0，正是因为这四个名字和 `kIOSurfaceContentHeadroom` 都在 18 就有，16.2 的 tbd 一个都不导出。
 
 ### 4.2 两个 `CGImageSource` 入口点：17.0
 
@@ -103,9 +107,9 @@
 
 ### 4.3 `CGImageGetContentHeadroom`：18.0，单独一个宏
 
-`NativeImageCG.cpp:289` 的读取原先挂 `HAVE(SUPPORT_HDR_DISPLAY)`。补丁给它单独一个 `HAVE_CGIMAGE_GET_CONTENT_HEADROOM`，条件写成显式的平台与版本组合，而不是引用 `HAVE(SUPPORT_HDR_DISPLAY_APIS)`：这样这段读起来与相邻块同形，也不依赖两个宏在本文件里的先后顺序。macOS 沿用 26.0，iOS 与 macCatalyst 用 18.0，visionOS 保留自己块的答案。
+`NativeImageCG.cpp:289` 的读取原先挂 `HAVE(SUPPORT_HDR_DISPLAY)`。补丁给它单独一个 `HAVE_CGIMAGE_GET_CONTENT_HEADROOM`，条件写成显式的平台与版本组合，而不是引用 `HAVE_SUPPORT_HDR_DISPLAY_APIS`：这样这段读起来与相邻块同形，也不依赖两个宏在本文件里的先后顺序。macOS 沿用 26.0，iOS 与 macCatalyst 用 18.0，visionOS 保留自己块的答案。
 
-18.0 的依据是 `CoreGraphics.partial.sdkdb` 记录 `CGImageGetContentHeadroom` 的 `introduced` 为 18，与 `CGImageCreateWithContentHeadroom`、`CGContextGetEDRTargetHeadroom`、`CGContextSetEDRTargetHeadroom` 同代；`iPhoneOS16.2.sdk` 的 `CoreGraphics.tbd` 四个都不导出。
+`CoreGraphics.partial.sdkdb` 记录 `CGImageGetContentHeadroom` 的 `introduced` 为 18，与 `CGImageCreateWithContentHeadroom`、`CGContextGetEDRTargetHeadroom`、`CGContextSetEDRTargetHeadroom` 同代；`iPhoneOS16.2.sdk` 的 `CoreGraphics.tbd` 四个都不导出。本次补丁之后，这个宏的条件与 `HAVE_SUPPORT_HDR_DISPLAY` 逐项相同，所以它不改变任何平台上的答案，16.1 上的可达性由显示面宏的 18.0 条款单独就能保证。保留它的原因是这处读取读的是一个 CoreGraphics 名字，而它所在的宏描述的是整块 HDR 显示面；两个阈值今后若分开调整，读取跟着自己的名字走，不会因为显示面的门槛变化而被顺带打开或关闭。
 
 ### 4.4 函数外壳不能整个挂宏
 
@@ -134,7 +138,7 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 ## 6. 补丁的十个段落
 
-顺序是 `PlatformHave.h`、`AllowedSPI.toml`、`ImageIOSPI.h`、`ImageDecoderCG.cpp`、`NativeImageCG.cpp`、`ShareableBitmapCG.mm`、`ShareableGainMap.cpp`、`AllowedSPI-legacy.toml`、`WebPage.cpp`、`WebProcessCocoa.mm`，共十个 `diff --git` 段、307 行。
+顺序是 `PlatformHave.h`、`AllowedSPI.toml`、`ImageIOSPI.h`、`ImageDecoderCG.cpp`、`NativeImageCG.cpp`、`ShareableBitmapCG.mm`、`ShareableGainMap.cpp`、`AllowedSPI-legacy.toml`、`WebPage.cpp`、`WebProcessCocoa.mm`，共十个 `diff --git` 段、323 行。
 
 `ImageIOSPI.h` 的开头注释同时重写：原文写「Nine of the constants and six of the entry points」（即 15），这个数字对应的是「缺失的声明」，不是「缺失的全部名字」。新注释逐个列出 16 个 ImageIO 名与 7 个 CoreGraphics 名，每个带调用点行号，并说明 23 与 15 的关系。
 
@@ -142,7 +146,7 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 `scripts/check-imageio-hdr-surface-gate.py` 做两件事，对应两个独立的失效方向。
 
-**第一件：宏的版本语义。** 锚定 `#define <宏>`，把它上面那一整段 `#if` 连同定义一起取出（`extract_block()`），用 clang `-E -P` 加固定前导逐平台求值（`evaluate_block()`）。四个宏各一组用例：`HAVE_SUPPORT_HDR_DISPLAY_APIS` 十一条（iOS 16.1/17.0/18.4/25.0 期望 0、26.0 期望 1；macCatalyst 16.1 与 26.0 期望 0；macOS 15 期望 0、26 期望 1；visionOS 1.0 与 26.0 期望 1）、两个 `CGImageSource` 宏各四条、`HAVE_CGIMAGE_GET_CONTENT_HEADROOM` 五条（iOS 16.1/17.5 期望 0、18.0 期望 1；macOS 15 期望 0、26 期望 1）。
+**第一件：宏的版本语义。** 锚定 `#define <宏>`，把它上面那一整段 `#if` 连同定义一起取出（`extract_block()`），用 clang `-E -P` 加固定前导逐平台求值（`evaluate_block()`），五个宏共 31 条用例。`HAVE_SUPPORT_HDR_DISPLAY_APIS` 十一条（iOS 16.1/17.0/18.4/25.0 期望 0、26.0 期望 1；macCatalyst 16.1 与 26.0 期望 0；macOS 15 期望 0、26 期望 1；visionOS 1.0 与 26.0 期望 1）、`HAVE_SUPPORT_HDR_DISPLAY` 九条（iOS 16.1、17.5 与 macCatalyst 16.1、macOS 15 期望 0，iOS 18.0、macCatalyst 18.0、macOS 26 期望 1，visionOS 1.0 与 26.0 期望 1）、两个 `CGImageSource` 宏各两条、`HAVE_CGIMAGE_GET_CONTENT_HEADROOM` 五条（iOS 16.1/17.5 期望 0、18.0 期望 1；macOS 15 期望 0、26 期望 1）。
 
 **第二件：调用点的门。** `reachable_references()` 逐行扫描 `CONSUMERS` 的九个文件，维护 `#if/#elif/#else/#endif` 的分支栈。一个名字算已保护，当且仅当某一层分支把它对应的宏打开；这条分支在 16.1 上是死代码，名字进不了 imports 表。注释先被 `strip_comments()` 抹成空格，行号不变——`ImageDecoderCG.cpp:414` 与 `ImageIOSPI.h` 自己的注释块都用散文写出了这些名字，把注释当引用会让文档本身变成缺陷。
 
@@ -154,14 +158,14 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 | 场景 | 普通模式 | `--needs-gate` |
 | --- | --- | --- |
-| 未打补丁 626 树 | 1（34 条 FAIL） | 0 |
+| 未打补丁 626 树 | 1（38 条 FAIL） | 0 |
 | 已打补丁树 | 0（`Result: PASS`） | 3 |
 | 18.3.1 树 | 0（`Result: PASS`） | 3 |
 | `PlatformHave.h` 缺失 | 1 | 1 |
 
-未打补丁那 34 条 = 宏表 4 条（`HAVE_SUPPORT_HDR_DISPLAY_APIS` 在 iOS 16.1/17.0/18.4/25.0 上为 1；macOS 15 那条上游本来就是 0，通过）加可达引用 30 条。18.3.1 树整棵 `grep -c SUPPORT_HDR_DISPLAY` 得 0，没有 `ShareableGainMap` 文件，`ImageIOSPI.h` 只有 7 个 `IMAGEIO_EXTERN` 声明（5 个常量、2 个函数）加 2 个裸声明，因此没有可达引用。该树的 `PlatformHave.h:1521-1528` 带着两个 `CGImageSource` 宏的 17.0 条件块，所以普通模式走用例比对并以 `Result: PASS` 收尾，而不是打印 `SKIP`；`--needs-gate` 报 3，因为这两个宏在那个部署目标上的答案已经与 26 要求一致。
+未打补丁那 38 条 = 宏表 8 条（`HAVE_SUPPORT_HDR_DISPLAY_APIS` 在 iOS 16.1/17.0/18.4/25.0 上为 1；`HAVE_SUPPORT_HDR_DISPLAY` 在 iOS 16.1/17.5、macCatalyst 16.1 与 macOS 15 上为 1）加可达引用 30 条。18.3.1 树整棵 `grep -c SUPPORT_HDR_DISPLAY` 得 0，没有 `ShareableGainMap` 文件，`ImageIOSPI.h` 只有 7 个 `IMAGEIO_EXTERN` 声明（5 个常量、2 个函数）加 2 个裸声明，因此没有可达引用。该树的 `PlatformHave.h:1521-1528` 带着两个 `CGImageSource` 宏的 17.0 条件块，所以普通模式走用例比对并以 `Result: PASS` 收尾，而不是打印 `SKIP`；`--needs-gate` 报 3，因为这两个宏在那个部署目标上的答案已经与 26 要求一致。
 
-`scripts/test-check-imageio-hdr-surface-gate.py` 覆盖 21 个用例，最后一行 `all cases pass`、退出码 0。
+`scripts/test-check-imageio-hdr-surface-gate.py` 覆盖 25 个用例，最后一行 `all cases pass`、退出码 0。
 
 补丁的可应用性用与工作流相同的命令核过：把 626 树的十个文件放进一个干净 git 仓库，`git apply --check -v` 与 `git apply` 都通过，十个文件与生成补丁的工作树逐字节一致。
 
@@ -170,17 +174,19 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 `.github/workflows/build-webkit.yml` 有六处：
 
 1. **flag 初始化**（`:643`）`ref_needs_imageio_hdr_gate=0`，在内容滑动那条之后。
-2. **检测块**（`:1196-1222`）`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本；退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。
-3. **回显**（`:1305`）。
-4. **跳过分支**（`:1713`）`git apply --check` 失败时进 `case` 臂：flag 不为 1 打印 `<ref> has no open HAVE_SUPPORT_HDR_DISPLAY block to gate` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
-5. **应用后检查**（`:1964-1978`）补丁应用成功后以普通模式重跑检查脚本，失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。
-6. **独立门禁步骤**（`:2401` 起 `Check the ImageIO HDR surface is compiled out below its deployment target`）`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
+2. **检测块**（`:1196-1223`）`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本；退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。
+3. **回显**（`:1309`）。
+4. **跳过分支**（`:1714-1729`）`git apply --check` 失败时进 `case` 臂：flag 不为 1 打印 `<ref> has no open HAVE_SUPPORT_HDR_DISPLAY block to gate` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
+5. **应用后检查**（`:1964-1984`）补丁应用成功后以普通模式重跑检查脚本，失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。
+6. **独立门禁步骤**（`:2408` 起 `Check the ImageIO HDR surface is compiled out below its deployment target`）`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
 
-整份工作流的 YAML 用 `yaml.safe_load` 解析通过（47 个 step），42 个 `run:` 块逐个 `bash -n` 全部通过。
+整份工作流的 YAML 用 `yaml.safe_load` 解析通过（1 个 job、47 个 step），42 个 `run:` 块逐个 `bash -n` 全部通过。
 
 ## 10. 没有执行的部分
 
 - 补丁没有在真机 iOS 16.1 上跑完整构建与启动。各名字缺失的证据来自两处：设备上用 `dlsym` 对已加载的 ImageIO 句柄逐个探测，以及 `iPhoneOS16.2.sdk` 的 `ImageIO.tbd` 与 `CoreGraphics.tbd` 导出表，两者逐名一致。
+- `HAVE_SUPPORT_HDR_DISPLAY` 加上 18.0 条款后，175 处读取点只在预处理器层面确认了配对：`IOSurfaceSPI.h:76-78` 的声明、`IOSurface.mm:947-969` 与 `CVPixelBufferUtilities.cpp:57-60` 的读取都在同一个宏内，`PlatformCALayerClient.h:86` 与 `GraphicsContext.h:238` 提供无条件默认实现，`RemoteLayerTree.serialization.in:101-103` 用同一个宏包住该字段。整棵树的编译与链接没有跑，因为本机没有 16.1 真机构建环境。
+- `RemoteGraphicsContextProxy.cpp:353-358` 在 `HAVE(SUPPORT_HDR_DISPLAY_APIS)` 内读写 `m_maxEDRHeadroom`，而声明在 `HAVE(SUPPORT_HDR_DISPLAY)` 内。`_APIS` 打开而 `DISPLAY` 关闭需要「iOS 部署目标 ≥ 26.0 且 < 18.0」，这个组合不存在，所以两处方向不一致但实际走不到。
 - 本机只有 iPhoneOS 16.2 公有 SDK，`ImageIOSPI.h:34-39` 的 `USE_APPLE_INTERNAL_SDK=1` 分支没有覆盖。该分支直接包含私有头文件，不经过本补丁新增的 `#if`，在内部 SDK 下行为不变。
 - 没有 llvm-nm 导出的导入表证据。运行期判据只有设备上的 `dlsym` 读数与 tbd 导出表两处。
 - `hasHDRGainMap()` 在 16.1 到 25.x 上恒返回 `false`。这是宏关闭后的直接结果：`frameGainMapAtIndex()` 与 `isHDRGainMap` 那几处读取同样在 `HAVE(SUPPORT_HDR_DISPLAY_APIS)` 内，不带 gain map 的解码路径与 18.3.1 树一致。
