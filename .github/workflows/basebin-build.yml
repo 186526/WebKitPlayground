@@ -246,11 +246,11 @@ jobs:
           # gen/dyld was baked in.  A non-zero exit fails the job.
           sh "$BASEDIR/dopamine-basebin/verify-basebin-tar.sh" BaseBin/basebin.tar | tee "$LOGS/verify-basebin-tar.txt"
 
-          if [ -f "$BASEDIR/dopamine-basebin/verify-systemhook-search-paths.py" ]; then
-            python3 "$BASEDIR/dopamine-basebin/verify-systemhook-search-paths.py" BaseBin/systemhook/systemhook.dylib | tee "$LOGS/verify-systemhook.txt"
-          else
-            echo "verify-systemhook-search-paths.py is not in this checkout; DYLD_INSERT_LIBRARIES and the search-path names are checked by reading strings below."
-          fi
+          # verify-systemhook-search-paths.py lives in this repository, not in
+          # Dopamine, so no usable checkout can lack it; there is no existence
+          # guard because a missing copy means the checkout is broken, not that
+          # the check should be skipped.  A non-zero exit fails the job.
+          python3 "$BASEDIR/dopamine-basebin/verify-systemhook-search-paths.py" BaseBin/systemhook/systemhook.dylib | tee "$LOGS/verify-systemhook.txt"
 
       - name: Test the branch-call counter
         run: |
@@ -409,12 +409,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 dopamine-basebin/test-verify-dyldhook-merge.py 2>&1 | tee "$LOGS/test-verify-dyldhook-merge.txt"
-          if [ -f dopamine-basebin/test-verify-basebin-artifacts.py ]; then
-            python3 dopamine-basebin/test-verify-basebin-artifacts.py 2>&1 | tee "$LOGS/test-verify-basebin-artifacts.txt"
-          fi
-          if [ -f dopamine-basebin/test-verify-systemhook-search-paths.py ]; then
-            python3 dopamine-basebin/test-verify-systemhook-search-paths.py 2>&1 | tee "$LOGS/test-verify-systemhook.txt"
-          fi
+          # test-verify-basebin-artifacts.py lives in this repository, not in
+          # Dopamine, so a usable checkout cannot lack it: there is no guard, and
+          # a missing file fails the step instead of shrinking its coverage.
+          python3 dopamine-basebin/test-verify-basebin-artifacts.py 2>&1 | tee "$LOGS/test-verify-basebin-artifacts.txt"
+
+          # test-verify-systemhook-search-paths.py likewise lives in this
+          # repository, so a usable checkout cannot lack it: there is no guard,
+          # and a missing file fails the step instead of shrinking its coverage.
+          python3 dopamine-basebin/test-verify-systemhook-search-paths.py 2>&1 | tee "$LOGS/test-verify-systemhook.txt"
 
       - name: Drive the patched search-path logic
         run: |
