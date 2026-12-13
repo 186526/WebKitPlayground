@@ -1,0 +1,24 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..789b20b 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1295,7 +1295,18 @@
+ #define HAVE_AVAUDIOSESSION_SMARTROUTING 1
+ #endif
+ 
+-#if PLATFORM(MAC) || PLATFORM(IOS)
++/* AVAudioApplication and its two mute constants are iOS 17.0 and macOS 14.0 API:
++   WebKitLibraries/SDKDBs/iphoneos/AVFAudio.partial.sdkdb records "introduced": "17" for
++   AVAudioApplication, _AVAudioApplicationInputMuteStateChangeNotification and
++   _AVAudioApplicationMuteStateKey. The class is soft-linked optionally, so a missing class
++   yields nil; the two constants are soft-linked without that option, and their first read
++   aborts at the RELEASE_ASSERT_WITH_MESSAGE in SoftLinking.h when dlsym returns null. A 16.1
++   build that keeps this macro at 1 therefore compiles all three references, and the compile
++   is what fails today under -Werror=unguarded-availability. The macOS arm keeps its current
++   answer: every macOS build here targets 15.0 or later, above the macos(14.0) floor the same
++   SDK declares. */
++#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \
++    || (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000)
+ #define HAVE_AVAUDIOAPPLICATION 1
+ #endif
+ 
