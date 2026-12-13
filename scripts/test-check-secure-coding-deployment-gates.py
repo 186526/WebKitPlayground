@@ -125,13 +125,18 @@ def case(label: str, header_text: str, expected_status: int,
 def main() -> int:
     patched = REQUEST_PATCHED + PROTECTION_SPACE_CLAUSE
 
-    # The patched shape passes, and a second run skips.
-    case("the patched header passes", patched, 0, ("Result: PASS",))
+    # The patched shape passes, and a second run skips. Each pass asserts a boundary line as well as
+    # the trailer: the skip path prints "Result: PASS (skipped)", which contains the bare trailer, so
+    # the trailer alone would hold for a header the checker never found the macro in.
+    request_line = f"ok   iOS 16.1: {REQUEST} is 0"
+    protection_space_line = f"ok   iOS 16.1: {PROTECTION_SPACE} is 0"
+    passed = "\nResult: PASS\n"
+    case("the patched header passes", patched, 0, (request_line, protection_space_line, passed))
     case("the patched header needs no patch", patched, 3, ("not needed:",), None, "--needs-gate")
     case("the patched header passes under --macro NSURLREQUEST", patched, 0,
-         ("Result: PASS",), None, "--macro", "NSURLREQUEST")
+         (request_line, passed), None, "--macro", "NSURLREQUEST")
     case("the patched header passes under --macro NSURLPROTECTIONSPACE", patched, 0,
-         ("Result: PASS",), None, "--macro", "NSURLPROTECTIONSPACE")
+         (protection_space_line, passed), None, "--macro", "NSURLPROTECTIONSPACE")
 
     # The 626 shape: the request block keyed on COCOA alone, plus the protection-space tail.
     unpatched = REQUEST_PLATFORM_ONLY + PROTECTION_SPACE_CLAUSE + PROTECTION_SPACE_TAIL
@@ -157,7 +162,7 @@ def main() -> int:
 
     # --macro selects one half, so the other half does not decide the answer.
     case("--macro NSURLREQUEST ignores the protection-space tail", REQUEST_PATCHED + PROTECTION_SPACE_TAIL,
-         0, ("Result: PASS",), 0, "--macro", "NSURLREQUEST")
+         0, (request_line, passed), 0, "--macro", "NSURLREQUEST")
     case("--macro NSURLREQUEST still fails the COCOA request block", REQUEST_PLATFORM_ONLY, 1,
          (f"FAIL iOS 16.1: {REQUEST} is 1, expected 0",), 8, "--macro", "NSURLREQUEST")
 

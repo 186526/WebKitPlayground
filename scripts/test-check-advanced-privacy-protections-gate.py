@@ -14,7 +14,8 @@ the three answers that decide whether a 16.1 build compiles the four privacy-pro
   * a missing header fails closed rather than skipping.
 
 The case table prints one `ok` line per platform; the fixtures below assert on the two cases that
-decide this gate, iOS 16.1 and iOS 17.0, rather than on all twelve.
+decide this gate, iOS 16.1 and iOS 17.0, plus the macOS 14 boundary for the whole-table pass, rather
+than on all twelve.
 
 Usage: python3 scripts/test-check-advanced-privacy-protections-gate.py
 """
@@ -132,7 +133,11 @@ def main() -> int:
          "ok   iOS 16.1: HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS is 0")
     case("the patched block answers 1 at iOS 17.0", PATCHED, 0,
          "ok   iOS 17.0: HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS is 1")
-    case("the patched block passes every case", PATCHED, 0, "Result: PASS")
+    # The skip path prints "Result: PASS (skipped)", so the pass line alone also holds for a header
+    # the checker never found the macro in; the 14.0 boundary line is printed only by a real pass.
+    case("the patched block passes every case", PATCHED, 0,
+         ("ok   macOS 14: HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS is 1",
+          "\nResult: PASS\n"))
     case("the patched block needs no patch", PATCHED, 3, "not needed:", "--needs-gate")
 
     # The pre-patch shape is what the gate exists to catch, on both the plain and the precheck path.
