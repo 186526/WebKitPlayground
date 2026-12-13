@@ -5,6 +5,11 @@
    对外只暴露一个入口：
      WKMatch.match(observed, rows, probes, { groups, minCompared })
    observed 是 { probeId: true|false|null }，rows 是 catalog 的 safari 或 safariIos 数组。
+
+   intervals 的含义：只放零差异的段，且每段参与比对的探针数不少于 minCompared。
+   insufficient 在差异最少的那一段自身不足下限时返回，其中 intervals 只收那些自身达到下限的
+   零差异段，所以它非空时列出的每一段都有足够的证据。页面把非空 intervals 当作精确命中显示
+   （index.html 的 intervalsText 与 versionsLabel），不足下限的段因此不能进这个数组。
 */
 (function (root) {
   "use strict";
@@ -71,7 +76,7 @@
       return entry;
     });
 
-    var exact = scored.filter(function (e) { return e.diffs.length === 0 && e.compared > 0; });
+    var exact = scored.filter(function (e) { return e.diffs.length === 0 && e.compared >= minCompared; });
     var exactIntervals = exact.map(function (e) {
       return { from: e.seg.from, to: e.seg.to, versions: e.seg.versions };
     });
