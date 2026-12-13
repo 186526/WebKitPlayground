@@ -156,24 +156,23 @@ error: allowed symbol "CGStyleCreateColorMatrix" is not used
 
 于是三处门与三处 C++ 开关取同一个数值，判断依据也是同一个量。
 
-## 7. 白名单补丁必须排在 split 补丁之后
+## 7. 两个 hunk 各自的前置条件：WebCore 侧依赖 split，WebKit 侧不依赖 imageio
 
-`patches/ios16-spi-audit-legacy-allowlist-split.patch` 从 WebCore 的 132 行块里删掉六个名称、在文件末尾追加四个新块，把文件从 896 行改成 949 行。本补丁的 WebCore hunk 头是 `@@ -556,9 +556,7 @@` 与 `@@ -947,3 +945,22 @@`，它们锚定的是 split 之后的 949 行文件：`556` 附近是 `symbols` 列表里 `CGStyleCreateShadow2` 一带，`945` 是 split 追加之后的文件末尾。
+本补丁在 `Source/WebCore/Configurations/AllowedSPI-legacy.toml` 与 `Source/WebKit/Configurations/AllowedSPI-legacy.toml` 各留一组 hunk，两组 hunk 的前置条件不同。
 
-两个补丁的文件名排序决定了应用顺序：`ios16-spi-audit-legacy-allowlist-split.patch` 与 `ios16-spi-audit-legacy-coregraphics-symbols.patch` 在第 21、22 位（按 `ls patches/*.patch` 的顺序数，两个宏补丁在第 7、13 位）。名字在前者先应用。
-
-顺序不能反，有两个直接读数。对**未打** split 补丁的 626 文件单独跑本补丁：
+WebCore 侧的前置条件是真的。`patches/ios16-spi-audit-legacy-allowlist-split.patch` 从 WebCore 的 132 行块里删掉六个名称、在文件末尾追加四个新块，把文件从 896 行改成 949 行。本补丁的 WebCore hunk 头是 `@@ -556,9 +556,7 @@` 与 `@@ -947,3 +945,22 @@`，锚定的是 split 之后的 949 行文件：`556` 附近是 `symbols` 列表里 `CGStyleCreateShadow2` 一带，`945` 是 split 追加之后的文件末尾。对**未打** split 补丁的 626 文件单独跑本补丁：
 
 ```
-$ cd /home/real186/project/ipad-pro-m2/.tmp626
 $ git apply --unidiff-zero --check .../ios16-spi-audit-legacy-coregraphics-symbols.patch
 error: patch failed: Source/WebCore/Configurations/AllowedSPI-legacy.toml:947
+rc=1
 ```
 
 先打 split、再打本补丁：
 
 ```
 $ git apply --unidiff-zero .../ios16-spi-audit-legacy-allowlist-split.patch
+rc=0
 $ git apply --unidiff-zero --check .../ios16-spi-audit-legacy-coregraphics-symbols.patch
 rc=0
 $ git apply --unidiff-zero .../ios16-spi-audit-legacy-coregraphics-symbols.patch
@@ -183,11 +182,54 @@ $ git status --porcelain
  M Source/WebKit/Configurations/AllowedSPI-legacy.toml
 ```
 
-第二个文件（WebKit 侧）不受 split 影响，位置也独立：它的 hunk 头是 `@@ -740,7 +740,6 @@` 与 `@@ -1112,3 +1111,16 @@`。
+WebKit 侧的前置条件已经去掉。`patches/ios16-imageio-hdr-surface-gate.patch` 在同一个文件里做两件事：从 `symbols` 列表删掉 `CGImageSourceDisableHardwareDecoding` 与 `CGImageSourceEnableRestrictedDecoding`，并在文件末尾追加两个各带 `requires = ["HAVE_CGIMAGESOURCE_..."]` 的块。它删的那两行曾经是本补丁 WebKit hunk 的上下文，而本补丁要删的 `CGPDFPageLayoutGetAreaOfInterestAtPoint` 又是 imageio hunk 的上下文行，两边各把对方的上下文当作自己的上下文，所以谁先落地都会让另一个失败。
 
-补丁应用后：WebCore 文件 966 行、20 个 `[[legacy]]` 块，其中五个带 `requires-os = ["iOS >= 17.00"]`（split 的四个加本补丁的一个）；WebKit 文件 1126 行、27 个块，其中一个带该门。
+现在的 WebKit hunk 只锚定两份补丁都不改的名称：被删行上方是 `CGPDFDocumentIsTaggedPDF`，下方是 `CGSVGDocumentCreateFromData`、`FBSActivateForEventOptionTypeBackgroundContentFetching`、`FBSOpenApplicationOptionKeyActivateForEvent`、`FBSOpenApplicationOptionKeyPayloadOptions`。hunk 头是 `@@ -742,6 +742,5 @@`，6 行旧侧、5 行新侧，与被删的一行相符；742 是 626 未打补丁文件里的行号，也就是 `---` 行声明的那个文件。
 
-`--unidiff-zero` 只按精确行号匹配、不做上下文模糊，所以行号位移必须由应用顺序消化，不能指望工具容忍。
+在 626 检出（HEAD `2c78fb2b07`）上按工作流的顺序打三个补丁：
+
+```
+$ git apply --unidiff-zero .../ios16-imageio-hdr-surface-gate.patch
+rc=0
+$ git apply --unidiff-zero .../ios16-spi-audit-legacy-allowlist-split.patch
+rc=0
+$ git apply --unidiff-zero --check .../ios16-spi-audit-legacy-coregraphics-symbols.patch
+rc=0
+$ git apply --unidiff-zero .../ios16-spi-audit-legacy-coregraphics-symbols.patch
+rc=0
+```
+
+不打 imageio、只打 split 再打本补丁，同样 `rc=0`。两种状态下应用后的 WebKit 文件：打了 imageio 的 1142 行、29 个块；没打 imageio 的 1126 行、27 个块；两种状态都只有一个块带 `requires-os = ["iOS >= 17.00"]`。
+
+反过来的顺序仍然失败，原因是 imageio 那一侧，不是本补丁：
+
+```
+$ git apply --unidiff-zero .../ios16-spi-audit-legacy-allowlist-split.patch
+$ git apply --unidiff-zero .../ios16-spi-audit-legacy-coregraphics-symbols.patch
+rc=0
+$ git apply --unidiff-zero .../ios16-imageio-hdr-surface-gate.patch
+error: patch failed: Source/WebKit/Configurations/AllowedSPI-legacy.toml:737
+rc=1
+```
+
+imageio hunk `@@ -737,8 +737,6 @@` 把 `CGPDFPageLayoutGetAreaOfInterestAtPoint` 当作上下文行，本补丁删掉的就是这一行，所以 imageio 必须排在本补丁之前。工作流的 `for p in patches/*.patch` 按文件名排序，`ios16-imageio-hdr-surface-gate.patch` 在第 18 位、split 在第 29 位、本补丁在第 30 位，所以耦合只剩这一个方向：本补丁在 imageio 之前与之后都能落，imageio 在它之后不能落。
+
+### `--unidiff-zero` 仍然按上下文定位
+
+`--unidiff-zero` 关闭的是零上下文 hunk 的拒绝，不是上下文定位。实测在一个 80 行的合成文件上，真正位置是第 40 行的一个五上下文行 hunk，把头部行号整体改成 −20、−10、−5、−3、−2、−1、0、+1、+2、+3、+5、+10、+20，13 组全部 `--check rc=0`；把其中一行上下文改成文件里不存在的文本，`rc=1`；写一个零上下文 hunk，加 `--unidiff-zero` 得 `rc=0`，不加得 `rc=1`。
+
+```
+header offset -20 .. +20 (13 cases): rc=0
+one context line absent:             rc=1
+zero-context hunk, --unidiff-zero:   rc=0
+zero-context hunk, plain:            rc=1
+```
+
+所以行号位移不需要由应用顺序消化：git apply 会用上下文把 hunk 找回来，hunk 头里的行号只在同一段上下文出现多次时才起决定作用。上面前后两个状态都 `rc=0`，一部分原因也在这里——本补丁 hunk 头写的是 626 未打补丁文件的第 742 行，imageio 落地后同一行变成第 740 行，位置仍然找得到。
+
+锚点名称的稳定性：`patches/` 下除本补丁外没有任何补丁提到 `CGPDFDocumentIsTaggedPDF` 或 `CGSVGDocumentCreateFromData`，这两个名称不会被另一个 hunk 改动。`CGPDFPageLayoutGetAreaOfInterestAtPoint` 出现在 imageio 的上下文里，这正是本补丁必须排在它之后的原因。
+
+`scripts/test-check-coregraphics-spi-allowlist-order.py` 固化了这一节的形状：它从两份补丁里各取出 WebKit 的 hunk，套在一个只含这些符号的合成 toml 上，要求 imageio→本补丁与只打本补丁两种顺序都成功，要求反过来时 imageio 以 rc=1 失败，要求旧上下文（两个 `CGImageSource` 名称）在 imageio 之后失败，并按 `patches/*.patch` 的排序断言 imageio 与 split 都排在本补丁之前。
 
 ## 8. 检查脚本
 
@@ -201,7 +243,7 @@ $ git status --porcelain
 
 PDF 块额外要求保留 `!defined(HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT)` 守卫；颜色矩阵块不要求，因为 18.3.1 本来就没有那个守卫，在 626 上强求会让补丁抄来的 18.3.1 块通不过。
 
-`--macro` 把普通模式收窄到 `MACROS` 里被点名的那一个块。工作流按补丁名分别复检就是因为这个参数：两个宏补丁在排序里位于第 7、13 位，第 7 位应用时 PDF 块还是 626 的 `PLATFORM(COCOA)`，一次评估两块会在还没写的那一块上失败。收窄之后仍然把该块的 12 组用例全部走一遍。点名一个头文件里不存在的宏是错误而不是跳过，因为这条命令只在对应补丁应用之后才跑。
+`--macro` 把普通模式收窄到 `MACROS` 里被点名的那一个块。工作流按补丁名分别复检就是因为这个参数：两个宏补丁在排序里位于第 9、15 位，第 9 位应用时 PDF 块还是 626 的 `PLATFORM(COCOA)`，一次评估两块会在还没写的那一块上失败。收窄之后仍然把该块的 12 组用例全部走一遍。点名一个头文件里不存在的宏是错误而不是跳过，因为这条命令只在对应补丁应用之后才跑。
 
 ### 8.2 白名单模式
 
@@ -351,9 +393,11 @@ rc=3
 
 ## 10. 应用顺序与三个补丁在全部补丁中的位置
 
-`ls patches/*.patch` 排序后，两个宏补丁在第 7、13 位，split 补丁在第 21 位，白名单补丁在第 22 位。
+`ls patches/*.patch` 排序后，两个宏补丁在第 9、15 位，imageio 补丁在第 18 位，split 补丁在第 29 位，白名单补丁在第 30 位。
 
-按排序把全部 54 个补丁套在一棵合成的 626 树上（`.tmp626` 的 `Source/`，`git apply --unidiff-zero`），49 个应用成功，5 个失败。其中两个是 worktree dump：`webkit_iOS_16.3.1-worktree-20260412-004539.patch` 停在 `Source/JavaScriptCore/Sources.txt:63`，`webkit_iOS_16.4.1-worktree-20260411-143740.patch` 停在 `:64`；这两个按设计就该跳过，工作流的 `webkit_iOS_16.*)` 臂不把它们视为失败。剩下三个里，`ios16-ipc-message-number-translation.patch` 是 18.3.1 树的版本，在 626 树上单独应用就停在 `Source/WebKit/Platform/IPC/Connection.cpp:30`，`ios16-xpc-bootstrap-compat.patch` 停在 `Source/WebKit/Shared/AuxiliaryProcess.h:213`；这两个补丁要改的既有文件在 626 里全都在（translation 的头文件由补丁自己新建），失败来自上下文不匹配，626 的 `Connection.cpp:30` 一带比补丁期望的多了 `#include "MessageLog.h"` 一行；`ios18-public-sdk-text-extraction-availability.patch` 是唯一缺文件的，`Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 里不存在。去掉本轮三个补丁重跑同一棵合成树，应用成功 46 个，失败的仍是同样五个，所以这五个与本轮改动无关。
+按排序把全部 62 个补丁套在一棵 626 导出树上（HEAD `2c78fb2b07` 的 `Source/`，只取这些补丁触及的 99 个文件，`git apply --unidiff-zero`），57 个应用成功，5 个失败。其中两个是 worktree dump：`webkit_iOS_16.3.1-worktree-20260412-004539.patch` 停在 `Source/JavaScriptCore/Sources.txt:63`，`webkit_iOS_16.4.1-worktree-20260411-143740.patch` 停在 `:64`；这两个按设计就该跳过，工作流的 `webkit_iOS_16.*)` 臂不把它们视为失败。剩下三个里，`ios16-ipc-message-number-translation.patch` 是 18.3.1 树的版本，在 626 树上单独应用就停在 `Source/WebKit/Platform/IPC/Connection.cpp:30`，`ios16-xpc-bootstrap-compat.patch` 停在 `Source/WebKit/Shared/AuxiliaryProcess.h:213`；这两个补丁要改的既有文件在 626 里全都在（translation 的头文件由补丁自己新建），失败来自上下文不匹配。`ios18-public-sdk-text-extraction-availability.patch` 是唯一缺文件的，`Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 里不存在。这三个也都由工作流按各自的前置条件跳过，它们的前置条件在 626 上不成立。
+
+去掉本轮三个补丁重跑同一棵合成树，应用成功 54 个，失败的仍是同样五个，所以这五个与本轮改动无关。本轮改动直接改变的是第 30 位的白名单补丁：改写前它在 imageio 落地之后停在 `Source/WebKit/Configurations/AllowedSPI-legacy.toml:740`，改写后 `rc=0`。
 
 ## 11. 工作流里的注册
 
