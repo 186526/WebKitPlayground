@@ -43,16 +43,19 @@ Usage:
 
   # exit 0: the macro is off below iOS 17 and on from 17.0, and every isInteractivelyResizing send
   #         sits behind a respondsToSelector: test; or the tree never defines the macro (SKIP)
-  # exit 1: an unguarded read remains, or the file shapes cannot be read
+  # exit 1: an unguarded read remains, the file shapes cannot be read, or the block dropped the
+  #         !defined(HAVE_...) guard
 
   scripts/check-ui-window-scene-geometry-coordinate-space.py --needs-gate \
     --platform-have <PlatformHave.h> --webkit-m <WKWebViewIOS.mm>
   # exit 0: the ref needs the patch
   # exit 3: it does not (already gated, or no such macro/send)
-  # exit 1: neither answer is known
+  # exit 1: neither answer is known, including when the block dropped the !defined(HAVE_...) guard
 
 A tree with no HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE macro prints SKIP and exits 0: that is
-the 18.3.1 shape, where the patch cannot apply and the workflow skips it.
+the 18.3.1 shape, where the patch cannot apply and the workflow skips it. A block that exists but whose
+condition dropped the !defined(HAVE_...) guard is a failure, not a skip: the macro would then be
+defined on any tree that already set it, including the deployment targets this gate keeps it off.
 """
 from __future__ import annotations
 
@@ -185,6 +188,35 @@ def find_clang() -> str:
     return resolved
 
 
+def if_condition(lines: list[str], start: int) -> str:
+    """Fold the #if at `start` and its backslash continuations into one line."""
+    parts: list[str] = []
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.endswith("\\"):
+            parts.append(stripped[:-1])
+            continue
+        parts.append(stripped)
+        break
+    return " ".join(parts)
+
+
+def require_not_defined_guard(condition: str, header: Path) -> None:
+    """Fail unless the block's condition keeps the "only define when not already defined" guard.
+
+    Without this assertion a header that gates the macro correctly on deployment target but drops
+    `!defined(...)` still passes: every case below evaluates as intended, yet a `-D` on the command
+    line or an earlier defining block would win. The patch and README both promise the guard, so the
+    checker has to see it. `#ifndef MACRO` is the same guard written the other way.
+    """
+    if f"!defined({MACRO})" in condition or f"#ifndef {MACRO}" in condition:
+        return
+    raise SystemExit(
+        f"Error: the #if block around {MACRO} in {header} no longer carries the "
+        f"!defined({MACRO}) guard: {condition}"
+    )
+
+
 def extract_block(header: Path) -> str | None:
     """Return the #if/#endif block that defines MACRO, or None when the header has no such macro.
 
@@ -192,6 +224,10 @@ def extract_block(header: Path) -> str | None:
     or a patch that rewords it, still yields the block the compiler would read. None is a legitimate
     answer: the 18.3.1 tree never defines this macro, which is why the patch cannot apply there and
     the workflow skips it.
+
+    A block that exists but whose condition dropped `!defined(MACRO)` is a failure, not a skip: the
+    macro would then be defined on any tree that already set it, including the deployment targets
+    this gate is meant to keep it off.
     """
     lines = header.read_text(encoding="utf-8").splitlines()
     defines = [n for n, line in enumerate(lines) if line.strip().startswith(f"#define {MACRO} ")]
@@ -206,6 +242,8 @@ def extract_block(header: Path) -> str | None:
         end += 1
     if start < 0 or end >= len(lines):
         raise SystemExit(f"Error: could not find the #if/#endif block around {MACRO} in {header}")
+    condition = re.sub(r"/\*.*?\*/|//.*$", " ", if_condition(lines, start))
+    require_not_defined_guard(condition, header)
     return "\n".join(lines[start : end + 1]) + "\n"
 
 
