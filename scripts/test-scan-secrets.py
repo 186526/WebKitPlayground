@@ -99,7 +99,6 @@ def workflow_root_list() -> list[str]:
     calls = scanner_lines(WORKFLOW)
     return calls[0] if calls else []
 
-
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="scan-secrets-scope-") as directory:
         root = Path(directory)
@@ -136,10 +135,24 @@ def main() -> int:
 
         # The workflow repeats the same root list in a second copy that nothing used to check, so
         # narrowing one copy and not the other left the other gate silently smaller.
+        workflow_text = WORKFLOW.read_text(encoding="utf-8")
         workflow_roots = workflow_root_list()
         check("the CI workflow names the same four roots in one scanner call",
               workflow_roots == ["python3", "packaging/scan-secrets.py", *COVERED_ROOTS],
               f"workflow root list parsed as {workflow_roots}")
+        check("the CI workflow carries exactly one scan step",
+              workflow_text.count("Refuse a package that names a private address") == 1,
+              "the step name appears %d times"
+              % workflow_text.count("Refuse a package that names a private address"))
+
+        # The gate doc counts the patches it excludes. A number that drifts from the directory is
+        # how the doc came to say 60 while the tree held 61, so it is measured rather than trusted.
+        patch_count = len(list((REPO / "patches").glob("*.patch")))
+        gate_doc = (REPO / "docs/scan-secrets-gate.md").read_text(encoding="utf-8")
+        stated = re.search(r"`patches/`——[^，]*，(\d+) 个文件", gate_doc)
+        check("the gate doc's patch count matches patches/",
+              stated is not None and int(stated.group(1)) == patch_count,
+              f"doc says {stated.group(1) if stated else 'nothing'}, tree holds {patch_count}")
 
         # The exemption for the scanner's own file is by exact path. A suffix match would also hide
         # this suite (its planted address lives in a string), and any future file whose name merely

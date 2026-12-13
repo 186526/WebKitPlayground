@@ -18,7 +18,7 @@
 - `tools/`——设备侧工具的源码，含 `tools/idevice-webkit/src/claim_images.c` 与 `tools/basebin-resign/README.md` 两处设备地址记录，今天仍会命中。
 - `ct/`——嵌套的上游 WebKit 检出，不参与本仓库的门禁。
 - `dopamine-basebin/`——上游 basebin 补丁与逻辑校验工具。
-- `patches/`——应用补丁前的上游源码，60 个文件，内容随上游走。
+- `patches/`——应用补丁前的上游源码，62 个文件，内容随上游走。
 - 仓库根文件——`README.md`、`AGENTS.md` 等，没有门禁读它们，所以扩展范围时也没把它们算进来；若要覆盖，需要在第 10 步的命令行上单独列出每个文件，因为目录遍历只从给出的根路径往下走。
 
 扩展范围只需改一处：`packaging/build-override-deb.sh` 第 10 步的命令行。CI 那一步与它重复同一组根路径，`scripts/test-scan-secrets.py` 对两处清单都做断言，任一处掉一棵树都会让测试失败。

@@ -23,7 +23,7 @@ Apple ships declares every one of them API_AVAILABLE(ios(17.0), macos(14.0)). Th
 CoreAudioCaptureUnit.mm at all, so the whole mechanism is newer than 18.3.1 and there is no upstream
 shape to copy.
 
-Measured 2026-12-13 on iPad14,4 at mobile@192.168.2.135 (Darwin 22.1.0, iOS 16.1) with
+Measured 2026-12-13 on iPad14,4 at `mobile@<device-ip>` (Darwin 22.1.0, iOS 16.1) with
 /var/jb/usr/bin/python3 and ctypes against /System/Library/Frameworks/AVFAudio.framework/AVFAudio:
 
   AVAudioApplication class                                        objc_getClass NULL
