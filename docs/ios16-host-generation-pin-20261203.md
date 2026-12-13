@@ -117,7 +117,7 @@ $ ps -Ao pid,lstart,comm | grep com.apple.WebKit
 
 ### 3.3 为什么 helper 不跟着 UI 走
 
-`../../docs/ios16-all-18.3-xpc-endpoint-audit.md` 第四节的解析规则已经给出今天这条路径的根因：launchd 选中哪个 stub 由 `/System/Library/xpc/launchd.plist` 的 `SystemLibraryTreeState` 决定，那张表 1902 条里以 `WebKit.framework/WebKit` 结尾的只有一条系统路径，四条 `_serviceBundles` 的 `_executablePath` 全是 `/System/.../XPCServices/*.xpc/*`，没有任何 `/var/jb` 或 `procursus` 前缀的键（同一份读数在 `docs/ios16-launchd-xpc-resolution-gap.md` 的结论一节复述）。本文复读确认该表仍是 1902 条、只有一个匹配键。helper 的可执行路径因此与 UI 进程加载了哪一代无关。
+`../../docs/ios16-all-18.3-xpc-endpoint-audit.md` 第四节的解析规则给出了今天这条路径的起点：launchd 选中哪个 stub 由 `/System/Library/xpc/launchd.plist` 的 `SystemLibraryTreeState` 决定，那张表 1902 条，键全部落在 `/System/Library/{,Private}Frameworks`（1692 + 209）加 1 条 `MTLReplayer`，`/var/jb`、`preboot`、`dopamine` 命中 0。本文按第七节那条 `plistlib` 复读该表，仍是 1902 条，其中只有一条键匹配 `WebKit.framework/WebKit`。helper 的可执行路径因此与 UI 进程加载了哪一代无关。
 
 **这条推导只解释「镜像从覆盖目录拿」这一种形态，不解释「helper 自身就在 `/var/jb` 树里」这一种。** 2026-11-30 18:36:57 起的一组读数与今天的形态相反（`../../build-state.md`「三方 helper 全部换成 18.3」§一）：
 
@@ -127,7 +127,7 @@ $ ps -Ao pid,lstart,comm | grep com.apple.WebKit
 
 所以 `SystemLibraryTreeState` 的键不是无法匹配 `/var/jb` 路径，而是**键必须等于进程实际加载镜像的绝对路径**，这是 `AGENTS.md` 判据索引里「helper 报 `error = 3`」那一行的写法。11-30 那天 helper 自身就在 procursus 树里，`launchd.plist` 的服务表直接指向 procursus 路径，键能对上；今天 helper 的可执行文件是 `/System/.../XPCServices/…`，于是键落回那唯一一条系统路径。
 
-**今天 helper 为什么落在 `/System`：已测的事实与未测的假设要分开写。** 已测事实有两条。其一，`/var/jb` 下那五个 `.xpc` 目录来自 deb 载荷，路径是 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/`，`XPCServices/` 下只有这五个目录（`docs/ios16-patched-dyld-install-and-verify.md` 第四节第 2 条）——剪掉的是覆盖目录里那一份而非 `/var/jb` 下这一份。其二，2026-12-02 12:59 那次 userspace reboot 把 `/var/jb/basebin` 整包还原成出厂形态，`gen/dyld` 回到 974016 字节、判定 (b) 回到 `1 0 0 1`、`74449a45…`；这一点与 `docs/ios16-patched-dyld-install-and-verify.md` 第五节开头记的「重新越狱恢复后 basebin 回到出厂形态」是同一条读数，机制是 Dopamine 每次越狱都删掉整棵 `/var/jb/basebin` 再从自己的 `basebin.tar` 解包（`tools/basebin-persist/README.md` 首段）。本文 3.1 的 `ps` 读数取自 2026-12-02 23:14 之后，六个 helper 全是 `/System` 路径。这三条落在同一时段，**因果关系没有测**。
+**今天 helper 为什么落在 `/System`：已测的事实与未测的假设要分开写。** 已测事实有两条。其一，`/var/jb` 下那五个 `.xpc` 目录来自 deb 载荷，路径是 `/var/jb/Library/Frameworks/WebKit.framework/XPCServices/`，`XPCServices/` 下只有这五个目录（`docs/ios16-patched-dyld-install-and-verify.md` 第四节第 2 条）——剪掉的是覆盖目录里那一份而非 `/var/jb` 下这一份。其二，2026-12-02 12:59 那次 userspace reboot 把 `/var/jb/basebin` 整包还原成出厂形态，`gen/dyld` 回到 974016 字节、判定 (b) 回到 `1 0 0 1`、sha256 回到 `486620f0…`；这一点与 `docs/ios16-patched-dyld-install-and-verify.md` 第五节开头记的「重新越狱恢复后 basebin 回到出厂形态」是同一条读数，机制是 Dopamine 每次越狱都删掉整棵 `/var/jb/basebin` 再从自己的 `basebin.tar` 解包（`tools/basebin-persist/README.md` 首段）。本文 3.1 的 `ps` 读数取自 2026-12-02 23:14 之后，六个 helper 全是 `/System` 路径。这三条落在同一时段，**因果关系没有测**。
 
 **那次还原不能解释 stub 为什么不在。** 重新越狱重写的路径全部在 `/var/jb/basebin/` 之下（`basebin`、`gen`、`gen/dyld`、`systemhook.dylib`、`.version` 等），没有一条在 `Library/` 下；而那五个 `.xpc` 在 `/var/jb/Library/Frameworks/` 下。重写的范围由 Dopamine 自己的那两行源码固定：`DOBootstrapper.m:341` 删掉整棵 `basebin`，`:381` 再从 App bundle 里的 `basebin.tar` 解包（机制见 `docs/ios16-patched-dyld-install-and-verify.md` 第一节与 `tools/basebin-persist/README.md` 首段），所以 `Library/Frameworks` 不在它的作用范围内。两处目录树不同，重写 `basebin` 不覆盖 `Library/Frameworks`。反向证据同向：§2.2 的读数里 `/var/jb`（preboot procursus）下的 `WebKit.framework/WebKit` 今天仍被映射进 Chrome（索引 908，`0x1229f0000`），说明该 framework 目录今天存在，它下面的 `XPCServices/` 子目录很可能也在。
 

@@ -133,9 +133,9 @@ def check(root: Path) -> tuple[list[Citation], list[Citation], list[Citation]]:
     gets removed with the sentence that needed it.
     """
     found = collect(root)
-    resolved = [citation for citation in found if resolves(root, citation)]
-    missing = [citation for citation in found if not resolves(root, citation) and not citation.marked]
     marked = [citation for citation in found if citation.marked]
+    resolved = [citation for citation in found if resolves(root, citation) and not citation.marked]
+    missing = [citation for citation in found if not resolves(root, citation) and not citation.marked]
     return resolved, missing, marked
 
 
@@ -155,10 +155,11 @@ def main() -> int:
         print(f"FAIL: {root} is not a directory", file=sys.stderr)
         return 1
     resolved, missing, marked = check(root)
+    total = len(resolved) + len(missing) + len(marked)
     if not resolved and not missing and not marked:
         print(f"FAIL: no citation was found under {root}; the extraction is not reading the documents", file=sys.stderr)
         return 1
-    print(f"{root}: {len(resolved) + len(missing) + len(marked)} citation(s) in {len(documents(root))} document(s)")
+    print(f"{root}: {total} citation(s) in {len(documents(root))} document(s)")
     for citation in marked:
         state = "resolves" if resolves(root, citation) else "deliberately absent"
         print(f"NOTE: {citation.source}:{citation.line} cites {citation.cited} [{state}]")
@@ -171,8 +172,8 @@ def main() -> int:
               f"without a path. Mark a deliberately historical path with {HISTORICAL_PATH_MARKER} on its line.",
               file=sys.stderr)
         return 1
-    print(f"OK: every cited path resolves ({len(resolved)} of {len(resolved) + len(marked)}, "
-          f"{len(marked)} marked historical)")
+    resolving = len(resolved) + sum(1 for citation in marked if resolves(root, citation))
+    print(f"OK: every cited path resolves ({resolving} of {total}, {len(marked)} marked historical)")
     return 0
 
 

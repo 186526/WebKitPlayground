@@ -254,8 +254,6 @@ PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push     # 推 gh-pages
 
 **判据**：`releases` 有 23 个键，每条 `macos` 名字都能在自己的 `quote` 里找到。
 
-**失败处置**：`--repo` 指向非仓库或空目录时退出码 1 并打印「找不到 `releases/Apple/*-iOS-*` tag」。`webkitVersion` 出现 `null` 说明该 tag 的 `Version.xcconfig` 换了位置：16.3 及更早在 `Source/JavaScriptCore/Configurations/`，16.4 及以后在仓库根的 `Configurations/`；两条路径都读不到时才会是 `null`。
-
 `--push` 会 `git push --force` 到 `$PAGES_REMOTE`（默认 `origin`）的 `gh-pages`；本仓库的 `origin` 是 HTTPS 且缺 workflow scope，必须用 `sshpush`。没有用户明确指示不要跑这一条。
 
 ## 十二、偏好 bundle 由设备编译

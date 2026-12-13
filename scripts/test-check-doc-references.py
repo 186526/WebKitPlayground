@@ -178,6 +178,22 @@ def case_full_tools_path_in_docs() -> None:
          0, "OK: every cited path resolves")
 
 
+def case_marked_and_resolving_not_double_counted() -> None:
+    """A marked citation whose path exists resolves, and counts once in the totals.
+
+    The marker reports a stale marker rather than a separate citation, so the summary denominator
+    must be the citation count, not the sum of the resolved and marked lists.
+    """
+    case("a marked and resolving citation counts once in the totals",
+         {"docs/target.md": "# target\n",
+          "docs/citing.md": f"See `docs/target.md`. {MARKER}\nSee `docs/target.md`.\n"},
+         0, ("2 citation(s)", "OK: every cited path resolves (2 of 2, 1 marked historical)"))
+    case("a marked resolving citation plus a marked absent one stays one-to-one",
+         {"docs/target.md": "# target\n",
+          "docs/citing.md": f"See `docs/target.md`. {MARKER}\nSee `docs/gone.md`. {MARKER}\n"},
+         0, ("2 citation(s)", "OK: every cited path resolves (1 of 2, 2 marked historical)"))
+
+
 def case_no_citations() -> None:
     """A tree the extractor reads nothing from must fail loudly, not pass by default."""
     case("a tree with no citations fails",
@@ -205,6 +221,7 @@ def main() -> int:
     case_marker_on_line()
     case_marker_on_other_line()
     case_marker_on_existing_path()
+    case_marked_and_resolving_not_double_counted()
     case_range_and_glob()
     case_range_on_missing()
     case_parent_relative()

@@ -179,7 +179,7 @@ $ grep -a -o -- '<串>' WebKit.framework/WebKit | wc -l
 2c4674:  b     __ZN6WebKit22XPCServiceEventHandlerEPU24objcproto13OS_xpc_object8NSObject
 ```
 
-两个差别都在类型判据上：旧版比的是 `__xpc_type_dictionary`（`0xfe4000 + 0xe30`），新版比的是 `__xpc_type_connection`（`0xfe4000 + 0xe28`）；旧版要从字典里再取 `xpc_dictionary_get_remote_connection(event)` 才拿到 peer，新版把 event 本身交出去。旧版这个形状在运行时的后果，即 handler 永远收不到 `XPC_TYPE_CONNECTION` 事件、helper 停在 `dispatch_main()`、`mach_msg_sent` 计数器冻结，见 `docs/ios16-all-18.3-xpc-endpoint-audit.md` 第四节。
+两个差别都在类型判据上：旧版比的是 `__xpc_type_dictionary`（`0xfe4000 + 0xe30`），新版比的是 `__xpc_type_connection`（`0xfe4000 + 0xe28`）；旧版要从字典里再取 `xpc_dictionary_get_remote_connection(event)` 才拿到 peer，新版把 event 本身交出去。旧版这个形状在运行时的后果，即 handler 永远收不到 `XPC_TYPE_CONNECTION` 事件、helper 停在 `dispatch_main()`、`mach_msg_sent` 计数器冻结，见 `docs/ios16-all-18.3-xpc-endpoint-audit.md` 第五节。
 
 ### 3.4 字节账：为什么不能逐字节比较两个 WebKit
 
