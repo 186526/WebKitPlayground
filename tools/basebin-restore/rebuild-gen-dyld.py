@@ -21,6 +21,12 @@ Without --apply nothing is written.  Every step still prints what it would do
 and the path it would write, and every input that already exists is read and
 checked, so a dry run answers "can this device do the rebuild right now".
 
+The dyldhook dylib is chosen from the running iOS version, which is read as
+kern.osproductversion only when hw.machine or hw.model names an iPhone, iPad or
+iPod.  On a Mac that key answers with the host's macOS version, so without the
+identifier check it would name a dylib no device runs; the run refuses there
+instead.
+
 Exit status:
   0  the chain is complete (dry run: every prerequisite resolved;
      apply: gen/dyld.new written and verified)
@@ -384,20 +390,42 @@ class Signature(object):
         self.data = data
 
 
-def ios_version():
-    """kern.osproductversion as (major, minor) on the device, None off-device."""
+# The two keys that carry a device identifier, and the families iOS devices use.
+# hw.machine is the uname identifier there ("iPad14,4"); hw.model is the same
+# identifier on most builds but a board name ("d79ap") on some, which is why the
+# answer is the first of the two that names an iOS device. On macOS both answer
+# with something outside these families: hw.machine is the CPU ("arm64", "x86_64")
+# and hw.model names the Mac ("Mac14,2") or the virtual machine it runs in
+# ("VMware7,1"). Only the iOS families are listed, because the macOS side is not a
+# closed set.
+DEVICE_KEYS = ("hw.machine", "hw.model")
+IOS_MODEL_FAMILIES = ("iPhone", "iPad", "iPod")
+
+
+def sysctl_value(name):
+    """The string sysctl `name` reports, or None when it cannot be read.
+
+    Only Darwin provides libSystem, so on any other host the load fails and every
+    key reads as None; a key that is absent or unreadable reads as None the same way.
+    """
     try:
         libc = ctypes.CDLL("libSystem.B.dylib")
         size = ctypes.c_size_t(0)
-        if libc.sysctlbyname(b"kern.osproductversion", None, ctypes.byref(size),
+        if libc.sysctlbyname(name.encode("ascii"), None, ctypes.byref(size),
                              None, 0) != 0:
             return None
         buffer = ctypes.create_string_buffer(size.value)
-        if libc.sysctlbyname(b"kern.osproductversion", buffer, ctypes.byref(size),
+        if libc.sysctlbyname(name.encode("ascii"), buffer, ctypes.byref(size),
                              None, 0) != 0:
             return None
-        text = buffer.raw[:size.value].split(b"\0")[0].decode("ascii", "replace")
+        return buffer.raw[:size.value].split(b"\0")[0].decode("ascii", "replace")
     except (OSError, AttributeError):
+        return None
+
+
+def version_tuple(text):
+    """MAJOR.MINOR from a version string, or None when it does not have that shape."""
+    if text is None:
         return None
     parts = text.split(".")
     if len(parts) < 2:
@@ -406,6 +434,55 @@ def ios_version():
         return int(parts[0]), int(parts[1])
     except ValueError:
         return None
+
+
+def is_ios_model(model):
+    return model is not None and model.startswith(IOS_MODEL_FAMILIES)
+
+
+def device_identifier(read):
+    """The first of DEVICE_KEYS that names an iOS device, or None on any other host."""
+    for key in DEVICE_KEYS:
+        model = read(key)
+        if is_ios_model(model):
+            return model
+    return None
+
+
+def ios_version(read=None):
+    """The running iOS version as (major, minor), or None when this host is not iOS.
+
+    kern.osproductversion alone cannot answer this: on macOS the same call succeeds
+    and returns the host's macOS version (14.2, 27.0, ...), which reads as a
+    plausible iOS version and names the wrong dyldhook dylib. The device identifier
+    is what separates the two hosts, so a version counts only when one of
+    DEVICE_KEYS names an iOS device family. `read` stands in for libSystem, so a
+    test can present the keys a Mac reports without a Mac.
+    """
+    read = read or sysctl_value
+    if device_identifier(read) is None:
+        return None
+    return version_tuple(read("kern.osproductversion"))
+
+
+def off_device_refusal(read=None):
+    """The refusal for a host the dylib cannot be picked on, worded by what was read.
+
+    A device whose kern.osproductversion cannot be read and a Mac reporting its own
+    version both land here; naming the readings keeps the Mac case from being
+    reported as if the key had failed.
+    """
+    read = read or sysctl_value
+    product = read("kern.osproductversion")
+    if version_tuple(product) is None:
+        return ("cannot read kern.osproductversion off the device; this script "
+                "selects the dyldhook dylib by the running iOS version. Pass "
+                "--assume-ios MAJOR.MINOR only to rehearse off a device")
+    return ("kern.osproductversion reads %s, but no device identifier does: %s. This "
+            "host is not an iOS device, and this script selects the dyldhook dylib by "
+            "the running iOS version. Pass --assume-ios MAJOR.MINOR only to rehearse "
+            "off a device" % (product, ", ".join(
+                "%s reads %s" % (key, read(key)) for key in DEVICE_KEYS)))
 
 
 def dyldhook_name(is_arm64e, version):
@@ -536,7 +613,7 @@ class Run(object):
         print("      %-18s %s" % ("NOTE", text))
 
 
-def step_platform(run, basebin, dyld, assumed):
+def step_platform(run, basebin, dyld, assumed, read=None):
     run.head("read the Dopamine version and pick the dyldhook dylib")
     version_path = os.path.join(basebin, ".version")
     try:
@@ -547,16 +624,14 @@ def step_platform(run, basebin, dyld, assumed):
     if not version:
         raise Failure(1, "%s is empty" % version_path)
 
-    detected = ios_version()
+    detected = ios_version(read)
     if assumed:
         run.note("--assume-ios %d.%d overrides kern.osproductversion for rehearsal; the "
                  "dylib named below is only the right one on a device running that "
                  "version" % assumed)
         detected = assumed
     if detected is None:
-        raise Failure(1, "cannot read kern.osproductversion off the device; this "
-                         "script selects the dyldhook dylib by the running iOS version. "
-                         "Pass --assume-ios MAJOR.MINOR only to rehearse off a device")
+        raise Failure(1, off_device_refusal(read))
     name = dyldhook_name(dyld.is_arm64e, detected)
     dylib_path = os.path.join(basebin, name)
     if not os.path.exists(dylib_path):
@@ -913,8 +988,8 @@ def main(argv):
                         help="interpreter for a .py signer (default "
                              "/var/jb/usr/bin/python3)")
     parser.add_argument("--assume-ios", default=None, metavar="MAJOR.MINOR",
-                        help="rehearsal only: use this iOS version instead of "
-                             "kern.osproductversion when picking the dyldhook dylib")
+                        help="rehearsal only: use this iOS version instead of the "
+                             "one kern.osproductversion reports on a device")
     parser.add_argument("--force", action="store_true",
                         help="replace the output file if it already exists")
     parser.add_argument("--skip-verify", action="store_true",
