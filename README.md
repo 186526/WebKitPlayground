@@ -370,10 +370,10 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 `scripts/check-workflow-anchors.py` reads this file rather than a WebKit tree. It holds the line
 anchors the eleven registration sections of `docs/` cite and fails when an anchor no longer lands on
-the construct it names, when a section quotes a step or `run:` block count other than the file's 49
-and 44, or when a section gains a line anchor the manifest does not list. Run it after any edit to
-`build-webkit.yml`; a rewritten workflow moves every anchor below the edit, and the documents measure
-line numbers that only this checker keeps honest.
+the construct it names, when a section quotes an absolute step or `run:` block total that the next
+workflow addition would invalidate, or when a section gains a line anchor the manifest does not
+list. Run it after any edit to `build-webkit.yml`; a rewritten workflow moves every anchor below the
+edit, and the documents measure line numbers that only this checker keeps honest.
 
 ## Patches
 

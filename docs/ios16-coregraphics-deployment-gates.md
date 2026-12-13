@@ -362,19 +362,19 @@ rc=3
 | 位置 | 内容 |
 | --- | --- |
 | `:643-644` | 两个标志 `ref_needs_coregraphics_gate=0`、`ref_needs_coregraphics_spi_allowlist=0` |
-| `:961-991` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
-| `:1348-1349` | 两行回显，与其余 `ref_*` 标志放在一起 |
-| `:1545` 与 `:1559` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
-| `:2011-2026` 与 `:2072-2079` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
+| `:962-992` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
+| `:1373-1374` | 两行回显，与其余 `ref_*` 标志放在一起 |
+| `:1571` 与 `:1585` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
+| `:2053-2068` 与 `:2114-2121` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
 
 两个独立步骤：
 
 | 行号 | 标题 | 步骤下标（1 起算） |
 | --- | --- | --- |
-| `:2599` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 33 |
-| `:2621` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 34 |
+| `:2667` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 34 |
+| `:2689` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 35 |
 
-两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释。整个文件现在 49 个步骤、44 个 `run:` 块；本文档的两个步骤各带一个 `run:` 块。
+两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释；本文档的两个步骤各带一个 `run:` 块。
 
 ## 12. 没有执行的部分
 

@@ -4,9 +4,9 @@
 The eleven documents that register their checker in .github/workflows/build-webkit.yml cite line
 numbers for the flag initialisation, the precheck block, the echo line, the case arm, the post-apply
 recheck and the standalone gate step. Every gate added to the workflow shifts the lines below it, so
-anchors measured on an earlier tip go stale under documents written earlier. The numbers cannot be
-remembered from the last mission: the workflow is 49 steps and 44 run blocks today, and a document
-that still says otherwise is describing a file that no longer exists.
+anchors measured on an earlier tip go stale under documents written earlier. A step total cannot be
+written down at all: the workflow grows every time a gate lands, so this script measures its size
+from the parsed YAML at run time and the registration sections quote no total.
 
 This script holds the manifest of (document, section, anchor, concrete line) and checks three things
 for each entry:
@@ -37,8 +37,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-STEP_TOTAL = 49
-RUN_TOTAL = 44
+import yaml
 
 COREGRAPHICS = "docs/ios16-coregraphics-deployment-gates.md"
 LIQUID_GLASS = "docs/ios16-liquid-glass-deployment-gate.md"
@@ -93,30 +92,30 @@ ANCHORS: tuple[Anchor, ...] = (
     Anchor(
         COREGRAPHICS,
         "11. 工作流里的注册",
-        ":961-991",
+        ":962-992",
         (
-            (961, r"if \[ -f WebKit/Source/WTF/wtf/PlatformHave\.h \]; then"),
-            (963, r"check-coregraphics-deployment-gates\.py --needs-gate"),
-            (982, r"check-coregraphics-deployment-gates\.py --needs-allowlist"),
-            (991, r"^\s*fi$"),
+            (962, r"if \[ -f WebKit/Source/WTF/wtf/PlatformHave\.h \]; then"),
+            (964, r"check-coregraphics-deployment-gates\.py --needs-gate"),
+            (983, r"check-coregraphics-deployment-gates\.py --needs-allowlist"),
+            (992, r"^\s*fi$"),
         ),
     ),
     Anchor(
         COREGRAPHICS,
         "11. 工作流里的注册",
-        ":1348-1349",
+        ":1373-1374",
         (
-            (1348, r"the CoreGraphics colour-matrix and PDF area-of-interest gate patches"),
-            (1349, r"the CoreGraphics SPI allowlist patch is required"),
+            (1373, r"the CoreGraphics colour-matrix and PDF area-of-interest gate patches"),
+            (1374, r"the CoreGraphics SPI allowlist patch is required"),
         ),
     ),
     Anchor(
         COREGRAPHICS,
         "11. 工作流里的注册",
-        ":1545",
+        ":1571",
         (
             (
-                1545,
+                1571,
                 r"ios16-cgstyle-colormatrix-blur-gate\.patch\|"
                 r"ios16-coregraphics-pdf-area-of-interest-gate\.patch\)",
             ),
@@ -125,29 +124,29 @@ ANCHORS: tuple[Anchor, ...] = (
     Anchor(
         COREGRAPHICS,
         "11. 工作流里的注册",
-        ":1559",
-        ((1559, r"ios16-spi-audit-legacy-coregraphics-symbols\.patch\)"),),
+        ":1585",
+        ((1585, r"ios16-spi-audit-legacy-coregraphics-symbols\.patch\)"),),
     ),
     Anchor(
         COREGRAPHICS,
         "11. 工作流里的注册",
-        ":2011-2026",
+        ":2053-2068",
         (
-            (2011, r'basename "\$p"\)" = ios16-cgstyle-colormatrix-blur-gate\.patch'),
-            (2012, r"check-coregraphics-deployment-gates\.py"),
-            (2019, r'basename "\$p"\)" = ios16-coregraphics-pdf-area-of-interest-gate\.patch'),
-            (2020, r"check-coregraphics-deployment-gates\.py"),
-            (2026, r"^\s*fi$"),
+            (2053, r'basename "\$p"\)" = ios16-cgstyle-colormatrix-blur-gate\.patch'),
+            (2054, r"check-coregraphics-deployment-gates\.py"),
+            (2061, r'basename "\$p"\)" = ios16-coregraphics-pdf-area-of-interest-gate\.patch'),
+            (2062, r"check-coregraphics-deployment-gates\.py"),
+            (2068, r"^\s*fi$"),
         ),
     ),
     Anchor(
         COREGRAPHICS,
         "11. 工作流里的注册",
-        ":2072-2079",
+        ":2114-2121",
         (
-            (2072, r'basename "\$p"\)" = ios16-spi-audit-legacy-coregraphics-symbols\.patch'),
-            (2073, r"check-coregraphics-deployment-gates\.py"),
-            (2079, r"^\s*fi$"),
+            (2114, r'basename "\$p"\)" = ios16-spi-audit-legacy-coregraphics-symbols\.patch'),
+            (2115, r"check-coregraphics-deployment-gates\.py"),
+            (2121, r"^\s*fi$"),
         ),
     ),
     Anchor(
@@ -159,35 +158,35 @@ ANCHORS: tuple[Anchor, ...] = (
     Anchor(
         LIQUID_GLASS,
         "8. 工作流里的注册",
-        ":1190-1201",
+        ":1215-1226",
         (
-            (1190, r"if \[ -f WebKit/Source/WTF/wtf/PlatformHave\.h \]; then"),
-            (1192, r"check-liquid-glass-gate\.py --needs-gate"),
-            (1196, r"ref_needs_liquid_glass_gate=1"),
+            (1215, r"if \[ -f WebKit/Source/WTF/wtf/PlatformHave\.h \]; then"),
+            (1217, r"check-liquid-glass-gate\.py --needs-gate"),
+            (1221, r"ref_needs_liquid_glass_gate=1"),
         ),
     ),
     Anchor(
         LIQUID_GLASS,
         "8. 工作流里的注册",
-        ":1343",
-        ((1343, r"the Liquid Glass deployment-target gate is required"),),
+        ":1368",
+        ((1368, r"the Liquid Glass deployment-target gate is required"),),
     ),
     Anchor(
         LIQUID_GLASS,
         "8. 工作流里的注册",
-        ":1798-1811",
+        ":1840-1853",
         (
-            (1798, r"ios16-liquid-glass-deployment-gate\.patch\)"),
-            (1805, r'ref_needs_liquid_glass_gate" != 1'),
+            (1840, r"ios16-liquid-glass-deployment-gate\.patch\)"),
+            (1847, r'ref_needs_liquid_glass_gate" != 1'),
         ),
     ),
     Anchor(
         LIQUID_GLASS,
         "8. 工作流里的注册",
-        ":1993-2000",
+        ":2035-2042",
         (
-            (1993, r'basename "\$p"\)" = ios16-liquid-glass-deployment-gate\.patch'),
-            (1994, r"check-liquid-glass-gate\.py"),
+            (2035, r'basename "\$p"\)" = ios16-liquid-glass-deployment-gate\.patch'),
+            (2036, r"check-liquid-glass-gate\.py"),
         ),
     ),
     Anchor(
@@ -199,67 +198,67 @@ ANCHORS: tuple[Anchor, ...] = (
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":1169-1173",
+        ":1194-1198",
         (
-            (1169, r"if \[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy\.toml \] && \\"),
-            (1170, r"check-allowedspi-legacy-split\.py --needs-patch"),
-            (1172, r"ref_needs_spi_audit_legacy_split=1"),
+            (1194, r"if \[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy\.toml \] && \\"),
+            (1195, r"check-allowedspi-legacy-split\.py --needs-patch"),
+            (1197, r"ref_needs_spi_audit_legacy_split=1"),
         ),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":1339",
-        ((1339, r"the WebCore SPI audit allowlist split is required"),),
+        ":1364",
+        ((1364, r"the WebCore SPI audit allowlist split is required"),),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":1719",
-        ((1719, r"ios16-spi-audit-legacy-allowlist-split\.patch\)"),),
+        ":1761",
+        ((1761, r"ios16-spi-audit-legacy-allowlist-split\.patch\)"),),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":1727-1732",
+        ":1769-1774",
         (
-            (1727, r'ref_needs_spi_audit_legacy_split" != 1'),
-            (1730, r"REQUIRED PATCH DOES NOT APPLY"),
-            (1731, r"exit 1"),
+            (1769, r'ref_needs_spi_audit_legacy_split" != 1'),
+            (1772, r"REQUIRED PATCH DOES NOT APPLY"),
+            (1773, r"exit 1"),
         ),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":1941-1947",
+        ":1983-1989",
         (
-            (1941, r'basename "\$p"\)" = ios16-spi-audit-legacy-allowlist-split\.patch'),
-            (1942, r"check-allowedspi-legacy-split\.py"),
+            (1983, r'basename "\$p"\)" = ios16-spi-audit-legacy-allowlist-split\.patch'),
+            (1984, r"check-allowedspi-legacy-split\.py"),
         ),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":2385",
-        ((2385, r"- name: Check the WebCore SPI allowlist gates the six legacy names behind iOS 17\.0"),),
+        ":2435",
+        ((2435, r"- name: Check the WebCore SPI allowlist gates the six legacy names behind iOS 17\.0"),),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":2421",
-        ((2421, r"- name: Check the advanced privacy protections macro is off at an iOS 16 deployment target"),),
+        ":2471",
+        ((2471, r"- name: Check the advanced privacy protections macro is off at an iOS 16 deployment target"),),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":2442",
-        ((2442, r"- name: Check the window scene geometry reads are unreachable from the 16\.1 build"),),
+        ":2492",
+        ((2492, r"- name: Check the window scene geometry reads are unreachable from the 16\.1 build"),),
     ),
     Anchor(
         SPI_AUDIT_SPLIT,
         "9. 工作流里的注册",
-        ":2458",
-        ((2458, r"- name: Check the scroll indicator color sends are behind a capability test"),),
+        ":2508",
+        ((2508, r"- name: Check the scroll indicator color sends are behind a capability test"),),
     ),
     Anchor(
         SECURE_CODING,
@@ -270,147 +269,147 @@ ANCHORS: tuple[Anchor, ...] = (
     Anchor(
         SECURE_CODING,
         "8. 工作流的注册位置与跳过条件",
-        ":1005-1015",
+        ":1006-1016",
         (
-            (1005, r"if \[ -f WebKit/Source/WTF/wtf/PlatformHave\.h \]; then"),
-            (1007, r"check-secure-coding-deployment-gates\.py --needs-gate"),
-            (1010, r"ref_needs_secure_coding_gates=1"),
+            (1006, r"if \[ -f WebKit/Source/WTF/wtf/PlatformHave\.h \]; then"),
+            (1008, r"check-secure-coding-deployment-gates\.py --needs-gate"),
+            (1011, r"ref_needs_secure_coding_gates=1"),
         ),
     ),
     Anchor(
         SECURE_CODING,
         "8. 工作流的注册位置与跳过条件",
-        ":1350",
-        ((1350, r"the secure coding deployment gate patches are required"),),
+        ":1375",
+        ((1375, r"the secure coding deployment gate patches are required"),),
     ),
     Anchor(
         SECURE_CODING,
         "8. 工作流的注册位置与跳过条件",
-        ":1573",
-        ((1573, r"ios16-secure-coding-nsurlrequest-gate\.patch\)"),),
+        ":1599",
+        ((1599, r"ios16-secure-coding-nsurlrequest-gate\.patch\)"),),
     ),
     Anchor(
         SECURE_CODING,
         "8. 工作流的注册位置与跳过条件",
-        ":1587",
-        ((1587, r"ios16-secure-coding-protectionspace-gate\.patch\)"),),
+        ":1613",
+        ((1613, r"ios16-secure-coding-protectionspace-gate\.patch\)"),),
     ),
     Anchor(
         SECURE_CODING,
         "8. 工作流的注册位置与跳过条件",
-        ":2080-2099",
+        ":2122-2141",
         (
-            (2080, r"# The two secure coding patches need the same proof, one macro each"),
-            (2084, r'basename "\$p"\)" = ios16-secure-coding-nsurlrequest-gate\.patch'),
-            (2085, r"check-secure-coding-deployment-gates\.py"),
-            (2092, r'basename "\$p"\)" = ios16-secure-coding-protectionspace-gate\.patch'),
-            (2093, r"check-secure-coding-deployment-gates\.py"),
-            (2099, r"^\s*fi$"),
+            (2122, r"# The two secure coding patches need the same proof, one macro each"),
+            (2126, r'basename "\$p"\)" = ios16-secure-coding-nsurlrequest-gate\.patch'),
+            (2127, r"check-secure-coding-deployment-gates\.py"),
+            (2134, r'basename "\$p"\)" = ios16-secure-coding-protectionspace-gate\.patch'),
+            (2135, r"check-secure-coding-deployment-gates\.py"),
+            (2141, r"^\s*fi$"),
         ),
     ),
     Anchor(
         SECURE_CODING,
         "8. 工作流的注册位置与跳过条件",
-        ":2636-2659",
+        ":2704-2727",
         (
-            (2636, r"- name: Check both secure coding macros follow their deployment-target clauses"),
-            (2658, r"check-secure-coding-deployment-gates\.py"),
+            (2704, r"- name: Check both secure coding macros follow their deployment-target clauses"),
+            (2726, r"check-secure-coding-deployment-gates\.py"),
         ),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":897",
-        ((897, r"check-advanced-privacy-protections-gate\.py --needs-gate"),),
+        ":898",
+        ((898, r"check-advanced-privacy-protections-gate\.py --needs-gate"),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":919",
-        ((919, r"check-ui-window-scene-geometry-coordinate-space\.py --needs-gate"),),
+        ":920",
+        ((920, r"check-ui-window-scene-geometry-coordinate-space\.py --needs-gate"),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":939",
-        ((939, r"check-uikit-scrollbar-color-guard\.py --needs-guard"),),
+        ":940",
+        ((940, r"check-uikit-scrollbar-color-guard\.py --needs-guard"),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":1170",
-        ((1170, r"check-allowedspi-legacy-split\.py --needs-patch"),),
+        ":1195",
+        ((1195, r"check-allowedspi-legacy-split\.py --needs-patch"),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":1953",
-        ((1953, r'basename "\$p"\)" = ios16-advanced-privacy-protections-deployment-gate\.patch'),),
+        ":1995",
+        ((1995, r'basename "\$p"\)" = ios16-advanced-privacy-protections-deployment-gate\.patch'),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":1973",
-        ((1973, r'basename "\$p"\)" = ios16-ui-window-scene-geometry-coordinate-space-gate\.patch'),),
+        ":2015",
+        ((2015, r'basename "\$p"\)" = ios16-ui-window-scene-geometry-coordinate-space-gate\.patch'),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":1981",
-        ((1981, r'basename "\$p"\)" = ios16-uiscrollview-scroll-indicator-color-guard\.patch'),),
+        ":2023",
+        ((2023, r'basename "\$p"\)" = ios16-uiscrollview-scroll-indicator-color-guard\.patch'),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":1941",
-        ((1941, r'basename "\$p"\)" = ios16-spi-audit-legacy-allowlist-split\.patch'),),
+        ":1983",
+        ((1983, r'basename "\$p"\)" = ios16-spi-audit-legacy-allowlist-split\.patch'),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":2421",
-        ((2421, r"- name: Check the advanced privacy protections macro is off at an iOS 16 deployment target"),),
+        ":2471",
+        ((2471, r"- name: Check the advanced privacy protections macro is off at an iOS 16 deployment target"),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":2442",
-        ((2442, r"- name: Check the window scene geometry reads are unreachable from the 16\.1 build"),),
+        ":2492",
+        ((2492, r"- name: Check the window scene geometry reads are unreachable from the 16\.1 build"),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":2458",
-        ((2458, r"- name: Check the scroll indicator color sends are behind a capability test"),),
+        ":2508",
+        ((2508, r"- name: Check the scroll indicator color sends are behind a capability test"),),
     ),
     Anchor(
         ADVANCED_PRIVACY,
         "8. 工作流的注册位置与跳过条件",
-        ":2385",
-        ((2385, r"- name: Check the WebCore SPI allowlist gates the six legacy names behind iOS 17\.0"),),
+        ":2435",
+        ((2435, r"- name: Check the WebCore SPI allowlist gates the six legacy names behind iOS 17\.0"),),
     ),
     Anchor(
         VECTOR_DATA,
         "6. 补丁的 hunk 上下文跨过了两棵树的分歧点",
-        ":1875",
-        ((1875, r"git -C WebKit apply --unidiff-zero -v \"\$PWD/\$p\""),),
+        ":1917",
+        ((1917, r"git -C WebKit apply --unidiff-zero -v \"\$PWD/\$p\""),),
     ),
     Anchor(
         VECTOR_DATA,
         "7. 工作流的两个判定条件与各树的答案",
-        ":1029-1035",
+        ":1054-1060",
         (
-            (1029, r"if grep -qF 'magicCookie\.data\(\)'"),
-            (1034, r"ref_needs_vector_data_gates=1"),
+            (1054, r"if grep -qF 'magicCookie\.data\(\)'"),
+            (1059, r"ref_needs_vector_data_gates=1"),
         ),
     ),
     Anchor(
         VECTOR_DATA,
         "7. 工作流的两个判定条件与各树的答案",
-        ":1615-1630",
+        ":1657-1672",
         (
-            (1615, r"ios16-vector-data-private-callers\.patch\)"),
-            (1625, r"does not write a Vector through the private data\(\)"),
+            (1657, r"ios16-vector-data-private-callers\.patch\)"),
+            (1667, r"does not write a Vector through the private data\(\)"),
         ),
     ),
 )
@@ -426,14 +425,14 @@ class StepIndex:
 
 
 STEP_INDEXES: tuple[StepIndex, ...] = (
-    StepIndex(COREGRAPHICS, "11. 工作流里的注册", ":2599", "Check the CoreGraphics macros are off at an iOS 16 deployment target", 33),
-    StepIndex(COREGRAPHICS, "11. 工作流里的注册", ":2621", "Check the CoreGraphics SPI names are gated in the legacy allowlists", 34),
-    StepIndex(LIQUID_GLASS, "8. 工作流里的注册", ":2472", "Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target", 28),
-    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2385", "Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0", 24),
-    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2421", "Check the advanced privacy protections macro is off at an iOS 16 deployment target", 25),
-    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2442", "Check the window scene geometry reads are unreachable from the 16.1 build", 26),
-    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2458", "Check the scroll indicator color sends are behind a capability test", 27),
-    StepIndex(SECURE_CODING, "8. 工作流的注册位置与跳过条件", ":2636", "Check both secure coding macros follow their deployment-target clauses", 35),
+    StepIndex(COREGRAPHICS, "11. 工作流里的注册", ":2667", "Check the CoreGraphics macros are off at an iOS 16 deployment target", 34),
+    StepIndex(COREGRAPHICS, "11. 工作流里的注册", ":2689", "Check the CoreGraphics SPI names are gated in the legacy allowlists", 35),
+    StepIndex(LIQUID_GLASS, "8. 工作流里的注册", ":2522", "Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target", 28),
+    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2435", "Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0", 24),
+    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2471", "Check the advanced privacy protections macro is off at an iOS 16 deployment target", 25),
+    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2492", "Check the window scene geometry reads are unreachable from the 16.1 build", 26),
+    StepIndex(SPI_AUDIT_SPLIT, "9. 工作流里的注册", ":2508", "Check the scroll indicator color sends are behind a capability test", 27),
+    StepIndex(SECURE_CODING, "8. 工作流的注册位置与跳过条件", ":2704", "Check both secure coding macros follow their deployment-target clauses", 36),
 )
 
 # Tokens in these sections that cite a line in another file, not the workflow. They stay out of the
@@ -443,9 +442,9 @@ FOREIGN_ANCHORS: dict[tuple[str, str], frozenset[str]] = {
 }
 
 COUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(\d+)\s*个步骤"),
-    re.compile(r"(\d+)\s*个\s*`run:`\s*块"),
-    re.compile(r"(\d+)\s*个带\s*`run:`\s*块"),
+    re.compile(r"\d+\s*个步骤"),
+    re.compile(r"\d+\s*个\s*`run:`\s*块"),
+    re.compile(r"\d+\s*个带\s*`run:`\s*块"),
 )
 
 
@@ -494,10 +493,6 @@ def workflow_steps(lines: list[str]) -> list[tuple[int, str]]:
     return steps
 
 
-def workflow_run_blocks(lines: list[str]) -> int:
-    return sum(1 for line in lines if re.match(r"^\s*run:", line))
-
-
 def check_anchor(anchor: Anchor, workflow: list[str], texts: dict[str, list[str]]) -> list[str]:
     failures: list[str] = []
     text = section_text(texts[anchor.doc], anchor.section)
@@ -544,22 +539,49 @@ def check_step_index(entry: StepIndex, steps: list[tuple[int, str]], texts: dict
 
 
 def check_counts(texts: dict[str, list[str]]) -> list[str]:
+    """Reject an absolute step or run-block total in these sections.
+
+    The workflow grows whenever a gate lands, so a section that says "now 52 steps" is wrong after the
+    next merge. The checker measures the real size at run time for its report; the sections carry no
+    number, so nothing has to be edited when the workflow grows.
+    """
     failures: list[str] = []
     # An ordinal such as 「第 28 个步骤」 names a position, not a total; strip it before scanning so
-    # it is not read as a step count.
+    # it is not read as a count.
     strip_ordinal = re.compile(r"第\s*\d+\s*个步骤")
     for doc, _ in SECTIONS:
         for number, line in enumerate(texts[doc], 1):
             line = strip_ordinal.sub("", line)
             for pattern in COUNT_PATTERNS:
                 for match in pattern.finditer(line):
-                    claimed = int(match.group(1))
-                    expected = STEP_TOTAL if "步骤" in match.group(0) else RUN_TOTAL
-                    if claimed != expected:
-                        failures.append(
-                            f"{doc}:{number}: claims {claimed} in 「{match.group(0)}」, measured {expected}"
-                        )
+                    failures.append(
+                        f"{doc}:{number}: states an absolute count 「{match.group(0)}」; a section must "
+                        f"not quote a total that the next workflow addition invalidates"
+                    )
     return failures
+
+
+def workflow_size(workflow_path: Path) -> tuple[int, int]:
+    """Count the step elements and those carrying a ``run`` key, from the parsed YAML.
+
+    Declared nowhere: the workflow grows with every gate, so the numbers come from the file itself.
+    """
+    try:
+        document = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise SystemExit(f"Error: {workflow_path} is not valid YAML: {error}") from error
+    jobs = document.get("jobs") if isinstance(document, dict) else None
+    if not isinstance(jobs, dict):
+        raise SystemExit(f"Error: {workflow_path} has no jobs mapping")
+    elements = 0
+    with_run = 0
+    for job in jobs.values():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            continue
+        elements += len(steps)
+        with_run += sum(1 for step in steps if isinstance(step, dict) and "run" in step)
+    return elements, with_run
 
 
 def check_completeness(anchor_list: tuple[Anchor, ...], texts: dict[str, list[str]]) -> list[str]:
@@ -610,13 +632,14 @@ def main() -> int:
 
     failures: list[str] = []
 
-    print(f"== {workflow_path} ({len(workflow)} lines)")
+    step_elements, run_steps = workflow_size(workflow_path)
+    print(f"== {workflow_path} ({len(workflow)} lines, {step_elements} step elements, {run_steps} with a run key)")
     steps = workflow_steps(workflow)
-    run_blocks = workflow_run_blocks(workflow)
-    if len(steps) != STEP_TOTAL:
-        failures.append(f"workflow has {len(steps)} steps, the manifest expects {STEP_TOTAL}")
-    if run_blocks != RUN_TOTAL:
-        failures.append(f"workflow has {run_blocks} run blocks, the manifest expects {RUN_TOTAL}")
+    if len(steps) != step_elements:
+        failures.append(
+            f"the YAML holds {step_elements} step elements, the line scanner found {len(steps)}; the "
+            f"step indexes are counted over the line scanner"
+        )
 
     for anchor in ANCHORS:
         found = check_anchor(anchor, workflow, texts)
@@ -635,7 +658,7 @@ def main() -> int:
     count_failures = check_counts(texts)
     failures.extend(count_failures)
     if not count_failures:
-        print(f"ok   every quoted count is {STEP_TOTAL} steps and {RUN_TOTAL} run blocks")
+        print("ok   no registration section quotes an absolute step or run-block total")
 
     completeness = check_completeness(ANCHORS, texts)
     failures.extend(completeness)
