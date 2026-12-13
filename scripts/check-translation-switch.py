@@ -15,17 +15,20 @@ off:
 
   route B, both sides this build: the UI process loads our own WebKit.framework through
     scripts/install-webkit-override.sh, so both sides number messages identically and the flag must
-    stay false. Switching translation on here renumbers messages that were correct.
-    `InitializeConnection` is number 3076 on the 18.3.1 tree and 4729 on the 626 tree, and the
-    incoming table switches over the shipped 16.1 numbering, so an untranslated 16.1 handshake
-    number 2478 answers this build's own message at 2478 instead:
-    MessageName::RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged on 18.3.1 and
-    MessageName::VideoPresentationManager_SetRequiresTextTrackRepresentation on 626 - real messages
-    with no relation to the handshake. 2478 is not in isKnownUnmappedIncomingNumber, because the
-    tables do have a case for it, so the miss path that would flag the message is not taken and the
-    rename is silent. ConnectionCocoa.mm's
-    `decoder->messageName() == MessageName::InitializeConnection` then never fires, m_isConnected
-    stays false, and the page renders blank instead of reporting anything.
+    stay false. Switching translation on here renumbers messages that were correct, because both
+    incoming tables are keyed by the shipped 16.1 numbering, which ends at 3184, while
+    `InitializeConnection` is number 3076 on the 18.3.1 tree and 4729 on the 626 tree. 3076 is itself
+    a 16.1 number, so 18.3.1's table renames the handshake to the message that number belongs to,
+    MessageName::RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged; 3076 is not in
+    isKnownUnmappedIncomingNumber, so nothing flags the rename, the comparison against
+    `MessageName::InitializeConnection` never fires, m_isConnected stays false and the page renders
+    blank instead of reporting anything. 626's 4729 is past the table's last case, so
+    translateIncomingMessageName answers MessageName::Invalid and ConnectionCocoa.mm tags the decoder
+    droppedByTranslation while leaving its number as sent. That member's own handshake comparison
+    still matches, because 4729 was never renamed. What translation on breaks there is the traffic
+    after it: a 626 number the table has a case for is renamed to whichever 16.1 message carries that
+    number, and one it has no case for is tagged, logged by processIncomingMessage as a number the
+    table cannot map, and dropped before dispatch.
 
   route A, mixed generations: the UI process keeps the system framework, which is the shipped 16.1
     build, and only the helpers load this one, so the two sides number messages differently and the
