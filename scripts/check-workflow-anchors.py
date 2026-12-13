@@ -24,7 +24,9 @@ For each manifest entry it checks three things:
 
 Outside those sections a number is allowed, because the rest of a document may describe an earlier
 tip. Every full-path citation of the form ``.github/workflows/build-webkit.yml:<N>`` in docs/*.md is
-then checked against the workflow instead:
+then checked against the workflow instead. Only that form is resolved: a bare ``:NNN`` elsewhere in a
+document, and a full-path citation outside docs/, are out of scope by design, because the first needs
+an antecedent the checker does not track and the second is another directory's own gate:
 
   * the cited range lies inside the file and is not blank;
   * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,

@@ -18,8 +18,9 @@ behaviours the checker needs and the scope it must not exceed:
                must count it and the parsed YAML must still agree;
   citations    a full-path ``.github/workflows/build-webkit.yml:NNN`` citation anywhere in docs/ is
                resolved against the workflow: the range must exist and be non-blank, and the sentence
-               must quote a code span the cited range holds. The current tree still carries ten stale
-               citations, and the case below names all ten so the expected failure cannot drift.
+               must quote a code span the cited range holds. The mutation cases run on a document the
+               suite writes itself, so a docs edit cannot leave them editing nothing; the real tree is
+               also checked, and it must report a citation exactly when docs/ still carries one.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -41,9 +42,9 @@ LIQUID_GLASS_SECTION = "## 8. 工作流里的注册"
 LIQUID_GLASS_STEP = "Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target"
 BOOTSTRAP_DOC = "docs/ios16-bootstrap-contract.md"
 
-# The ten citations that point past the construct they quote on the tip this test ships with. M114
-# rewrites them; when it lands, this tuple empties and the case below becomes a pass, so the list is
-# the expected-failure contract for the tree, not a permanent exemption.
+# The ten citations M114 rewrote. docs/ on this tip carries none of them, so the real-tree case below
+# requires a clean exit; if one of these tokens reappears in docs/, the case requires it to be reported
+# again. The list is the known-stale contract for the tree, not a permanent exemption.
 STALE_CITATIONS = (
     ".github/workflows/build-webkit.yml:905-907",
     ".github/workflows/build-webkit.yml:1712",
@@ -83,15 +84,26 @@ def copy_tree(root: Path) -> None:
     shutil.copy2(REPO_ROOT / WORKFLOW, root / WORKFLOW)
 
 
-def citation_fixture(root: Path) -> None:
-    """The clean tree plus the one document whose only citation resolves.
+# The fixture's own sentence. It carries exactly one resolvable citation: line 13 of the workflow is
+# ``      webkit_ref:``, and ``webkit_ref`` is the span the clause quotes. The text is written here
+# rather than copied from the real document, so a docs mission that rewrites that sentence cannot
+# leave every mutation below editing nothing.
+CITATION_FIXTURE = """# 构建身份
 
-    It is not a registered document, so the section scans never read it; the citation scan covers
-    every markdown file under docs/, which is why a resolvable citation can be proven green here.
+本工程只在 18.3 一侧构建（派发时在 `.github/workflows/build-webkit.yml:13` 的 `webkit_ref` 里写明 tag）。
+"""
+
+
+def citation_fixture(root: Path) -> None:
+    """The clean tree plus one document the test owns, holding a single resolvable citation.
+
+    It is written at an unregistered document's path, so the section scans never read it while the
+    citation scan covers every markdown file under docs/ — which is why a resolvable citation can be
+    proven green, and why each mutation below edits text that nothing outside this suite can rewrite.
     """
     copy_tree(root)
     (root / BOOTSTRAP_DOC).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / BOOTSTRAP_DOC, root / BOOTSTRAP_DOC)
+    (root / BOOTSTRAP_DOC).write_text(CITATION_FIXTURE, encoding="utf-8")
 
 
 def run(root: Path) -> subprocess.CompletedProcess[str]:
@@ -306,11 +318,10 @@ def main() -> int:
         "Result: PASS",
     )
 
-    # The two-tree contract. Until M114 rewrites them, the real docs/ carry ten citations that point
-    # past the construct they quote, so the checker must exit 1 and name every remaining one. The
-    # case measures the tokens still present in docs/, so it stays honest after M114 lands: the ones
-    # rewritten disappear from both the documents and the findings, and the case then requires a
-    # clean exit rather than a fixed failure.
+    # The two-tree contract. M114 has rewritten the ten citations this suite once pinned, so the real
+    # docs/ now carries none of them and the checker must exit 0. The case still reads the real tree
+    # through run_real(), so if any listed token reappears it must be reported, and any citation
+    # outside the list fails outright.
     with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
         root = Path(directory)
         citation_fixture(root)
