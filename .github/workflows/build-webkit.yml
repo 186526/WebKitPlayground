@@ -195,6 +195,48 @@ jobs:
             echo "::error::no scripts/test-*.py suite ran, so this step would pass without testing anything"
             exit 1
           fi
+          # The glob above is test-*.py, so it can never see the one shell suite.
+          # scripts/test-check-ios-deployment-gates.sh ran nowhere before this block, and widening
+          # the glob would not have run it either: the loop pipes every match through python3, so a
+          # .sh match would fail there instead of executing. Each interpreter therefore gets its own
+          # list, counter and guard.
+          #
+          # That suite pins scripts/check-ios-deployment-gates.sh, which `Assert iOS 16.1 deployment
+          # gates` and `Verify the packaged deb and its source` both call, so without it a checker
+          # that had stopped noticing a newer minos still failed only after the deb was built and
+          # packaged. The suite builds synthetic Mach-O fixtures, so it needs no clone, no build and
+          # no device, and it belongs this early for the same reason the python suites do.
+          #
+          # What it needs on the runner: zsh ships with macOS; dpkg-deb comes from the `dpkg`
+          # install above; the suite finds lipo through `xcrun -f lipo` and the checker finds
+          # llvm-objdump through `xcrun --find llvm-objdump`, both from the Xcode selected earlier.
+          # Should either xcrun lookup fail, the suite falls back to `lipo` on PATH, which macOS
+          # always has, and the checker falls back to `command -v llvm-objdump`, which resolves in
+          # the toolchain directory this step has already prepended to PATH.
+          #
+          # The suites are named rather than globbed, and each name must be on disk: a glob would
+          # also execute a .sh helper that is not a suite, and a name that rotted would drop the
+          # coverage without a word.
+          zsh_suites=(scripts/test-check-ios-deployment-gates.sh)
+          for suite in "${zsh_suites[@]}"; do
+            if [ ! -f "${suite}" ]; then
+              echo "::error::shell suite ${suite} is not on disk, so this step no longer covers it"
+              exit 1
+            fi
+          done
+          zsh_ran=0
+          for suite in "${zsh_suites[@]}"; do
+            echo "== ${suite}"
+            zsh "${suite}"
+            zsh_ran=$((zsh_ran + 1))
+          done
+          echo "ran ${zsh_ran} of ${#zsh_suites[@]} scripts/test-*.sh suites"
+          # Its own guard, because the python counter says nothing about this list: an emptied list
+          # would otherwise report success having run no shell suite.
+          if [ "${zsh_ran}" -eq 0 ]; then
+            echo "::error::no scripts/test-*.sh suite ran, so the deployment gate checker would go untested"
+            exit 1
+          fi
 
       - name: Measure disk before clone
         continue-on-error: true

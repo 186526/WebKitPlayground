@@ -184,6 +184,22 @@ check "thin 18.5 image fails and names 18.5" 1 \
     "minos ios 18.5 is newer than 16.1" \
     "${CHECKER}" --deb "${WORK}/thin-bad.deb"
 
+# --max-minos moves the ceiling the same image is held to. Both directions are pinned, because a
+# case that only ran at a raised ceiling would also pass if the flag were ignored and the image
+# happened to satisfy the default.
+check "--max-minos at the image's minos passes" 0 "Result: PASS" \
+    "${CHECKER}" --deb "${WORK}/thin-bad.deb" --max-minos 18.5
+check "--max-minos below the image's minos fails and names the ceiling" 1 \
+    "minos ios 18.5 is newer than 18.4" \
+    "${CHECKER}" --deb "${WORK}/thin-bad.deb" --max-minos 18.4
+# The checker accepts three components and compares by component with the missing ones read as
+# zero, so 18.4.9 is below 18.5 and 18.5.0 is not above it.
+check "a three-component --max-minos below the image's minos fails" 1 \
+    "minos ios 18.5 is newer than 18.4.9" \
+    "${CHECKER}" --deb "${WORK}/thin-bad.deb" --max-minos 18.4.9
+check "a three-component --max-minos at the image's minos passes" 0 "Result: PASS" \
+    "${CHECKER}" --deb "${WORK}/thin-bad.deb" --max-minos 18.5.0
+
 write_macho "${WORK}/fat-a" 16.1 0x0100000C 0
 write_macho "${WORK}/fat-b" 18.5 0x0100000C 0x80000002
 chmod 755 "${WORK}/fat-a" "${WORK}/fat-b"
