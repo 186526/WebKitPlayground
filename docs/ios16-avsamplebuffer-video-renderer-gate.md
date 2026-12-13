@@ -311,4 +311,4 @@ clang -E -P t1.mm    # ((void)(renderering)); return true;
 
 ## 9. README 与索引
 
-`README.md:430` 是本补丁在补丁表里的那一行，`README.md:627-629` 是本文在 `docs/` 索引里的条目。
+`README.md:435` 是本补丁在补丁表里的那一行，`README.md:632-634` 是本文在 `docs/` 索引里的条目。
