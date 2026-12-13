@@ -3,7 +3,7 @@
 
 Source/WTF/wtf/PlatformHave.h in the 626 tree defines HAVE_WK_SECURE_CODING_NSURLREQUEST for every
 PLATFORM(COCOA) at :1228-1230, with no deployment-target test. It also defines
-HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE twice: once behind the version clause at :1238-1245
+HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE twice: once behind the version clause at :1240-1246
 (macOS 15.4, iOS and macCatalyst 18.4, visionOS 2.4, watchOS 11.4, tvOS 18.4) and once more at
 :1841-1843 behind `!defined(HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE) && PLATFORM(COCOA)`. The
 tail block wins wherever the first would not fire: at a 16.1 deployment target the clause leaves
@@ -14,7 +14,7 @@ decide, which is why the second patch removes it rather than rewriting it.
 The 18.3.1 tree carries the request clause at :1413-1418 keyed on macOS 15, iOS and macCatalyst 18,
 visionOS 2, watchOS 11 and tvOS 18, with no !defined guard, and the patch copies that block
 unchanged. 18.3.1 has no NSURLProtectionSpace macro at all, so the second patch cannot be a copy;
-it removes the 626 tail and leaves the :1238-1245 clause to stand alone.
+it removes the 626 tail and leaves the :1240-1246 clause to stand alone.
 
 What the request macro decides: CoreIPCNSURLRequest.mm sits wholly inside
 `#if PLATFORM(COCOA) && HAVE(WK_SECURE_CODING_NSURLREQUEST)`, and it encodes a request by
@@ -92,7 +92,7 @@ NOT_NEEDED = 3
 # (label, defines, expected value). Each entry supplies exactly the WTF_PLATFORM_* macros
 # PlatformLegacy.h defines for that platform, so no term is invented that the real build would not
 # supply. The request cases follow the 18.3.1 clause: off below 16.1's neighbours and on from the
-# major the clause names. The protection-space cases follow 626 :1238-1245, whose boundaries sit at
+# major the clause names. The protection-space cases follow 626 :1240-1246, whose boundaries sit at
 # x.4 of each named major; 18.3 and 18.4 both appear so a clause narrowed to the wrong minor fails.
 CASES: dict[str, tuple[tuple[str, dict[str, str], str], ...]] = {
     NSURLREQUEST: (

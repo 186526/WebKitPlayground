@@ -108,7 +108,7 @@ NSURLRequest wrapped by CoreIPCNSURLRequest
 
 ## 4. `HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE` 在 626 树被尾部重定义抵消
 
-626 树里这个宏定义两次。第一次在 `PlatformHave.h:1238-1245`，带完整的五平台版本条件：
+626 树里这个宏定义两次。第一次在 `PlatformHave.h:1240-1246`，带完整的五平台版本条件：
 
 ```c
 #if ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 150400) \
@@ -157,11 +157,11 @@ clang -E -P -x c++ .tmp/probe.cpp \
 
 三段分开求值，同一组 `-D` 参数下：
 
-- 只保留 `:1238-1245` 的版本条件：`FINAL_VALUE 0`。
+- 只保留 `:1240-1246` 的版本条件：`FINAL_VALUE 0`。
 - 只保留 `:1841-1843` 的尾部块：`FINAL_VALUE 1`。
 - 两段都在（626 树原样）：`FINAL_VALUE 1`。
 
-所以补丁只改 `:1238` 不解决问题，必须删掉尾部那一块，让版本条件单独生效。18.3.1 树里没有这个宏，也没有对应的包装类，它的 `WebCoreArgumentCodersCocoa.serialization.in:389` 仍然把 `NSURLProtectionSpace` 映射到 `CoreIPCNSURLProtectionSpace`，由 `webkit_secure_coding` 字典声明提供。
+所以补丁只改 `:1240` 不解决问题，必须删掉尾部那一块，让版本条件单独生效。18.3.1 树里没有这个宏，也没有对应的包装类，它的 `WebCoreArgumentCodersCocoa.serialization.in:389` 仍然把 `NSURLProtectionSpace` 映射到 `CoreIPCNSURLProtectionSpace`，由 `webkit_secure_coding` 字典声明提供。
 
 ## 5. 宏为 1 时保护空间走私有 SPI，16.1 没有对应读数
 
@@ -185,7 +185,7 @@ clang -E -P -x c++ .tmp/probe.cpp \
 
 关于危害：16.1 上 `NSURLProtectionSpace` 的这两个私有方法没有设备读数，所以本文不主张 16.1 一定会崩溃。可以确认的是结构事实：宏为 1 时编解码路径调用的是只有 `HAVE` 分支才声明的私有 SPI，宏为 0 时走的是 16.1 已经在用的字典形态；626 树的尾部重定义让 16.1 构建必然取前者。tower 对 `NSURLRequest` 的读数说明这套 plist 接口在 16.1 的 Foundation 里不是普遍存在的，但同一结论是否适用于 `NSURLProtectionSpace` 未经测量。这一半的补丁让树回到 18.3.1 的形态，也就是回到不依赖这两个方法的形态；它预防的是一种未被证实的风险，不是一次已记录的崩溃。
 
-`Scripts/webkit/opaque_ipc_types.tracking.in:317` 还列着 `WebKit::CoreIPCNSURLProtectionSpaceData.distnames`。这项条目在宏为 0 后是否报错本轮没有验证，列在此处作为后续检查项。
+`Scripts/webkit/opaque_ipc_types.tracking.in:317` 还列着 `WebKit::CoreIPCNSURLProtectionSpaceData.distnames`。这项检查只有一个方向：`Scripts/generate-serializers.py:350-355` 只在一个不透明类型的成员缺少登记时报错，没有代码反向遍历登记文件核对声明，所以宏为 0 后这条登记不会触发报错。
 
 ## 6. 两个补丁的改动
 
@@ -197,7 +197,7 @@ clang -E -P -x c++ .tmp/probe.cpp \
 
 ### 6.2 `ios16-secure-coding-protectionspace-gate.patch`
 
-一个文件、一个 hunk，`@@ -1838,10 +1838,6 @@`。删掉 `PlatformHave.h:1841-1843` 的三个尾部行及紧随其后的一行空行，`#if !defined(HAVE_UITOUCH_ROLLANGLE)` 与 `#if !defined(HAVE_WK_SECURE_CODING_NSURLCREDENTIAL)` 之间保留原有的两行空行。`:1238-1245` 不动，删除尾部块之后它成为该宏唯一的定义点，在第 4 节的三段求值里回答 0。
+一个文件、一个 hunk，`@@ -1838,10 +1838,6 @@`。删掉 `PlatformHave.h:1841-1843` 的三个尾部行及紧随其后的一行空行，`#if !defined(HAVE_UITOUCH_ROLLANGLE)` 与 `#if !defined(HAVE_WK_SECURE_CODING_NSURLCREDENTIAL)` 之间保留原有的两行空行。`:1240-1246` 不动，删除尾部块之后它成为该宏唯一的定义点，在第 4 节的三段求值里回答 0。
 
 第二个 hunk 与前一个补丁在同一文件，行号相差 600 余行，所以两个补丁可以按任意顺序套用：本轮在 626 树的副本上按文件名顺序依次 `git apply`，第二个补丁落在偏移 4 行的位置，最终文件里 `HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE` 只剩一处 `#define`。
 
@@ -205,7 +205,7 @@ clang -E -P -x c++ .tmp/probe.cpp \
 
 `scripts/check-secure-coding-deployment-gates.py` 用 clang 的预处理器对宏块求值，两个宏各一张用例表。
 
-`NSURLREQUEST` 的 13 个用例：iOS 16.1、17.5、18.0，macCatalyst 16.1、18.0，macOS 14、15，visionOS 1.0、2.0，watchOS 10、11，tvOS 17、18。`NSURLPROTECTIONSPACE` 的 13 个用例按 `:1238-1245` 的边界取：iOS 16.1、18.3、18.4，macCatalyst 16.1、18.4，macOS 15.3、15.4，visionOS 2.3、2.4，watchOS 11.3、11.4，tvOS 18.3、18.4。每个用例只提供 `PlatformLegacy.h` 对该平台确实会定义的 `WTF_PLATFORM_*` 宏。
+`NSURLREQUEST` 的 13 个用例：iOS 16.1、17.5、18.0，macCatalyst 16.1、18.0，macOS 14、15，visionOS 1.0、2.0，watchOS 10、11，tvOS 17、18。`NSURLPROTECTIONSPACE` 的 13 个用例按 `:1240-1246` 的边界取：iOS 16.1、18.3、18.4，macCatalyst 16.1、18.4，macOS 15.3、15.4，visionOS 2.3、2.4，watchOS 11.3、11.4，tvOS 18.3、18.4。每个用例只提供 `PlatformLegacy.h` 对该平台确实会定义的 `WTF_PLATFORM_*` 宏。
 
 切块方式是按 `#define` 所在行向上找最近的 `#if`、向下找最近的 `#endif`，宏定义几次就切出几块。求值时逐块求值再取或，与预处理器的行为一致：任一可达的 `#define` 生效，宏就是 1。正因为逐块求值，第 4 节那个尾部块即使被单独看也能复现它对 16.1 的真实影响。
 
@@ -232,9 +232,9 @@ cp .tmp183/wk183/Source/WTF/wtf/PlatformHave.h "$W"/183.h
 | 18.3.1 | `--platform-have "$W"/183.h` | 0 | 0 | 0（打印 SKIP） |
 | 头文件不存在 | `--platform-have "$W"/absent.h` | 1 | 1 | 1 |
 
-626 未打补丁时的失败条数：两个宏一起 14 条，`NSURLREQUEST` 单独 8 条（1 条结构断言加 7 个部署目标），`NSURLPROTECTIONSPACE` 单独 8 条（1 条结构断言加 7 个部署目标）。626 打补丁后 26 个用例全部通过。
+626 未打补丁时的失败条数：两个宏一起 16 条，`NSURLREQUEST` 单独 8 条（1 条结构断言加 7 个部署目标），`NSURLPROTECTIONSPACE` 单独 8 条（1 条结构断言加 7 个部署目标）。626 打补丁后 26 个用例全部通过。
 
-18.3.1 的 `NSURLREQUEST` 列有宏，13 个用例全部通过；`NSURLPROTECTIONSPACE` 列打印 SKIP，整体仍为 0。若只打第一个补丁，第二个宏的检查保留 7 条部署目标失败，说明两个宏的检查互相独立。
+18.3.1 的 `NSURLREQUEST` 列有宏，13 个用例全部通过；`NSURLPROTECTIONSPACE` 列打印 SKIP，整体仍为 0。若只打第一个补丁，`--macro NSURLREQUEST` 返回 0，`--macro NSURLPROTECTIONSPACE` 仍报 8 条（尾部块的结构断言加 7 个部署目标），说明两个宏的检查互相独立。
 
 ## 8. 工作流的注册位置与跳过条件
 
@@ -261,4 +261,4 @@ cp .tmp183/wk183/Source/WTF/wtf/PlatformHave.h "$W"/183.h
 
 工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 42 个步骤，所有 `run:` 块通过 `bash -n`。没有触发真实的 GitHub Actions 运行。
 
-未验证项：第 5 节末尾的 `opaque_ipc_types.tracking.in:317`，以及 `NSURLProtectionSpace` 两个私有方法在 16.1 上的实际存在性。
+未验证项：`NSURLProtectionSpace` 两个私有方法在 16.1 上的实际存在性。
