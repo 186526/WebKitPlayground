@@ -635,13 +635,13 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 ### 5.3 顶层 `.xpc` 被搬进 `WebKit.framework/XPCServices`
 
-`:329-342` 做这件事。三种情况：
+`:1284-1297` 做这件事。三种情况：
 
 - `WebKit.framework/XPCServices/<name>` 已存在且是符号链接：删掉链接，把顶层那份移进去（`:1290-1291`）；
-- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`:338-340`）；
-- 该位置不存在：直接移入（`:341`）。
+- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`:1293-1294`）；
+- 该位置不存在：直接移入（`:1296`）。
 
-`:329` 的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 `:155` 的 `PREFIX="/var/jb"` 与 `:168` 的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
+`:1284` 的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 `:296` 的 `PREFIX="/var/jb"` 与 `:309` 的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
 
 ### 5.4 这个 deb 装上之后能避开哪一条
 
