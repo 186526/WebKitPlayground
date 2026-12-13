@@ -3012,6 +3012,35 @@ jobs:
           fi
           python3 scripts/check-cgalphagate-deployment-gates.py "${args[@]}"
 
+      - name: Check the isInteractivelyResizing read keeps its capability test and polarity
+        if: success()
+        run: |
+          set -euo pipefail
+          # WKWebViewIOS.mm:1247 in the 626 tree reads
+          # self.window.windowScene.effectiveGeometry.isInteractivelyResizing inside
+          # -_didCommitLayerTree:...transactionID:, which carries no BEGIN_BLOCK_OBJC_EXCEPTIONS, so
+          # an absent selector throws uncaught in the UI process. The 16.1 device implements
+          # neither the getter nor a second route to it (tower readings in
+          # docs/ios16-wkwebview-interactive-resize-guard.md: class_copyMethodList lists seven
+          # instance methods on UIWindowSceneGeometry and isInteractivelyResizing is not among them,
+          # with interfaceOrientation, systemFrame and -[UIView layer] present as controls).
+          #
+          # patches/ios16-ui-window-scene-geometry-coordinate-space-gate.patch already rewrites the
+          # line into the respondsToSelector: form, and the window scene geometry step above runs
+          # that patch's checker. That checker pins presence only: an inverted test
+          # (respondsToSelector: && isInteractivelyResizing) passes it, yet makes an absent selector
+          # mean "resizing", which skips the deferred geometry dispatch and reintroduces the
+          # rdar://157669095 SFSafariViewController misplacement. This step pins the polarity and
+          # the receiver, so a rewrite that keeps a test but flips its answer fails here.
+          #
+          # This step runs whatever apply_patch says and is not keyed on a patch name, because no
+          # patch owns the line: the sibling patch does, and this checker is a separate assertion
+          # about the shape that patch must leave behind. A ref whose file has no
+          # isInteractivelyResizing read at all (18.3.1) has nothing to keep and the checker prints
+          # SKIP.
+          python3 scripts/check-interactive-resize-guard.py \
+            --webkit-m WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true
 

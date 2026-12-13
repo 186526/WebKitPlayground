@@ -362,7 +362,8 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the CoreGraphics macros are off at an
   iOS 16 deployment target`, `Check the CoreGraphics SPI names are gated in the legacy allowlists`,
   `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
-  CoreText and IOSurface switches are behind their deployment targets`, then `Assert iOS 16.1
+  CoreText and IOSurface switches are behind their deployment targets`,
+  `Check the isInteractivelyResizing read keeps its capability test and polarity`, then `Assert iOS 16.1
   deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
@@ -475,7 +476,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 47 records, grouped by what they answer.
+`docs/` holds 48 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -549,7 +550,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (18):
+Building (19):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -603,6 +604,11 @@ Building (18):
 - [`ios16-ui-glass-effect-gate.md`](docs/ios16-ui-glass-effect-gate.md) — `+[UIButtonConfiguration
   glassButtonConfiguration]` is iOS 26, the PDF page number indicator sends it on every iOS device,
   and the patch gates `HAVE_UI_GLASS_EFFECT` on the deployment target.
+- [`ios16-wkwebview-interactive-resize-guard.md`](docs/ios16-wkwebview-interactive-resize-guard.md) —
+  the `isInteractivelyResizing` read at `WKWebViewIOS.mm:1247`, the full enclosing method and why it
+  has no exception block, the proof that the merged window-scene geometry gate already carries the
+  `respondsToSelector:` guard, why no second patch can exist beside it, and the polarity hole
+  `check-interactive-resize-guard.py` closes.
 
 - [`ios16-secure-coding-deployment-gates.md`](docs/ios16-secure-coding-deployment-gates.md) — the two
   `WK_SECURE_CODING_*` macros 626 leaves on for every Cocoa platform, the tail block at
