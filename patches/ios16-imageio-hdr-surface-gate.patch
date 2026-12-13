@@ -68,19 +68,20 @@ diff --git a/Source/WebCore/Configurations/AllowedSPI.toml b/Source/WebCore/Conf
 index 2ec059e..98334d0 100644
 --- a/Source/WebCore/Configurations/AllowedSPI.toml
 +++ b/Source/WebCore/Configurations/AllowedSPI.toml
-@@ -128,6 +128,16 @@ symbols = [
+@@ -128,6 +128,17 @@ symbols = [
  ]
  
  [[temporary-usage]]
 +# Every one of these twelve is an ImageIO HDR-gain-map entry point or constant that 16.1 does not
 +# export and that only #if HAVE(SUPPORT_HDR_DISPLAY_APIS) blocks reference: the declarations in
 +# PAL/pal/spi/cg/ImageIOSPI.h, the reads in platform/graphics/cocoa/ShareableGainMap.cpp and the
-+# callers in platform/graphics/cg/ImageDecoderCG.cpp. platforms/ios16-imageio-hdr-surface-gate.patch
-+# lowers that switch to a 26.0 deployment-target test, so a 16.1 build imports none of the twelve and
-+# PhaseScriptExecution "Audit SPI use" reports each as "is not used" unless the entry says when it
-+# applies. The gate is the switch itself rather than requires-os: generate-platform-args writes every
-+# truthy HAVE_ macro into platform-enabled-swift-args.<arch>.resp, which audit-spi reads back through
-+# an @file, so the audit sees the same value the compiler saw.
++# callers in platform/graphics/cg/ImageDecoderCG.cpp.
++# patches/ios16-imageio-hdr-surface-gate.patch lowers that switch to a 26.0 deployment-target test,
++# so a 16.1 build imports none of the twelve and PhaseScriptExecution "Audit SPI use" reports each as
++# "is not used" unless the entry says when it applies. The gate is the switch itself rather than
++# requires-os: generate-platform-args writes every truthy HAVE_ macro into
++# platform-enabled-swift-args.<arch>.resp, which audit-spi reads back through an @file, so the audit
++# sees the same value the compiler saw.
 +requires = [ "HAVE_SUPPORT_HDR_DISPLAY_APIS" ]
  request = "rdar://175714562"
  cleanup = "rdar://175714562"
@@ -270,14 +271,15 @@ index 5e987c8..2804d1a 100644
      "CGPDFDocumentIsTaggedPDF",
      "CGPDFPageLayoutGetAreaOfInterestAtPoint",
      "CGSVGDocumentCreateFromData",
-@@ -1112,3 +1110,20 @@ symbols = [
+@@ -1112,3 +1110,21 @@ symbols = [
      "CGImageSetCachingFlags",
  ]
  requires = ["ENABLE_GPU_PROCESS_MODEL"]
 +
-+# The two ImageIO entry points arrive in iOS 17.0 and the macOS 14.0 equivalent. platforms/
-+# ios16-imageio-hdr-surface-gate.patch gates each at its call site with the macro PlatformHave.h
-+# gains for it, so a 16.1 build imports neither and "Audit SPI use" reports both as "is not used".
++# The two ImageIO entry points arrive in iOS 17.0 and the macOS 14.0 equivalent.
++# patches/ios16-imageio-hdr-surface-gate.patch gates each at its call site with the macro
++# PlatformHave.h gains for it, so a 16.1 build imports neither and "Audit SPI use" reports both as
++# "is not used".
 +# The gate is the macro rather than requires-os: generate-platform-args writes every truthy HAVE_
 +# macro into platform-enabled-swift-args.<arch>.resp, which audit-spi reads back through an @file.
 +[[legacy]]

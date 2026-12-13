@@ -10,9 +10,13 @@ The 626 tree reads 23 names that the 16.1 system does not export. Sixteen of the
 Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h; the other seven appear in no header of the local 16.2 SDK
 and in no local tbd, and are called from WebCore. Each was measured absent on iPad14,4 (iPadOS 16.1,
 20B82) by dlsym against the loaded handle, and independently from the iPhoneOS16.2.sdk ImageIO.tbd and
-CoreGraphics.tbd export lists, which agree name for name. The four IMAGEIO_EXTERN names that 16.2 does
-export -- kCGImageAuxiliaryDataInfoMetadata, CGImageSourceGetTypeWithData, CGImageSourceSetAllowableTypes
-and CGImageCreateFromIOSurface -- are not in the list and stay bare.
+CoreGraphics.tbd export lists, which agree name for name. The seven IMAGEIO_EXTERN names that 16.2
+does export -- kCGImageAuxiliaryDataInfoMetadata, kCGImageSourceShouldCacheImmediately,
+kCGImageSourceShouldPreferRGB32, kCGImageSourceSkipMetadata, kCGImageSourceSubsampleFactor,
+kCGImageSourceUseHardwareAcceleration and CGImageCreateFromIOSurface -- are not in the list and stay
+bare. Two further names from the same header, CGImageSourceGetTypeWithData and
+CGImageSourceSetAllowableTypes, are bare declarations at ImageIOSPI.h:71-72 with no IMAGEIO_EXTERN at
+all; the 16.2 SDK exports both, so they stay bare too.
 
 Four things make those names reachable on a 16.1 build:
 
