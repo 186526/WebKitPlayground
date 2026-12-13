@@ -413,20 +413,20 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   produced with `scripts/check-ios-deployment-gates.sh --build-dir`; the same checker runs again in
   `Verify the packaged deb and its source`, this time in `--deb` mode over the packaged archive.
 
-`scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` rather than a WebKit
-tree. It holds the constructs the eleven registration sections of `docs/` cite — flag assignments,
-checker invocations, log messages, `case` arms, patch-name rechecks and step titles. It fails when a
-construct is gone from the code of the workflow or matches more than one line of it, when a section
-stops citing a construct the manifest lists, or when a section quotes a workflow line number, a step
-position or an absolute step or `run:` block total. Comments do not count, whether the whole line is
-commented out or the text sits after a command's `#`. None of those numbers is stored: a line and a
-step position both move with every step added above them, so the sections name the construct and the
-checker resolves it at run time. Outside those sections a number is still allowed, but a full-path
-citation of `.github/workflows/build-webkit.yml` with `:N` or `:N-M` in `docs/*.md` must stay inside
-the file and clear of blank lines, and the clause carrying it, split at `。！？；`, must hold a
-backticked span that appears in the code of those lines; a citation onto a comment-only line cannot
-pass. A bare `:NNN`, and a citation outside `docs/`, are out of scope. Run it after an edit to the
-workflow or to a document that cites it.
+`scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` and `README.md`
+rather than a WebKit tree. It holds the constructs the eleven registration sections of `docs/` cite:
+flag assignments, checker invocations, messages, `case` arms, patch-name rechecks and step titles.
+It fails when a construct is gone from the code of the workflow or matches more than one line, when
+a section stops citing a construct the manifest lists, or when a section quotes a workflow line
+number, a step position or an absolute step or `run:` block total. Comments do not count, whether
+the whole line is commented out or the text sits after a command's `#`. Numbers are not stored: a
+line and a step position both move with every step added above them, so a section names the
+construct and the checker resolves it at run time. Outside those sections a number is allowed, but a
+full-path citation in `docs/*.md` of `.github/workflows/build-webkit.yml` or `README.md` must stay
+inside the file, be non-blank, and hold a backticked span its clause quotes, split at `。！？；` and
+read between neighbouring citations, on the range's first line — or on the first cell of a
+patch-table row that names the patch there. A bare `:NNN` and a citation outside `docs/` are out of
+scope. An edit above a README row moves every citation below it, so run this after either changes.
 
 ## Patches
 

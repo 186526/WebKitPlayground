@@ -16,11 +16,15 @@ behaviours the checker needs and the scope it must not exceed:
                section fails, while the same text outside the sections is not this checker's subject;
   unnamed      a step with neither ``name`` nor ``uses`` is a legal step element, so the line scanner
                must count it and the parsed YAML must still agree;
-  citations    a full-path ``.github/workflows/build-webkit.yml:NNN`` citation anywhere in docs/ is
-               resolved against the workflow: the range must exist and be non-blank, and the sentence
-               must quote a code span the cited range holds. The mutation cases run on a document the
-               suite writes itself, so a docs edit cannot leave them editing nothing; the real tree is
-               also checked, and it must report a citation exactly when docs/ still carries one.
+  citations    a full-path ``.github/workflows/build-webkit.yml:NNN`` or ``README.md:NNN`` citation
+               anywhere in docs/ is resolved against the file it names: the range must exist, be
+               non-blank, and hold a code span the citing clause quotes. The lookup reads the range's
+               first line only, and a patch-table row whose first cell is the patch name is read by
+               that cell, so a one-line shift above a cited row fails instead of resolving against
+               the neighbour that moved into the range. A citation written directly after a Han
+               character is still a citation. The mutation cases run on a document and a README the
+               suite writes itself, so a docs edit cannot leave them editing nothing; the real tree
+               is also checked, and it must report a citation exactly when docs/ still carries one.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -37,6 +41,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent / "check-workflow-anchors.py"
 REPO_ROOT = SCRIPT.parent.parent
 WORKFLOW = ".github/workflows/build-webkit.yml"
+README = "README.md"
 LIQUID_GLASS_DOC = "docs/ios16-liquid-glass-deployment-gate.md"
 LIQUID_GLASS_SECTION = "## 8. 工作流里的注册"
 LIQUID_GLASS_STEP = "Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target"
@@ -76,12 +81,13 @@ def registered_docs() -> list[str]:
 
 
 def copy_tree(root: Path) -> None:
-    """Copy the documents the section scans read and the workflow they resolve against."""
+    """Copy the documents the section scans read, the workflow, and the README they cite by line."""
     for doc in registered_docs():
         (root / doc).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / doc, root / doc)
     (root / ".github/workflows").mkdir(parents=True)
     shutil.copy2(REPO_ROOT / WORKFLOW, root / WORKFLOW)
+    shutil.copy2(REPO_ROOT / README, root / README)
 
 
 # The fixture's own sentence. It carries exactly one resolvable citation: line 13 of the workflow is
@@ -92,6 +98,96 @@ CITATION_FIXTURE = """# 构建身份
 
 本工程只在 18.3 一侧构建（派发时在 `.github/workflows/build-webkit.yml:13` 的 `webkit_ref` 里写明 tag）。
 """
+
+# The README fixture. Line 3 is ``| WebKit `main` at the 626 generation | `deadbeefcafe` |``, so a
+# citation of line 3 quotes a construct that is on it; line 4 is blank, so a range that reaches it is
+# rejected; line 5 is a second row, so a stale citation that lands there quotes nothing. The commit
+# string and the row label are written here, so the case pins the rule rather than the tree's README.
+README_FIXTURE = """# README
+
+| WebKit `main` at the 626 generation | `deadbeefcafe` |
+
+| `ios16-example-gate` | the patch row |
+"""
+
+README_CITATION_DOC = "docs/readme-citation-fixture.md"
+README_CITATION = """# 引用
+
+那条读数出自 `README.md:3`，也就是 `deadbeefcafe` 那一行。
+"""
+
+# A patch table and the sentences that cite its rows. Line 6 is the beta row, and the alpha row above
+# it names `ios16-beta-gate` in its own prose: a one-line shift puts the alpha row on line 6, where a
+# lookup over the whole range still finds the name the sentence quotes.
+PATCH_TABLE_FIXTURE = """# README
+
+| Patch | Fault |
+| --- | --- |
+| `ios16-alpha-gate` | fences the `ios16-beta-gate` switch |
+| `ios16-beta-gate` | turns the switch on |
+"""
+
+PATCH_TABLE_DOC = """# 引用
+
+补丁表里 `README.md:6` 是 `ios16-beta-gate` 那一行。
+"""
+
+# An index whose bullets wrap. The beta entry opens on line 7 and runs to line 8, and the line above it
+# is the tail of the alpha entry, so a one-line shift makes the range open on that tail.
+INDEX_FIXTURE = """# README
+
+## Documentation
+
+- [`ios16-alpha.md`](docs/ios16-alpha.md) — why the alpha gate
+  exists, and what it fences.
+- [`ios16-beta.md`](docs/ios16-beta.md) — why the beta gate
+  exists.
+"""
+
+INDEX_DOC = """# 引用
+
+本文在索引里的条目是 `README.md:7-8`，即 `ios16-beta.md` 那一项。
+"""
+
+# A build table row whose first cell is prose and whose quoted commit sits in the second cell, the
+# shape of the README row cited as ``README.md:56``. The row is not a patch row, so the lookup reads
+# the whole line; a rule that read only the first cell would fail the unshifted citation. The first
+# data row sits above the cited one, so an inserted line puts it in the cited range's place.
+BUILD_TABLE_FIXTURE = """# README
+
+| WebKit source | Commit |
+| --- | --- |
+| `releases/Apple/Safari-18.3.1-iOS-18.3.2` | `1b670a0c038dd7c909cca0c46346670f43c6334d` |
+| WebKit `main` at the 626 generation | `2c78fb2b073dfc40602c0080f4707063b543b8d0` |
+"""
+
+BUILD_TABLE_DOC = """# 引用
+
+那一行是 `README.md:6`，提交为 `2c78fb2b073dfc40602c0080f4707063b543b8d0`。
+"""
+
+# The same sentence with the citation written straight after a Han character and with a space. Both
+# name a line the file does not have, so both must be reported; the first is only reported when the
+# lookbehind treats the Han character as a neighbour rather than as part of a filename.
+CJK_DOC = """# 引用
+
+见README.md:9999，`ios16-beta-gate` 是那一行。
+"""
+
+CJK_SPACED_DOC = """# 引用
+
+见 README.md:9999，`ios16-beta-gate` 是那一行。
+"""
+
+ANCHOR_DOC = "docs/anchor-citation-fixture.md"
+
+ANCHOR_FIXTURES: dict[str, tuple[str, str]] = {
+    "patch-row": (PATCH_TABLE_FIXTURE, PATCH_TABLE_DOC),
+    "index-entry": (INDEX_FIXTURE, INDEX_DOC),
+    "build-row": (BUILD_TABLE_FIXTURE, BUILD_TABLE_DOC),
+    "cjk": (PATCH_TABLE_FIXTURE, CJK_DOC),
+    "cjk-spaced": (PATCH_TABLE_FIXTURE, CJK_SPACED_DOC),
+}
 
 
 def citation_fixture(root: Path) -> None:
@@ -104,6 +200,45 @@ def citation_fixture(root: Path) -> None:
     copy_tree(root)
     (root / BOOTSTRAP_DOC).parent.mkdir(parents=True, exist_ok=True)
     (root / BOOTSTRAP_DOC).write_text(CITATION_FIXTURE, encoding="utf-8")
+
+
+def readme_fixture(root: Path) -> None:
+    """The clean tree plus a README and a citing document the test owns.
+
+    The README citations in the real docs/ name rows that the tree's own edits move, so their numbers
+    are part of the tree under test rather than something a regression case can shift. The suite
+    therefore writes its own README and its own citing document: an inserted line shifts the citation
+    exactly as it does in the real file, and no docs edit can leave these cases editing nothing.
+    """
+    copy_tree(root)
+    (root / README).write_text(README_FIXTURE, encoding="utf-8")
+    (root / README_CITATION_DOC).write_text(README_CITATION, encoding="utf-8")
+
+
+def anchor_fixture(kind: str):
+    """The clean tree plus one README shape and the sentence that cites it."""
+
+    def seed(root: Path) -> None:
+        readme, doc = ANCHOR_FIXTURES[kind]
+        copy_tree(root)
+        (root / README).write_text(readme, encoding="utf-8")
+        (root / ANCHOR_DOC).write_text(doc, encoding="utf-8")
+
+    return seed
+
+
+def insert_above(needle: str):
+    """Insert one line above the line that starts with ``needle``."""
+
+    def change(text: str) -> str:
+        lines = text.splitlines(keepends=True)
+        for index, line in enumerate(lines):
+            if line.startswith(needle):
+                lines.insert(index, "An inserted paragraph.\n")
+                return "".join(lines)
+        raise SystemExit(f"Error: no line starts with {needle!r}")
+
+    return change
 
 
 def run(root: Path) -> subprocess.CompletedProcess[str]:
@@ -400,6 +535,159 @@ def main() -> int:
         "Result: PASS",
         seed=citation_fixture,
     )
+
+    # A README citation is resolved the same way a workflow citation is: the line must exist, be
+    # non-blank, and hold the construct the citing clause quotes.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        readme_fixture(root)
+        check("a README citation that lands on its row passes", run(root), 0, "Result: PASS")
+
+    # The regression this gate exists for: an edit above the cited row inserts lines and the citation
+    # keeps its old number. The gate must name the citation and fail, not pass because the line exists.
+    case(
+        "a README citation whose row moved fails",
+        README,
+        lambda text: text.replace("# README\n", "# README\n\nAn inserted paragraph.\n", 1),
+        1,
+        [
+            "cites README.md:3",
+            "does not hold the code the sentence quotes (「deadbeefcafe」)",
+            "Result: FAIL",
+        ],
+        seed=readme_fixture,
+    )
+
+    # The other direction of the same edit: the README gains the inserted lines and the document
+    # carries the new number, so the citation resolves again. Without this the case above could pass
+    # by failing every README citation.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        readme_fixture(root)
+        edit(
+            root / README,
+            lambda text: text.replace("# README\n", "# README\n\nAn inserted paragraph.\n", 1),
+        )
+        edit(root / README_CITATION_DOC, replace("README.md:3`", "README.md:5`"))
+        check("a README citation renumbered to the moved row passes", run(root), 0, "Result: PASS")
+
+    case(
+        "a README citation past the end of the file fails",
+        README_CITATION_DOC,
+        replace("README.md:3`", "README.md:9999`"),
+        1,
+        ["cites README.md:9999", "README.md has 5 lines, so the range is out of bounds"],
+        seed=readme_fixture,
+    )
+
+    case(
+        "a README citation onto a blank line fails",
+        README_CITATION_DOC,
+        replace("README.md:3`", "README.md:4`"),
+        1,
+        ["cites README.md:4", "at least one line in the range is blank"],
+        seed=readme_fixture,
+    )
+
+    # A citation is read with its own prose, not with the prose of the citation beside it. Here the
+    # second citation quotes a span that the first citation's row holds; if the two shared a lookup,
+    # the first would pass on a span its own words never name.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        readme_fixture(root)
+        edit(
+            root / README_CITATION_DOC,
+            replace("也就是 `deadbeefcafe` 那一行。", "是那一行，`README.md:5` 的 `deadbeefcafe`。"),
+        )
+        check(
+            "a citation cannot borrow the next citation's span",
+            run(root),
+            1,
+            ["cites README.md:3", "does not hold the code the sentence quotes (no code span)"],
+        )
+
+    case(
+        "a README citation quoting a span from another row fails",
+        README_CITATION_DOC,
+        replace("`deadbeefcafe` 那一行", "`ios16-example-gate` 那一行"),
+        1,
+        ["cites README.md:3", "does not hold the code the sentence quotes (「ios16-example-gate」)"],
+        seed=readme_fixture,
+    )
+
+    # A clause whose quoted construct sits on the sentence's second line still resolves, because a
+    # wrapped paragraph is joined before the clause is read.
+    case(
+        "a README citation whose span wraps onto the next line still resolves",
+        README_CITATION_DOC,
+        replace("也就是 `deadbeefcafe` 那一行", "也就是\n`deadbeefcafe` 那一行"),
+        0,
+        "Result: PASS",
+        seed=readme_fixture,
+    )
+
+    # A one-line shift above a patch table puts the row above the cited one in the cited row's place.
+    # That row's own cell-2 prose names the patch the sentence quotes, so a lookup over any span in
+    # the range would pass; the row is identified by its first cell instead.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        anchor_fixture("patch-row")(root)
+        check("a patch-table citation that lands on its row passes", run(root), 0, "Result: PASS")
+
+    case(
+        "a patch-table citation whose row shifted by one line fails",
+        README,
+        insert_above("| Patch | Fault |"),
+        1,
+        ["cites README.md:6", "「ios16-beta-gate」", "Result: FAIL"],
+        seed=anchor_fixture("patch-row"),
+    )
+
+    # A one-line shift inside a wrapped index makes the cited range open on the previous entry's
+    # continuation line, which still falls inside the range. The lookup reads the range's first line.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        anchor_fixture("index-entry")(root)
+        check("a wrapped index citation that lands on its entry passes", run(root), 0, "Result: PASS")
+
+    case(
+        "a wrapped index citation whose entry shifted by one line fails",
+        README,
+        insert_above("- [`ios16-alpha.md`]"),
+        1,
+        ["cites README.md:7-8", "「ios16-beta.md」", "Result: FAIL"],
+        seed=anchor_fixture("index-entry"),
+    )
+
+    # The row cited as ``README.md:56`` holds a commit rather than a patch name, so the first-cell rule
+    # must not apply to it. Both directions are pinned: the unshifted citation passes, and a shift above
+    # it fails, which is what a first-cell lookup would report even before any edit.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        anchor_fixture("build-row")(root)
+        check("a build-table citation that lands on its row passes", run(root), 0, "Result: PASS")
+
+    case(
+        "a build-table citation whose row shifted by one line fails",
+        README,
+        insert_above("| `releases/Apple/"),
+        1,
+        ["cites README.md:6", "「2c78fb2b073dfc40602c0080f4707063b543b8d0」", "Result: FAIL"],
+        seed=anchor_fixture("build-row"),
+    )
+
+    # A citation written straight after a Han character is still a citation. Without ``re.ASCII`` the
+    # lookbehind reads the Han character as a word character, drops the match, and the stale number is
+    # never examined. The spaced form is the control that already worked. Both are pinned in both
+    # directions: the stale number fails, and the same sentence pointed at the real row passes.
+    for kind, label in (("cjk", "directly after a Han character"), ("cjk-spaced", "after a space")):
+        with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+            root = Path(directory)
+            anchor_fixture(kind)(root)
+            check(f"a citation {label} on a stale number fails", run(root), 1,
+                  ["cites README.md:9999", "out of bounds", "Result: FAIL"])
+            edit(root / ANCHOR_DOC, replace("README.md:9999", "README.md:6"))
+            check(f"a citation {label} on its row passes", run(root), 0, "Result: PASS")
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
