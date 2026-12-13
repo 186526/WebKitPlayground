@@ -240,12 +240,12 @@ cp .tmp183/wk183/Source/WTF/wtf/PlatformHave.h "$W"/183.h
 
 两个补丁共用一个 flag 与一个 checker，在 `.github/workflows/build-webkit.yml` 里出现五次：
 
-- `ref_needs_secure_coding_gates=0` 的默认值在 `:638`。
-- 预检在 `:941-964`：以 `--needs-gate` 求值，0 置 flag，3 视为跳过，其余退出码打出 `::error::` 并终止作业。
-- echo 行在 `:1175`。
-- 应用循环里两个 `case` 分支在 `:1370` 与 `:1384`：flag 为 1 时打 `REQUIRED PATCH DOES NOT APPLY` 并终止，否则打印跳过消息。
-- 应用成功后的复检在 `:1702-1717`，两个补丁各一次，用 `--macro` 只查自己那一半，因为循环按文件名顺序取补丁，第一次复检时第二个补丁还没套上。复检失败打 `PATCH APPLIED BUT HAS NO EFFECT`。
-- 独立步骤 `Check both secure coding macros follow their deployment-target clauses` 在 `:2090-2113`，条件为 `if: inputs.apply_patch == 'true'`，一次检查两个宏。
+- `ref_needs_secure_coding_gates=0` 的默认值在 `:640`。
+- 预检在 `:956-966`：以 `--needs-gate` 求值，0 置 flag，3 视为跳过，其余退出码打出 `::error::` 并终止作业。
+- echo 行在 `:1232`。
+- 应用循环里两个 `case` 分支在 `:1427` 与 `:1441`：flag 为 1 时打 `REQUIRED PATCH DOES NOT APPLY` 并终止，否则打印跳过消息。
+- 应用成功后的复检在 `:1813-1831`，两个补丁各一次，用 `--macro` 只查自己那一半，因为循环按文件名顺序取补丁，第一次复检时第二个补丁还没套上。复检失败打 `PATCH APPLIED BUT HAS NO EFFECT`。
+- 独立步骤 `Check both secure coding macros follow their deployment-target clauses` 在 `:2250-2273`，条件为 `if: inputs.apply_patch == 'true'`，一次检查两个宏。
 
 跳过条件按树形态决定，不看 ref 名：
 
@@ -259,6 +259,6 @@ cp .tmp183/wk183/Source/WTF/wtf/PlatformHave.h "$W"/183.h
 
 两个补丁的套用只在 626 树副本上验证过：`git apply --check`、`git apply --unidiff-zero --check` 与 `patch -p1 --dry-run` 都返回 0，按顺序套用后文件里只剩一处 `HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE` 定义。18.3.1 树上两个补丁都套不上，按设计走跳过分支。
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 42 个步骤，所有 `run:` 块通过 `bash -n`。没有触发真实的 GitHub Actions 运行。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 44 个步骤，其中 39 个 `run:` 块全部通过 `bash -n`。没有触发真实的 GitHub Actions 运行。
 
 未验证项：`NSURLProtectionSpace` 两个私有方法在 16.1 上的实际存在性。
