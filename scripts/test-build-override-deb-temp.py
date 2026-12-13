@@ -31,6 +31,11 @@ The cases:
   `case_real_dpkg_deb` runs the script with the host's dpkg-deb when one is installed, so the stub
   cannot hide a build step that has stopped working.
 
+  `case_missing_gnu_tool` runs this suite twice under a PATH of its own making, once with nothing on
+  it and once with only a link to the host's sha256sum.  Each run must exit 2 naming the tool the
+  PATH lacks, and neither may print a traceback: a binary absent from PATH raises FileNotFoundError
+  inside the probe, before the exit-2 message could be reached.
+
 GNU coreutils is required, not skipped: the script reads `sha256sum` and `stat -c %s`, and BSD
 spellings make the script itself fail.  A host without them exits 2 with the reason, because a
 skipped suite here would report success while testing nothing.
@@ -121,13 +126,25 @@ def check(label: str, condition: bool, detail: str) -> None:
     failures.append(f"{label}: {detail}")
 
 
+def run_probe(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run one GNU-tool probe, or None when the binary is not on PATH at all."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+
+
 def missing_gnu_tool() -> str | None:
     """Name the GNU coreutils tool the script needs and this host lacks, or None."""
     with tempfile.NamedTemporaryFile() as probe:
-        sha = subprocess.run(["sha256sum", "--version"], capture_output=True, text=True)
+        sha = run_probe(["sha256sum", "--version"])
+        if sha is None:
+            return "GNU coreutils sha256sum (not on PATH)"
         if sha.returncode != 0 or "GNU coreutils" not in sha.stdout:
             return "GNU coreutils sha256sum (its --version does not name GNU coreutils)"
-        size = subprocess.run(["stat", "-c", "%s", probe.name], capture_output=True, text=True)
+        size = run_probe(["stat", "-c", "%s", probe.name])
+        if size is None:
+            return "GNU coreutils stat (not on PATH)"
         if size.returncode != 0 or not size.stdout.strip().isdigit():
             return "GNU coreutils stat (stat -c %s did not print a size)"
     return None
@@ -332,6 +349,38 @@ def case_prefix_wiring() -> None:
               f"the pre-fix wiring left {leaked} in TMPDIR instead of the one stage directory")
 
 
+def run_suite_with_path(root: Path, directory: Path) -> subprocess.CompletedProcess[str]:
+    """Run this suite with PATH reduced to directory, as the tower's reproduction does."""
+    environment = {"PATH": str(directory), "HOME": str(root), "TMPDIR": str(root)}
+    return subprocess.run([sys.executable, str(Path(__file__).resolve())],
+                          capture_output=True, text=True, env=environment, timeout=120)
+
+
+def case_missing_gnu_tool() -> None:
+    label = "a PATH without a GNU tool makes the suite exit 2 naming it, not raise"
+    with tempfile.TemporaryDirectory(prefix="override-deb-missing-") as work:
+        root = Path(work)
+        # The empty PATH lacks both tools; the second PATH holds sha256sum but not stat, which is
+        # where a probe that only handled the non-GNU case still raised before returning the name.
+        # main() has already required both tools of this host, so sha256sum is there to link.
+        empty = root / "empty"
+        empty.mkdir()
+        partial = root / "partial"
+        partial.mkdir()
+        (partial / "sha256sum").symlink_to(shutil.which("sha256sum"))
+        for name, directory in (("sha256sum", empty), ("stat", partial)):
+            result = run_suite_with_path(root, directory)
+            combined = result.stdout + result.stderr
+            problems = []
+            if result.returncode != 2:
+                problems.append(f"exit {result.returncode}, expected 2")
+            if f"GNU coreutils {name} (not on PATH)" not in combined:
+                problems.append(f"no message naming {name} (not on PATH)")
+            if "Traceback" in combined:
+                problems.append("a traceback replaced the message")
+            check(f"{label} ({name})", not problems, "\n".join(problems) + f"\n{combined}")
+
+
 def case_real_dpkg_deb() -> None:
     label = "the script still builds a package with the host's dpkg-deb"
     if shutil.which("dpkg-deb") is None:
@@ -356,6 +405,7 @@ def main() -> int:
         return 2
 
     case_one_exit_trap()
+    case_missing_gnu_tool()
     case_stubbed_success()
     case_stubbed_failure({"STUB_EXTRA": "./var/jb/unexpected"}, "载荷路径集合与预期不一致")
     case_stubbed_failure({"STUB_FAIL_BUILD": "1"}, "stand-in build failed")
