@@ -281,8 +281,8 @@ jobs:
           set -euo pipefail
           # The same four roots packaging/build-override-deb.sh scans at step 10, run on the
           # checkout here so a private address or a pasted credential stops the job in seconds
-          # instead of after the build. The two documents are roots of their own: the operator
-          # runbook shows the sudo password flow, which is the text this gate exists to inspect.
+          # instead of after the build. The two documents are roots of their own because the call
+          # site names them: their coverage comes from the caller, not from a rule hitting inside.
           # The scanner exits 2 when a root is missing or not scannable, so a renamed document
           # fails this step rather than shrinking the scan silently.
           python3 packaging/scan-secrets.py \
