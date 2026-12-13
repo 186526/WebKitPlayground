@@ -211,8 +211,11 @@ jobs:
           # install above; the suite finds lipo through `xcrun -f lipo` and the checker finds
           # llvm-objdump through `xcrun --find llvm-objdump`, both from the Xcode selected earlier.
           # Should either xcrun lookup fail, the suite falls back to `lipo` on PATH, which macOS
-          # always has, and the checker falls back to `command -v llvm-objdump`, which resolves in
-          # the toolchain directory this step has already prepended to PATH.
+          # always has, and the checker falls back to `command -v llvm-objdump`. That second
+          # fallback is inferred rather than observed: this step already prepends the directory
+          # holding `xcrun --find llvm-nm` to PATH, and an LLVM toolchain ships llvm-objdump beside
+          # llvm-nm, so the fallback should resolve in that directory. Neither fallback has been
+          # exercised on a runner, because both xcrun lookups are expected to succeed there.
           #
           # The suites are named rather than globbed, and each name must be on disk: a glob would
           # also execute a .sh helper that is not a suite, and a name that rotted would drop the

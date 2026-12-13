@@ -275,7 +275,7 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 ## 10. README 与索引
 
-`README.md:420` 说 `patches/` 有 62 个文件（60 张增量补丁加 2 份 worktree dump），`README.md:424` 说 `ios16-*` 有 39 个，这两个数与本文所在的树一致：
+`README.md:433` 说 `patches/` 有 62 个文件（60 张增量补丁加 2 份 worktree dump），`README.md:437` 说 `ios16-*` 有 39 个，这两个数与本文所在的树一致：
 
 ```bash
 cd <仓库根>
@@ -285,9 +285,9 @@ git ls-tree --name-only HEAD patches/ | grep -c worktree                     # 2
 git ls-tree --name-only HEAD patches/ | grep -c ios16-                       # 39
 ```
 
-本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 计入上面 `patches/` 的三个计数。它在补丁表里的那一行是 `README.md:464`，按字母序排在 `ios16-vector-data-private-callers` 与 `ios16-xpc-bootstrap-compat` 之间。
+本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 计入上面 `patches/` 的三个计数。它在补丁表里的那一行是 `README.md:477`，按字母序排在 `ios16-vector-data-private-callers` 与 `ios16-xpc-bootstrap-compat` 之间。
 
-`docs/` 索引那行的声明在 `README.md:531`，写的是 `docs/` holds 51 records；本文在索引里的条目是 `README.md:638-640`。下面这段按声明数字、磁盘上的文件数与索引里的链接条数三处核对：
+`docs/` 索引那行的声明在 `README.md:544`，写的是 `docs/` holds 51 records；本文在索引里的条目是 `README.md:651-653`。下面这段按声明数字、磁盘上的文件数与索引里的链接条数三处核对：
 
 ```bash
 cd <仓库根>
