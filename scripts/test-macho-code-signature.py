@@ -20,8 +20,11 @@ writes to the checkout, and `dopamine-basebin/macho_fixture.py` builds the Mach-
 clang, SDK or device is needed.
 
 The positive cases are asserted too, because a checker that fails everything proves nothing: a tree
-holding a signed image must survey, a seal that covers its image must read as valid, and comparing
-a survey against itself must pass with the note that the run cannot tell a signer ran.
+holding a signed image must survey, an image carrying no signature must still get an absent row and
+exit 0, a seal that covers its image must read as valid, and comparing a survey against itself must
+pass with the note that the run cannot tell a signer ran.  The absent-row case pins behaviour that
+already held at main, so it guards the docstring's distinction between reading no image and reading
+an unsigned one rather than a fix from this branch.
 
 Usage: python3 scripts/test-macho-code-signature.py
 """
@@ -215,6 +218,34 @@ def case_before_survey_is_not_utf8() -> None:
           result.stderr)
 
 
+def case_unsigned_image_still_gets_a_row() -> None:
+    """A Mach-O with no LC_CODE_SIGNATURE reads `absent` and exits 0, not 2.
+
+    The survey's refusal is for a root it read no image under, not for a root whose images carry
+    no signature: the absent row is a reading, and compare is what turns it into a violation.  The
+    distinction matters because the two clauses read the same way, and a survey that exited 2 here
+    would stop the packaging run before compare could say which image is unsigned.
+    """
+    with tempfile.TemporaryDirectory() as work:
+        root = write_tree(Path(work), {"payload/Image.dylib": build_macho(("code",))})
+        result = run("survey", str(root / "payload"))
+        before = Path(work) / "before.txt"
+        before.write_text(result.stdout, encoding="utf-8")
+        compare = run("compare", "--before", str(before), str(root / "payload"))
+    rows = [line.split("\t") for line in result.stdout.splitlines() if "\t" in line]
+    problems = []
+    if result.returncode != 0:
+        problems.append(f"survey exit {result.returncode}, expected 0: {result.stderr}")
+    if [(row[0], row[1], row[3]) for row in rows] != [("Image.dylib", "thin", "absent")]:
+        problems.append(f"the row reads {rows}, not Image.dylib thin absent")
+    if compare.returncode != 1:
+        problems.append(f"compare exit {compare.returncode}, expected 1 for a never-signed image")
+    if "no code signature" not in compare.stderr:
+        problems.append("compare did not report the absent row as a violation")
+    check("an image with no signature still gets an absent row and survey exits 0", problems,
+          result.stdout + result.stderr + compare.stderr)
+
+
 def case_compare_missing_root() -> None:
     """The root guard answers compare's re-survey too, rather than reporting every image gone."""
     with tempfile.TemporaryDirectory() as work:
@@ -336,6 +367,7 @@ def main() -> int:
     case_missing_before_survey()
     case_before_survey_is_not_utf8()
     case_compare_missing_root()
+    case_unsigned_image_still_gets_a_row()
     case_compare_keeps_empty_payload_semantics()
     case_survey_reads_a_signed_image()
     case_valid_seal_reads_valid()

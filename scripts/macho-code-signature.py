@@ -14,13 +14,15 @@ Subcommands:
       when an image would ship with a seal that does not cover it, no seal at
       all, or a seal this run removed.
 
-Survey exits 2 when its root is not a directory, or when no image under it
-carries a signature: a survey that read no signature is not a pass, because
-STEP 6 of package-webkit-device-deb.sh brackets the signing pass with one, and
-an empty reading would otherwise report that payload clean without having looked
-at it.  Compare exits 2 when it cannot read the --before file, as a missing file
-or as bytes that are not UTF-8.  It keeps its own empty-reading semantics for the
-payload side, which the survey before it has already rejected.
+Survey exits 2 when its root is not a directory, or when it read no image under it
+at all: a survey that read no image is not a pass, because STEP 6 of
+package-webkit-device-deb.sh brackets the signing pass with one, and an empty
+reading would otherwise report that payload clean without having looked at it.
+An image that carries no signature still gets a row reading absent, and the
+survey exits 0; compare is what turns that row into a violation.  Compare exits
+2 when it cannot read the --before file, as a missing file or as bytes that are
+not UTF-8.  It keeps its own empty-reading semantics for the payload side, which
+the survey before it has already rejected.
 
 Survey still ends in a traceback when a filename under the root cannot be
 encoded for stdout, which is a limitation of this tool rather than of the seal.
