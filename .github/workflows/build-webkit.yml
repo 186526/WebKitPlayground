@@ -643,6 +643,7 @@ jobs:
           ref_needs_coregraphics_gate=0
           ref_needs_coregraphics_spi_allowlist=0
           ref_needs_secure_coding_gates=0
+          ref_needs_nsurl_encoding_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1013,6 +1014,30 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-nsurl-encoding-invalid-characters-gate.patch restores the
+          # __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000 clause that 18.3.1 puts on
+          # HAVE_NSURL_ENCODING_INVALID_CHARACTERS and 626 dropped for PLATFORM(COCOA). With the
+          # macro unconditional, PlatformPasteboardIOS.mm:455 compiles into a 16.1 build and sends
+          # -[NSURL initWithString:encodingInvalidCharacters:], which the 16.1 Foundation does not
+          # implement; :457 is the plain -initWithString: initializer and is the arm the macro's off
+          # value selects. The decision is the checker's: it evaluates the block's condition for
+          # each deployment target, so a ref that already keys the macro on a version answers 3 and
+          # is skipped, and a ref that never defines the macro (every tag before Safari-17.0)
+          # answers 3 as well. Exit 1 means a file could not be read, which must stop the run here
+          # instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ] && \
+              [ -f WebKit/Source/WebCore/platform/ios/PlatformPasteboardIOS.mm ]; then
+            gate_status=0
+            python3 scripts/check-nsurl-encoding-invalid-characters-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+              --pasteboard WebKit/Source/WebCore/platform/ios/PlatformPasteboardIOS.mm || gate_status=$?
+            if [ "$gate_status" = 0 ]; then
+              ref_needs_nsurl_encoding_gate=1
+            elif [ "$gate_status" != 3 ]; then
+              echo "::error::the NSURL encoding initializer gate check could not read WebKit/Source/WTF/wtf/PlatformHave.h or WebKit/Source/WebCore/platform/ios/PlatformPasteboardIOS.mm, so whether ${WEBKIT_REF} needs patches/ios16-nsurl-encoding-invalid-characters-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-vector-data-private-callers.patch rewrites the one WebCore caller that
           # writes a Vector through data(). The 626 tree moved data() behind the private: at
           # Source/WTF/wtf/Vector.h:959, so WebMAudioUtilitiesCocoa.mm:397 stops compiling with
@@ -1348,6 +1373,7 @@ jobs:
           echo "the CoreGraphics colour-matrix and PDF area-of-interest gate patches are required in ${WEBKIT_REF}: ${ref_needs_coregraphics_gate}"
           echo "the CoreGraphics SPI allowlist patch is required in ${WEBKIT_REF}: ${ref_needs_coregraphics_spi_allowlist}"
           echo "the secure coding deployment gate patches are required in ${WEBKIT_REF}: ${ref_needs_secure_coding_gates}"
+          echo "the NSURL encoding initializer gate patch is required in ${WEBKIT_REF}: ${ref_needs_nsurl_encoding_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1595,6 +1621,22 @@ jobs:
                     exit 1
                   fi
                   echo "${WEBKIT_REF} has no bare secure-coding protection space redefinition: $p"
+                  ;;
+                ios16-nsurl-encoding-invalid-characters-gate.patch)
+                  # A ref whose PlatformHave.h defines HAVE_NSURL_ENCODING_INVALID_CHARACTERS for
+                  # every PLATFORM(COCOA) needs this patch: at a 16.1 deployment target the send at
+                  # PlatformPasteboardIOS.mm:455 reaches
+                  # -[NSURL initWithString:encodingInvalidCharacters:], which the 16.1 Foundation
+                  # does not implement. 18.3.1 keys the same macro on
+                  # __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000, so it answers 3 and a skip there is
+                  # correct. What must not pass silently is a ref that still defines the macro bare
+                  # and whose block no longer matches the hunk: that ref sends the missing selector
+                  # on the device.
+                  if [ "$ref_needs_nsurl_encoding_gate" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} already keys HAVE_NSURL_ENCODING_INVALID_CHARACTERS on a deployment target: $p"
                   ;;
                 ios16-cm-tagged-buffer-group-*)
                   # The gate patch rewrites the bare CMTag block in CoreMediaSoftLink.h and its
@@ -2097,6 +2139,14 @@ jobs:
                 exit 1
               fi
             fi
+            if [ "$(basename "$p")" = ios16-nsurl-encoding-invalid-characters-gate.patch ]; then
+              if ! python3 scripts/check-nsurl-encoding-invalid-characters-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --pasteboard WebKit/Source/WebCore/platform/ios/PlatformPasteboardIOS.mm; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
           done
           # git apply does not resolve includes, so a patch whose new header is on disk but whose
           # #include names a different file still applies and still passes every check above. The
@@ -2543,6 +2593,24 @@ jobs:
           python3 scripts/check-uikit-scrollbar-color-spi-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
+      - name: Check the NSURL encoding initializer is unreachable from the 16.1 build
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-nsurl-encoding-invalid-characters-gate.patch is what keeps
+          # HAVE_NSURL_ENCODING_INVALID_CHARACTERS off at 16.1. The 626 tree defines it for every
+          # PLATFORM(COCOA) with no deployment-target test, so PlatformPasteboardIOS.mm:455 sends
+          # -[NSURL initWithString:encodingInvalidCharacters:], which the 16.1 Foundation does not
+          # implement (tower reading: class_respondsToSelector: false for it and for
+          # +URLWithString:encodingInvalidCharacters:, while -initWithString: answers true in the
+          # same run). :457 keeps the plain initializer, so the macro's off value selects code the
+          # tree already carries.
+          #
+          # The script requires both arms to stay and the #else arm to be non-empty and to omit that
+          # fragment: a consumer that lost its #else arm fails here even when the block is correct.
+          python3 scripts/check-nsurl-encoding-invalid-characters-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+            --pasteboard WebKit/Source/WebCore/platform/ios/PlatformPasteboardIOS.mm
 
       - name: Check the UI glass effect macro is off below an iOS 26 deployment target
         if: success()

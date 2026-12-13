@@ -353,22 +353,22 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   window scene geometry reads are unreachable from the 16.1 build`, `Check the scroll indicator color
   sends are behind a capability test`, `Check the Liquid Glass scroll-pocket API is behind a 26.0
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
-  UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the UI glass effect
-  macro is off below an iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS
-  17.5`, `Check the CoreGraphics macros are off at an iOS 16 deployment target`, `Check the
-  CoreGraphics SPI names are gated in the legacy allowlists`, `Check both secure coding macros
-  follow their deployment-target clauses`, then `Assert iOS 16.1 deployment gates` over the built
-  images.
+  UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the NSURL encoding
+  initializer is unreachable from the 16.1 build`, `Check the UI glass effect macro is off below an
+  iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the
+  CoreGraphics macros are off at an iOS 16 deployment target`, `Check the CoreGraphics SPI names are
+  gated in the legacy allowlists`, `Check both secure coding macros follow their deployment-target
+  clauses`, then `Assert iOS 16.1 deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 56 files: 54 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 57 files: 55 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 32 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 33 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -390,6 +390,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-liquid-glass-deployment-gate` | conditions `HAVE_LIQUID_GLASS` on a 26.0 deployment target on all five platforms, fences the twelve scroll-pocket sends behind it, and wraps the four unguarded `isLiquidGlassEnabled()` callers in `WKFormAccessoryView.mm` and `WebPreferencesDefaultValuesCocoa.mm` so the macro-off build compiles; 626 opens the macro for every iOS build, so a 16.1 target compiles `topEdgeEffect`, `_setPocketColor:forEdge:` and `_setPrefersSolidColorHardPocket:forEdge:`, each of which raises `doesNotRecognizeSelector:` on a 16.1 device |
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
+| `ios16-nsurl-encoding-invalid-characters-gate` | 626 leaves `HAVE_NSURL_ENCODING_INVALID_CHARACTERS` on for every `PLATFORM(COCOA)` with no deployment-target test, so `PlatformPasteboardIOS.mm:455` sends `-[NSURL initWithString:encodingInvalidCharacters:]`; the 16.1 Foundation implements neither that initializer nor `+URLWithString:encodingInvalidCharacters:`, while `-initWithString:` answers true in the same probe. The patch restores the 18.3.1 five-platform version clause, and the `#else` arm at `:457` is the plain initializer that already exists in both trees |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
 | `ios16-secure-coding-nsurlrequest-gate` | restores the 18.3.1 five-platform version clause on `HAVE_WK_SECURE_CODING_NSURLREQUEST`, which 626 defines for every `PLATFORM(COCOA)`; with the macro on, `CoreIPCNSURLRequest.mm` compiles its private-SPI arm and sends `_webKitPropertyListData` at `:189` and `_initWithWebKitPropertyListData:` at `:497`, and the 16.1 libobjc answers `class_respondsToSelector:` false for both |
 | `ios16-secure-coding-protectionspace-gate` | deletes the `PlatformHave.h:1841-1843` tail block whose `!defined(...) && PLATFORM(COCOA)` condition redefines `HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE` for every Cocoa platform after the version clause at `:1240-1246` declines to; the clause then stands alone, and `CoreIPCNSURLProtectionSpace` stops compiling its private-SPI arm at 16.1 |
@@ -463,7 +464,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 43 records, grouped by what they answer.
+`docs/` holds 44 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -537,7 +538,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (14):
+Building (15):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -552,6 +553,9 @@ Building (14):
 - [`ios16-spi-audit-legacy-allowlist-split.md`](docs/ios16-spi-audit-legacy-allowlist-split.md) — the
   six ungated `AllowedSPI-legacy.toml` names the 16.1 audit reports as unused, and why the gate is
   `requires-os` rather than `requires`.
+- [`ios16-nsurl-encoding-invalid-characters-gate.md`](docs/ios16-nsurl-encoding-invalid-characters-gate.md)
+  — the 16.1 `NSURL` probe readings, the one pasteboard send site, and why turning the macro off is
+  safe where the `#else` arm already exists.
 - [`ios16-ccache-cross-run-reuse.md`](docs/ios16-ccache-cross-run-reuse.md) — why ccache looks like it
   never hits across runs, and how the cache layers.
 - [`ios16-cm-tagged-buffer-group-gates.md`](docs/ios16-cm-tagged-buffer-group-gates.md) — why 626 fails
