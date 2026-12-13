@@ -125,9 +125,9 @@ def case(label: str, header_text: str, expected_status: int,
 def main() -> int:
     patched = REQUEST_PATCHED + PROTECTION_SPACE_CLAUSE
 
-    # The patched shape passes, and a second run skips. A header that defines neither macro draws a
-    # SKIP line per macro and then the ordinary "\nResult: PASS", with no ok line, so the trailer
-    # cannot tell a pass from a skip and each positive case pins the boundary lines as well.
+    # The patched shape passes with the bare "\nResult: PASS\n" trailer. A header that defines
+    # neither macro draws a SKIP line per macro and then "\nResult: PASS (skipped)" instead, so the
+    # two outcomes are distinguishable, and each positive case pins the boundary lines as well.
     request_line = f"ok   iOS 16.1: {REQUEST} is 0"
     protection_space_line = f"ok   iOS 16.1: {PROTECTION_SPACE} is 0"
     passed = "\nResult: PASS\n"
@@ -166,9 +166,17 @@ def main() -> int:
     case("--macro NSURLREQUEST still fails the COCOA request block", REQUEST_PLATFORM_ONLY, 1,
          (f"FAIL iOS 16.1: {REQUEST} is 1, expected 0",), 8, "--macro", "NSURLREQUEST")
 
-    # Neither macro present is the 18.3.1 shape and the shape of every tag before the wrappers.
+    # Neither macro present is the 18.3.1 shape and the shape of every tag before the wrappers. The
+    # skip prints its own trailer, so a real pass and a skip stay distinguishable in the log.
     case("a tree with neither macro skips", NO_MACROS, 0,
-         ("SKIP: ", f"never defines {REQUEST}", f"never defines {PROTECTION_SPACE}", "Result: PASS"))
+         ("SKIP: ", f"never defines {REQUEST}", f"never defines {PROTECTION_SPACE}",
+          "\nResult: PASS (skipped)"))
+    case("a tree with neither macro skips under --macro NSURLREQUEST", NO_MACROS, 0,
+         ("SKIP: ", f"never defines {REQUEST}", "\nResult: PASS (skipped)"),
+         None, "--macro", "NSURLREQUEST")
+    case("a half that has no block skips even when the other half passes",
+         REQUEST_PATCHED, 0,
+         (request_line, f"SKIP: ", f"never defines {PROTECTION_SPACE}", "\nResult: PASS (skipped)"))
     case("a tree with neither macro needs no patch", NO_MACROS, 3, ("not needed:",), None,
          "--needs-gate")
 

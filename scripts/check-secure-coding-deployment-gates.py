@@ -59,9 +59,10 @@ Usage:
   scripts/check-secure-coding-deployment-gates.py \
     --platform-have WebKit/Source/WTF/wtf/PlatformHave.h --needs-gate
 
-A macro the header never defines prints SKIP and exits 0. That is the shape of both 18.3.1 answers
-and of every tag before the wrapper classes existed, where the patches cannot apply and the workflow
-skips them.
+A macro the header never defines prints SKIP, and a run where any selected macro has no defining
+block ends with `Result: PASS (skipped)` rather than the bare trailer, while still exiting 0 so the
+workflow's `if ! python3 ...` test passes. That is the shape of both 18.3.1 answers and of every tag
+before the wrapper classes existed, where the patches cannot apply and the workflow skips them.
 """
 from __future__ import annotations
 
@@ -515,11 +516,15 @@ def needs_gate(header: Path, selected: tuple[str, ...], clang: str) -> int:
 
 def check(header: Path, selected: tuple[str, ...], clang: str) -> int:
     failures: list[str] = []
+    # True once any selected macro had no defining block. A run that skipped a half has not decided
+    # that half, so its trailer must not read as a plain pass to an operator or to the workflow.
+    skipped = False
     print(f"== {header}")
     for macro in selected:
         blocks = extract_blocks(header, macro)
         if not blocks:
             print(f"SKIP: {header} never defines {macro}, so there is no arm to select")
+            skipped = True
             continue
         print(f"\n-- {macro} blocks ({len(blocks)})")
         for n, block in enumerate(blocks, start=1):
@@ -547,6 +552,9 @@ def check(header: Path, selected: tuple[str, ...], clang: str) -> int:
     if failures:
         print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)
         return 1
+    if skipped:
+        print("\nResult: PASS (skipped)")
+        return 0
     print("\nResult: PASS")
     return 0
 
