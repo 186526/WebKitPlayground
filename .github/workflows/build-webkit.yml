@@ -132,14 +132,11 @@ jobs:
           done
           # Sorted, because glob order is the directory's and a stable log makes a failing suite
           # easy to find. nullglob makes a zero-match expansion empty rather than the literal
-          # pattern, which is what lets the guard tell "no suite" from "the pattern as a file name".
+          # pattern, so a tree with no suite reaches the counter guard below instead of running
+          # python3 on a file name that still contains the asterisk.
           shopt -s nullglob
           suites=(scripts/test-*.py)
           shopt -u nullglob
-          if [ "${#suites[@]}" -eq 0 ]; then
-            echo "::error::scripts/test-*.py matched no suite, so this step would pass without testing anything"
-            exit 1
-          fi
           ordered=()
           while IFS= read -r suite; do
             ordered+=("$suite")
@@ -177,6 +174,14 @@ jobs:
             ran=$((ran + 1))
           done
           echo "ran ${ran} of ${#suites[@]} scripts/test-*.py suites, skipped: ${skipped}"
+          # The counter, not the glob, is the guard: the skip-list check above already requires
+          # scripts/test-check-translation-switch.py to exist, and that path matches the glob, so
+          # a matched-zero test can never fire. A tree holding only that file would otherwise
+          # report success having tested nothing.
+          if [ "${ran}" -eq 0 ]; then
+            echo "::error::no scripts/test-*.py suite ran, so this step would pass without testing anything"
+            exit 1
+          fi
 
       - name: Measure disk before clone
         continue-on-error: true

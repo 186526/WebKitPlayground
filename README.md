@@ -331,8 +331,9 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 - `Run every checker test suite before the build starts` — runs every `scripts/test-*.py` suite
   discovered from the tree, so a suite a later mission adds is picked up without editing the step,
   before anything is cloned or built, so a checker that has stopped noticing its defect stops the run
-  in its first minute rather than at its end. The step fails when the glob matches nothing, and when
-  a name on its skip list is no longer on disk. `scripts/test-check-translation-switch.py` is the one
+  in its first minute rather than at its end. The step fails when no suite ran, either because the
+  tree holds none or because every match is on the skip list, and when a name on that skip list is no
+  longer on disk. `scripts/test-check-translation-switch.py` is the one
   entry on that list: it stays where it was, inside the translation-switch step, because it takes
   about ten minutes. The two packaging suites run the maintainer scripts
   `scripts/package-webkit-device-deb.sh` generates, and those call the GNU `realpath -m` and
@@ -364,6 +365,7 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   window scene geometry reads are unreachable from the 16.1 build`, `Check the scroll indicator color
   sends are behind a capability test`, `Check the Liquid Glass scroll-pocket API is behind a 26.0
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
+  ImageIO HDR surface is compiled out below its deployment target`, `Check the
   UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the NSURL encoding
   initializer is unreachable from the 16.1 build`, `Check the UI glass effect macro is off below an
   iOS 26 deployment target`, `Check the AVAudioApplication API is behind a 17.0 iOS deployment target`,
