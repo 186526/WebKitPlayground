@@ -11,7 +11,7 @@ the macro undefined, which is exactly the state in which the tail's `!defined(..
 so the effective answer is 1 on every Cocoa platform. Deleting the tail is what lets the clause
 decide, which is why the second patch removes it rather than rewriting it.
 
-The 18.3.1 tree carries the request clause at :1413-1418 keyed on macOS 15, iOS and macCatalyst 18,
+The 18.3.1 tree carries the request clause at :1413-1419 keyed on macOS 15, iOS and macCatalyst 18,
 visionOS 2, watchOS 11 and tvOS 18, with no !defined guard, and the patch copies that block
 unchanged. 18.3.1 has no NSURLProtectionSpace macro at all, so the second patch cannot be a copy;
 it removes the 626 tail and leaves the :1240-1246 clause to stand alone.
@@ -33,7 +33,7 @@ that 16.1 cannot serve those sends is structural rather than measured: the priva
 only for the HAVE arm, the tail guarantees 16.1 takes it, and there is no evidence it works there.
 With the macro at 0, CoreIPCNSURLProtectionSpace.serialization.in:23-36 declares the type as a
 webkit_secure_coding dictionary carrying NSURLProtectionSpace.class and SupportWKKeyedCoder, and
-generate-serializers.py:336-340 names the generated C++ struct `CoreIPCNSURLProtectionSpace` after
+generate-serializers.py:335-338 names the generated C++ struct `CoreIPCNSURLProtectionSpace` after
 the type. That name is the same one the HAVE-arm wrapper class carries, which is why
 WebCoreArgumentCodersCocoa.serialization.in:451 can name it under both arms.
 

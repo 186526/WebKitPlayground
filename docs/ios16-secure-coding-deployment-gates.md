@@ -14,7 +14,7 @@
 #endif
 ```
 
-18.3.1 树的同名块在 `PlatformHave.h:1413-1418`，五个平台各带一条 `__*_OS_VERSION_MIN_REQUIRED` 条件，块外没有 `!defined` 守卫：
+18.3.1 树的同名块在 `PlatformHave.h:1413-1419`，五个平台各带一条 `__*_OS_VERSION_MIN_REQUIRED` 条件，块外没有 `!defined` 守卫：
 
 ```c
 #if ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 150000) \
@@ -90,7 +90,7 @@ NSURLRequest wrapped by CoreIPCNSURLRequest
 | 同一文件 | `:205-207` | 成员 `m_allowedClasses` 只在这个分支里存在 |
 | `Shared/Cocoa/ArgumentCodersCocoa.h` | `:104` | `NSType::SecureCoding` 枚举值 |
 | 同一文件 | `:194`、`:200` | 断言里的两个局部量 |
-| 同一文件 | `:212-246` | `ArgumentCoder<CoreIPCRetainPtr<T>>` 的整段允许类解码 |
+| 同一文件 | `:226-246` | `ArgumentCoder<CoreIPCRetainPtr<T>>` 的整段允许类解码 |
 | `Shared/Cocoa/ArgumentCodersCocoa.mm` | `:81-264` | 归档器包装整段 |
 | 同一文件 | `:423`、`:443` | `typeFromObject` 分支与 `encodeObjectDirectly<NSObject<NSSecureCoding>>` |
 | 同一文件 | `:680-693` | `ENCODE_AS_SECURE_CODING(NSURLRequest)` |
@@ -169,7 +169,7 @@ clang -E -P -x c++ .tmp/probe.cpp \
 
 宏为 0 时 `CoreIPCNSURLProtectionSpace.serialization.in:23-36` 声明字典形态，带 `[WebKitSecureCodingClass=NSURLProtectionSpace.class, SupportWKKeyedCoder]`，`:38-57` 的包装类形态不编译。宏为 1 时反过来。
 
-`CoreIPCNSURLProtectionSpace.serialization.in:36` 与 `:38` 两个声明分别属于两臂，看上去会产出两个同名类型，实际不会：`Source/WebKit/Scripts/generate-serializers.py:336-340` 对 `webkit_secure_coding` 类型的 C++ 名称做 `CoreIPC{name}` 映射：
+`CoreIPCNSURLProtectionSpace.serialization.in:25` 与 `:53` 两个声明分别属于两臂，看上去会产出两个同名类型，实际不会：`Source/WebKit/Scripts/generate-serializers.py:335-338` 对 `webkit_secure_coding` 类型的 C++ 名称做 `CoreIPC{name}` 映射：
 
 ```python
     def cpp_struct_or_class_name(self):
@@ -181,7 +181,7 @@ clang -E -P -x c++ .tmp/probe.cpp \
         return self.struct_or_class == 'webkit_secure_coding'
 ```
 
-`is_webkit_secure_coding_type()` 在 `:340`，包装类在 `:343-347`。字典形态生成的 C++ 类名与包装类同名，所以 `WebCoreArgumentCodersCocoa.serialization.in:451` 可以无条件写 `NSURLProtectionSpace wrapped by CoreIPCNSURLProtectionSpace`，两臂都由这一个名字承接。这是本节唯一不明显的一步。
+`is_webkit_secure_coding_type()` 在 `:340`，包装类在 `:343-348`。字典形态生成的 C++ 类名与包装类同名，所以 `WebCoreArgumentCodersCocoa.serialization.in:451` 可以无条件写 `NSURLProtectionSpace wrapped by CoreIPCNSURLProtectionSpace`，两臂都由这一个名字承接。这是本节唯一不明显的一步。
 
 关于危害：16.1 上 `NSURLProtectionSpace` 的这两个私有方法没有设备读数，所以本文不主张 16.1 一定会崩溃。可以确认的是结构事实：宏为 1 时编解码路径调用的是只有 `HAVE` 分支才声明的私有 SPI，宏为 0 时走的是 16.1 已经在用的字典形态；626 树的尾部重定义让 16.1 构建必然取前者。tower 对 `NSURLRequest` 的读数说明这套 plist 接口在 16.1 的 Foundation 里不是普遍存在的，但同一结论是否适用于 `NSURLProtectionSpace` 未经测量。这一半的补丁让树回到 18.3.1 的形态，也就是回到不依赖这两个方法的形态；它预防的是一种未被证实的风险，不是一次已记录的崩溃。
 
@@ -191,7 +191,7 @@ clang -E -P -x c++ .tmp/probe.cpp \
 
 ### 6.1 `ios16-secure-coding-nsurlrequest-gate.patch`
 
-一个文件、一个 hunk，`@@ -1225,7 +1225,11 @@`。把 `PlatformHave.h:1228` 的 `#if PLATFORM(COCOA)` 换成 18.3.1 `:1413-1418` 的五平台版本条件，`#define` 与 `#endif` 保持不变。18.3.1 的块没有 `!defined` 守卫，补丁照抄，不自行添加。
+一个文件、一个 hunk，`@@ -1225,7 +1225,11 @@`。把 `PlatformHave.h:1228` 的 `#if PLATFORM(COCOA)` 换成 18.3.1 `:1413-1419` 的五平台版本条件，`#define` 与 `#endif` 保持不变。18.3.1 的块没有 `!defined` 守卫，补丁照抄，不自行添加。
 
 改写后宏在 iOS 16.1 目标上不定义，第 3 节表格里每一处都切到 `!HAVE` 分支，`CoreIPCNSURLRequest.mm` 整个文件退出编译，请求 IPC 回到允许类集合形态。
 
