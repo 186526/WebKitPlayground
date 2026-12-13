@@ -328,11 +328,13 @@ dynamic library, and reject symlinks among the required files and their parent d
 
 Gates worth knowing before changing a patch, in the order a run meets them:
 
-- `Run every checker test suite before the build starts` — runs the eleven `scripts/test-*.py` suites
-  that pin the checkers this job calls, before anything is cloned or built, so a checker that has
-  stopped noticing its defect stops the run in its first minute rather than at its end.
-  `scripts/test-check-translation-switch.py` stays where it was, inside the translation-switch step,
-  because it takes about ten minutes. The two packaging suites run the maintainer scripts
+- `Run every checker test suite before the build starts` — runs every `scripts/test-*.py` suite
+  discovered from the tree, so a suite a later mission adds is picked up without editing the step,
+  before anything is cloned or built, so a checker that has stopped noticing its defect stops the run
+  in its first minute rather than at its end. The step fails when the glob matches nothing, and when
+  a name on its skip list is no longer on disk. `scripts/test-check-translation-switch.py` is the one
+  entry on that list: it stays where it was, inside the translation-switch step, because it takes
+  about ten minutes. The two packaging suites run the maintainer scripts
   `scripts/package-webkit-device-deb.sh` generates, and those call the GNU `realpath -m` and
   `stat -c`, so the step installs `dpkg` and Homebrew `coreutils` and puts the GNU binaries ahead of
   the BSD ones on `PATH`; `llvm-nm` comes from the selected Xcode's toolchain.
