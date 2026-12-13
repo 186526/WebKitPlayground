@@ -636,6 +636,7 @@ jobs:
           ref_needs_geometry_coordinate_space_gate=0
           ref_needs_scrollbar_color_guard=0
           ref_needs_liquid_glass_gate=0
+          ref_needs_uikit_scrollbar_color_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1147,6 +1148,31 @@ jobs:
                 --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm; then
             ref_needs_presenter_login_choice_guards=1
           fi
+          # patches/ios16-uikit-scrollbar-color-spi-deployment-gate.patch adds the deployment-target
+          # term HAVE_UIKIT_SCROLLBAR_COLOR_SPI never had. The 626 tree defines the macro for every
+          # iOS, macCatalyst, watchOS and tvOS build, and six sites use the four UIScrollView
+          # indicator-color selectors it guards: two setters in WKWebViewIOS.mm (reached from every
+          # layer tree commit through -[WKWebView _didCommitLayerTree:...], with no
+          # BEGIN_BLOCK_OBJC_EXCEPTIONS around them), the same two in
+          # ScrollingTreeScrollingNodeDelegateIOS.mm's ScrollbarColor branch, and four reads of the
+          # two getters in the two ScrollingTree*Remote/Overflow IOS files and WKWebViewTestingIOS.mm.
+          # On the 16.1 device all four selectors are absent, which the tower recorded with
+          # -setBounces: as the positive control. The decision is the checker's: it preprocesses the
+          # block once per platform and deployment target, so a ref that already keys the macro on a
+          # version answers 3 and is skipped, and a ref that never defines the macro (18.3.1) answers
+          # 3 as well. Exit 1 means the block could not be read, which must stop the run here
+          # instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            scrollbar_color_gate_status=0
+            python3 scripts/check-uikit-scrollbar-color-spi-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || scrollbar_color_gate_status=$?
+            if [ "$scrollbar_color_gate_status" = 0 ]; then
+              ref_needs_uikit_scrollbar_color_gate=1
+            elif [ "$scrollbar_color_gate_status" != 3 ]; then
+              echo "::error::check-uikit-scrollbar-color-spi-gate.py cannot read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-uikit-scrollbar-color-spi-deployment-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-ipc-message-number-translation.patch is keyed by the job environment, and
           # the full explanation of that gate lives with the decision in the step above. Here the
           # value is only consumed: the loop has to stop when the patch stops applying to a ref the
@@ -1177,6 +1203,7 @@ jobs:
           echo "the window scene geometry coordinateSpace gate patch is required in ${WEBKIT_REF}: ${ref_needs_geometry_coordinate_space_gate}"
           echo "the UIScrollView scroll indicator color guard patch is required in ${WEBKIT_REF}: ${ref_needs_scrollbar_color_guard}"
           echo "the Liquid Glass deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_liquid_glass_gate}"
+          echo "the UIScrollView scrollbar colour SPI deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_uikit_scrollbar_color_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1506,6 +1533,21 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-uikit-scrollbar-color-spi-deployment-gate.patch)
+                  # A ref whose HAVE_UIKIT_SCROLLBAR_COLOR_SPI block carries no deployment-target
+                  # term needs this patch: on a 16.1 device the class implements none of the two
+                  # setters and none of the two getters the block's six sites use, and the
+                  # WKWebViewIOS.mm block is outside BEGIN_BLOCK_OBJC_EXCEPTIONS, so the first
+                  # scrollbar colour update terminates the UI process. 18.3.1 has no such block at
+                  # all, so it answers 3 and a skip there is correct. A ref whose block is already
+                  # gated also answers 3; the post-apply check below is what proves the edit landed.
+                  if [ "$ref_needs_uikit_scrollbar_color_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} has no unversioned HAVE_UIKIT_SCROLLBAR_COLOR_SPI block: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
@@ -1694,6 +1736,21 @@ jobs:
             # 26.0 deployment-target answer on all five platforms and every send behind the macro.
             if [ "$(basename "$p")" = ios16-liquid-glass-deployment-gate.patch ]; then
               if ! python3 scripts/check-liquid-glass-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The scrollbar colour gate has the same failure shape, and --needs-gate cannot rule it
+            # out: a tree whose block was rewritten around the macro reads as "already gated", so
+            # the flag stays 0, the loop skips the patch, and the build ships the unguarded shape.
+            # When the patch does apply, the plain run over the patched header is the proof it
+            # landed: it requires every platform arm to answer the way iOS 26 asks at 16.1 and 17.0
+            # and the way the platform asks from 26.0 on, and it walks the five files that use the
+            # four selectors to require every one of their lines to be compiled out at 16.1.
+            if [ "$(basename "$p")" = ios16-uikit-scrollbar-color-spi-deployment-gate.patch ]; then
+              if ! python3 scripts/check-uikit-scrollbar-color-spi-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
@@ -2090,6 +2147,31 @@ jobs:
           # nothing to gate and the checker prints SKIP: the macro's block is absent, so no
           # deployment-target case applies and no send names the selectors.
           python3 scripts/check-liquid-glass-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+            --source-root WebKit/Source
+
+      - name: Check the UIScrollView scrollbar colour SPI is behind a 26.0 deployment target
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-uikit-scrollbar-color-spi-deployment-gate.patch is what keeps a 16.1 UI
+          # process off the four UIScrollView indicator-colour selectors. The 626 tree defines
+          # HAVE_UIKIT_SCROLLBAR_COLOR_SPI for every iOS, macCatalyst, watchOS and tvOS build with no
+          # deployment-target test, so six sites compile the sends and the reads: WKWebViewIOS.mm's
+          # two setters, which every layer tree commit reaches and which no exception block wraps;
+          # the same two in ScrollingTreeScrollingNodeDelegateIOS.mm's ScrollbarColor branch, which
+          # CSSScrollbarColorEnabled turns on by default; and four reads of the two getters. On the
+          # 16.1 device all four selectors are absent (tower readings recorded in
+          # docs/ios16-uikit-scrollbar-color-spi-gate.md, with -setBounces: as the positive control).
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's post-apply check too, and that is the run that needs the answer most. A ref
+          # with no HAVE_UIKIT_SCROLLBAR_COLOR_SPI at all (18.3.1) has nothing to gate and the
+          # checker prints SKIP. The run walks the five files that use the four selectors too, and
+          # names every line: the two setters in WKWebViewIOS.mm, the same two in
+          # ScrollingTreeScrollingNodeDelegateIOS.mm, and the six reads in the two scrolling-tree
+          # files and WKWebViewTestingIOS.mm.
+          python3 scripts/check-uikit-scrollbar-color-spi-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
 
