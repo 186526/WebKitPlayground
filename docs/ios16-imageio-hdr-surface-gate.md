@@ -101,7 +101,7 @@
 
 ### 4.2 两个 `CGImageSource` 入口点：17.0
 
-`CGImageSourceDisableHardwareDecoding` 与 `CGImageSourceEnableRestrictedDecoding` 在 16.1 缺失、16.2 也缺失，17.0 才有。18.3.1 树对这两个名字用的就是 17.0 条件（`Source/WTF/wtf/PlatformHave.h:1521-1527`），补丁照抄那段，新增 `HAVE_CGIMAGESOURCE_DISABLE_HARDWARE_DECODING` 与 `HAVE_CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING`，并在 `ImageIOSPI.h` 里一人一个 `#if`。
+`CGImageSourceDisableHardwareDecoding` 与 `CGImageSourceEnableRestrictedDecoding` 在 16.1 缺失、16.2 也缺失，17.0 才有。18.3.1 树对这两个名字用的就是 17.0 条件（`Source/WTF/wtf/PlatformHave.h:1521-1529`），补丁照抄那段，新增 `HAVE_CGIMAGESOURCE_DISABLE_HARDWARE_DECODING` 与 `HAVE_CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING`，并在 `ImageIOSPI.h` 里一人一个 `#if`。
 
 不能把这两个名字塞进 HDR 显示面的宏：它们不在 HDR 面上，17.0 到 25.x 之间可用，挂到 26.0 会平白丢掉四代系统上的 HEIC 与 AVIF 受限解码。
 
@@ -146,7 +146,7 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 `scripts/check-imageio-hdr-surface-gate.py` 做两件事，对应两个独立的失效方向。
 
-**第一件：宏的版本语义。** 锚定 `#define <宏>`，把它上面那一整段 `#if` 连同定义一起取出（`extract_block()`），用 clang `-E -P` 加固定前导逐平台求值（`evaluate_block()`），五个宏共 31 条用例。`HAVE_SUPPORT_HDR_DISPLAY_APIS` 十一条（iOS 16.1/17.0/18.4/25.0 期望 0、26.0 期望 1；macCatalyst 16.1 与 26.0 期望 0；macOS 15 期望 0、26 期望 1；visionOS 1.0 与 26.0 期望 1）、`HAVE_SUPPORT_HDR_DISPLAY` 九条（iOS 16.1、17.5 与 macCatalyst 16.1、macOS 15 期望 0，iOS 18.0、macCatalyst 18.0、macOS 26 期望 1，visionOS 1.0 与 26.0 期望 1）、两个 `CGImageSource` 宏各两条、`HAVE_CGIMAGE_GET_CONTENT_HEADROOM` 五条（iOS 16.1/17.5 期望 0、18.0 期望 1；macOS 15 期望 0、26 期望 1）。
+**第一件：宏的版本语义。** 锚定 `#define <宏>`，把它上面那一整段 `#if` 连同定义一起取出（`extract_block()`），用 clang `-E -P` 加固定前导逐平台求值（`evaluate_block()`），五个宏共 31 条用例。`HAVE_SUPPORT_HDR_DISPLAY_APIS` 十一条（iOS 16.1/17.0/18.4/25.0 期望 0、26.0 期望 1；macCatalyst 16.1 与 26.0 期望 0；macOS 15 期望 0、26 期望 1；visionOS 1.0 与 26.0 期望 1）、`HAVE_SUPPORT_HDR_DISPLAY` 九条（iOS 16.1、17.5 与 macCatalyst 16.1、macOS 15 期望 0，iOS 18.0、macCatalyst 18.0、macOS 26 期望 1，visionOS 1.0 与 26.0 期望 1）、`HAVE_CGIMAGESOURCE_DISABLE_HARDWARE_DECODING` 四条（iOS 16.1 期望 0、17.0 期望 1；macOS 13 期望 0、14 期望 1）、`HAVE_CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING` 两条（iOS 16.1 期望 0、17.0 期望 1）、`HAVE_CGIMAGE_GET_CONTENT_HEADROOM` 五条（iOS 16.1/17.5 期望 0、18.0 期望 1；macOS 15 期望 0、26 期望 1）。
 
 **第二件：调用点的门。** `reachable_references()` 逐行扫描 `CONSUMERS` 的九个文件，维护 `#if/#elif/#else/#endif` 的分支栈。一个名字算已保护，当且仅当某一层分支把它对应的宏打开；这条分支在 16.1 上是死代码，名字进不了 imports 表。注释先被 `strip_comments()` 抹成空格，行号不变——`ImageDecoderCG.cpp:414` 与 `ImageIOSPI.h` 自己的注释块都用散文写出了这些名字，把注释当引用会让文档本身变成缺陷。
 
@@ -163,7 +163,7 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 | 18.3.1 树 | 0（`Result: PASS`） | 3 |
 | `PlatformHave.h` 缺失 | 1 | 1 |
 
-未打补丁那 38 条 = 宏表 8 条（`HAVE_SUPPORT_HDR_DISPLAY_APIS` 在 iOS 16.1/17.0/18.4/25.0 上为 1；`HAVE_SUPPORT_HDR_DISPLAY` 在 iOS 16.1/17.5、macCatalyst 16.1 与 macOS 15 上为 1）加可达引用 30 条。18.3.1 树整棵 `grep -c SUPPORT_HDR_DISPLAY` 得 0，没有 `ShareableGainMap` 文件，`ImageIOSPI.h` 只有 7 个 `IMAGEIO_EXTERN` 声明（5 个常量、2 个函数）加 2 个裸声明，因此没有可达引用。该树的 `PlatformHave.h:1521-1528` 带着两个 `CGImageSource` 宏的 17.0 条件块，所以普通模式走用例比对并以 `Result: PASS` 收尾，而不是打印 `SKIP`；`--needs-gate` 报 3，因为这两个宏在那个部署目标上的答案已经与 26 要求一致。
+未打补丁那 38 条 = 宏表 8 条（`HAVE_SUPPORT_HDR_DISPLAY_APIS` 在 iOS 16.1/17.0/18.4/25.0 上为 1；`HAVE_SUPPORT_HDR_DISPLAY` 在 iOS 16.1/17.5、macCatalyst 16.1 与 macOS 15 上为 1）加可达引用 30 条。18.3.1 树整棵 `grep -c SUPPORT_HDR_DISPLAY` 得 0，没有 `ShareableGainMap` 文件，`ImageIOSPI.h` 只有 7 个 `IMAGEIO_EXTERN` 声明（5 个常量、2 个函数）加 2 个裸声明，因此没有可达引用。该树的 `PlatformHave.h:1521-1529` 带着两个 `CGImageSource` 宏的 17.0 条件块，所以普通模式走用例比对并以 `Result: PASS` 收尾，而不是打印 `SKIP`；`--needs-gate` 报 3，因为这两个宏在那个部署目标上的答案已经与 26 要求一致。
 
 `scripts/test-check-imageio-hdr-surface-gate.py` 覆盖 25 个用例，最后一行 `all cases pass`、退出码 0。
 
