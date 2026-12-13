@@ -11,7 +11,7 @@
 ```yaml
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.19.0'
+          node-version: '24.22.3'
 
       - name: Check that pages/detectors.js still answers every probe the published page reports
         run: |
@@ -27,16 +27,17 @@
 
 ## 2. node 版本要显式指定，因为镜像默认版本跑不通 wasm 一套
 
-`macos-15`（镜像 `20260824.0482.1`，即工作流 `runs-on` 的主标签）默认 Node 为 22.23.2，其 V8 为 12.4.254.21，只带已被删除的旧 JSPI API，`WebAssembly.promising`、`WebAssembly.Suspending`、`WebAssembly.SuspendError` 三者都是 `undefined`。同一份镜像在 `Cached Tools` 里另列 Node 24.19.0（V8 13.6），三者在带 `--experimental-wasm-jspi` 时都存在。
+`macos-15`（镜像 `20261130.0572.1`，即工作流 `runs-on` 的主标签）默认 Node 为 22.23.5，其 V8 为 12.4.254.21，只带已被删除的旧 JSPI API，`WebAssembly.promising`、`WebAssembly.Suspending`、`WebAssembly.SuspendError` 三者都是 `undefined`。同一份镜像在 `Cached Tools` 里另列 Node 22.23.5 与 24.22.3（V8 13.6.233.17），后者三者在带 `--experimental-wasm-jspi` 时都存在。
 
-实测对照（两个版本各跑一次同一份 `scripts/test-detectors-wasm.mjs`）：
+实测对照（三个版本各跑一次同一份 `scripts/test-detectors-wasm.mjs`，用的是各版本的 linux-x64 构建，V8 版本与同号的 macOS 构建相同）：
 
 | node | `--experimental-wasm-jspi` 下的结果 |
 | --- | --- |
-| 22.23.2 | 退出码 1，`FAIL  wasmJspi (API 齐全) -> false` |
+| 22.23.5 | 退出码 1，`1 项失败：wasmJspi (API 齐全): expected true, got false` |
 | 24.19.0 | 退出码 0，9 项 `ok`、1 项 `skip`、结尾 `全部通过（9 项检查，1 项跳过）` |
+| 24.22.3 | 退出码 0，9 项 `ok`、1 项 `skip`、结尾 `全部通过（9 项检查，1 项跳过）` |
 
-`scripts/test-detectors-wasm.mjs` 检测到 `WebAssembly.promising` 缺失时会带 `--experimental-wasm-jspi` 重跑自身，所以上层不需要写这个 flag，但重跑也换不掉 V8 版本：node 22 上 flag 认得、API 不存在。`actions/setup-node` 因此取镜像缓存里已有的 24.19.0，不走网络下载，也不引入镜像未列出的版本。`scripts/test-detectors-platform.mjs` 在 22.23.2 上同样通过，两套共用这一个解释器。
+`scripts/test-detectors-wasm.mjs` 检测到 `WebAssembly.promising` 缺失时会带 `--experimental-wasm-jspi` 重跑自身，所以上层不需要写这个 flag，但重跑也换不掉 V8 版本：node 22 上 flag 认得、API 不存在。钉住的版本取镜像 `Cached Tools` 里列出的 24.22.3，而不是镜像未列出的 24.19.0：后者虽然同样跑得通，但 `actions/setup-node` 会从 nodejs.org 下载它。`scripts/test-detectors-platform.mjs` 在 22.23.5 上同样通过，两套共用这一个解释器。
 
 ## 3. `test-detectors-platform.mjs` 钉住什么
 
@@ -44,10 +45,11 @@
 
 | 检查 | 钉住的行为 |
 | --- | --- |
-| `scrollTimeline`、`trustedTypes`、`urlPattern`、`navigationApi`、`webTransport` 各两条 | 容器对象不存在时答 `false`，容器存在时答 `true`；这两项一起排除「容器缺失被写成 `null`」和「探针不看容器直接答 `true`」两种反例 |
+| `scrollTimeline`、`trustedTypes`、`urlPattern`、`navigationApi`、`webTransport` 各两条 | 容器对象不存在时答 `false`，容器存在时答 `true`；这十条检查一起排除「容器缺失被写成 `null`」和「探针不看容器直接答 `true`」两种反例 |
 | `intlSupportedValuesOf` 两条 | `Intl` 存在但没有 `supportedValuesOf` 时答 `false`，能力齐全时答 `true` |
 | `structuredClone` 两条 | 全局不存在时答 `false`，能力齐全时答 `true` |
-| `weakRef`、`bigintSqrt`、`atomPause` 各三条 | 容器不存在、容器存在但缺成员、能力齐全，三条路径分别答 `false`、`false`、`true` |
+| `bigintSqrt`、`atomPause` 各三条 | 容器不存在、容器存在但缺成员、能力齐全，三条路径分别答 `false`、`false`、`true` |
+| `weakRef` 两条 | 容器不存在时答 `false`，能力齐全时答 `true`；`WeakRef` 是构造器而不是容器，没有「存在但缺成员」这条路径 |
 | `setup()` 的 key 数量，两条 | 空宿主与删掉 `globalThis` 的宿主上都返回 64 个键；键集合缩水或多出键都失败 |
 | 19 个按 `typeof` 判能力的项（`findLast`、`at`、`objectHasOwn`、`objectGroupBy`、`fromAsync`、`toWellFormed`、`setUnion`、`arrayBufferTransfer`、`withResolvers`、`promiseTry`、`regExpEscape`、`uint8arrayBase64`、`jsonRaw`、`mapGetOrInsert`、`mathSumPrecise`、`symbolDispose` 等） | 在删掉 `globalThis` 且逐项移除被测能力的宿主里全部答 `false`；`Symbol.dispose` 是只读属性，这一条把整个 `Symbol` 换掉 |
 
@@ -73,7 +75,7 @@
 
 分开这两种情况的原因是它们的证据强度不同。一项 `skip` 说的是「这个环境测不了这一项」，同一轮里还有 9 项真的执行过；整轮 `skip` 说的是探针一次都没执行，这一轮没有任何结论。改之前两种情况的结尾都打印 `全部通过`、退出码都是 0，一个连 `detectors.js` 都没读成功的环境会被读成通过。
 
-失败路径的验证用了一份临时副本，仓库里的文件没有被改动：把这一个副本的 `check()` 改成直接记 `skip` 后运行，输出 10 行 `skip`、`rc=1`，并打印上面那句结论。单条合法跳过的现状由 24.19.0 上的实跑确认：9 项 `ok`、1 项 `skip`、`rc=0`。
+失败路径的验证用了一份临时副本，仓库里的文件没有被改动：把这一个副本的 `check()` 改成直接记 `skip` 后运行，输出 10 行 `skip`、`rc=1`，并打印上面那句结论。单条合法跳过的现状由 24.22.3 上的实跑确认：9 项 `ok`、1 项 `skip`、`rc=0`。
 
 ## 6. 复跑与静态校验
 
@@ -82,4 +84,4 @@ node scripts/test-detectors-platform.mjs   # 43 项 ok，结尾「全部通过�
 node scripts/test-detectors-wasm.mjs       # 9 项 ok、1 项 skip，结尾「全部通过（9 项检查，1 项跳过）」，rc 0
 ```
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 53 个步骤，其中 47 个带 `run:` 块，47 个全部通过 `bash -n`。新步骤在解析结果里的下标是 38，紧跟下标 37 的 `actions/setup-node@v4`。没有触发真实的 GitHub Actions 运行，所以「镜像上 `actions/setup-node` 取到 24.19.0」这一步是按镜像清单推断的：`macos-15` 镜像 `20260824.0482.1` 的 `Cached Tools` 一节列出 Node 22.23.2 与 24.19.0，24.19.0 因此不需要联网下载。若镜像清单更新后不再列这个版本，`actions/setup-node` 会改为下载；那时应把 `node-version` 改成清单里仍有的 24.x，而不是退回 22.x。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 53 个步骤，其中 47 个带 `run:` 块。新步骤在解析结果里的下标是 38，紧跟下标 37 的 `actions/setup-node@v4`。没有触发真实的 GitHub Actions 运行，所以「镜像上 `actions/setup-node` 取到 24.22.3」这一步是按镜像清单推断的：`macos-15` 镜像 `20261130.0572.1` 的 `Cached Tools` 一节列出 Node 22.23.5 与 24.22.3，24.22.3 因此不需要联网下载。若镜像清单更新后不再列这个版本，`actions/setup-node` 会改为下载；那时应把 `node-version` 改成清单里仍有的 24.x，而不是退回 22.x。

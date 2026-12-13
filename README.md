@@ -674,7 +674,7 @@ What CI executes (1):
 
 - [`pages-detector-suites-ci-gate.md`](docs/pages-detector-suites-ci-gate.md) — the two suites that
   run the `pages/detectors.js` the published site ships, what each pins, why `node-version` is pinned
-  to 24.19.0, and why a run that skips every case exits non-zero.
+  to 24.22.3, and why a run that skips every case exits non-zero.
 
 ## Known limitations and troubleshooting
 
