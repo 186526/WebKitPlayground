@@ -198,7 +198,7 @@ dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_NOW | RTLD_GLO
 - `[host] idx=266 VARJB`：返回之后登记项没有增加，序号仍是 266，来源仍是 `/var/jb`。宿主拿到的就是已经映射的那份自建镜像。
 - `dup count 0`：没有第二条 `WebKit`。
 
-路径展开成 `procursus/...` 与 `VARJB` 缩写是探针自己的打印，`/var/jb` 本身就是指向 `/private/preboot/.../procursus` 的符号链接，两者是同一个目录的两种字符串形态（`docs/ios16-branch-a-deployment-path.md:239` 已记录这一点）。uuid `787DFAB1-4DE3-3568-9923-C9409791B728` 是 `/var/jb/Library/Frameworks/WebKit.framework/WebKit` 的 `LC_UUID`（`build-state.md:796` 的对照组记录过同一个值），不是系统 16.1 那份的 `743eafb4-...`。
+路径展开成 `procursus/...` 与 `VARJB` 缩写是探针自己的打印，`/var/jb` 本身就是指向 `/private/preboot/.../procursus` 的符号链接，两者是同一个目录的两种字符串形态（`docs/ios16-branch-a-deployment-path.md:252` 已记录这一点）。uuid `787DFAB1-4DE3-3568-9923-C9409791B728` 是 `/var/jb/Library/Frameworks/WebKit.framework/WebKit` 的 `LC_UUID`（`build-state.md:796` 的对照组记录过同一个值），不是系统 16.1 那份的 `743eafb4-...`。
 
 ### 4.3 判重的规则：按 install name，先在场的那份赢，与请求的路径无关
 

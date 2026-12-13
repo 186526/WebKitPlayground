@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Regression tests for scripts/check-workflow-anchors.py.
 
-Every case copies the real documents and the real workflow into a temporary checkout, so the manifest
-is exercised against the text it ships with and each mutation is applied to a copy. The cases pin the
-behaviours the checker needs and the scope it must not exceed:
+Every case copies the registered documents and the real workflow into a temporary checkout, so the
+manifest is exercised against the text it ships with and each mutation is applied to a copy. Only the
+registered documents are copied, so a stale cross-reference in another document of the real docs/
+tree cannot fail a case whose mutation is somewhere else; the cases that need a cross-reference write
+both the citing and the cited document themselves. The cases pin the behaviours the checker needs and
+the scope it must not exceed:
 
   clean        the registered documents as committed pass, so the cases below fail for their mutation
                alone;
@@ -24,7 +27,15 @@ behaviours the checker needs and the scope it must not exceed:
                the neighbour that moved into the range. A citation written directly after a Han
                character is still a citation. The mutation cases run on a document and a README the
                suite writes itself, so a docs edit cannot leave them editing nothing; the real tree
-               is also checked, and it must report a citation exactly when docs/ still carries one.
+               is also checked, and it must report a citation exactly when docs/ still carries one;
+  doclines     a ``docs/<file>.md:NNN`` citation is resolved against that document under docs/ by
+               basename: the range must exist and be non-blank, and once the citing clause carries a
+               code span, the span must appear on the range's first line. A cross-referencing clause
+               that quotes nothing is accepted on bounds and blank lines alone, because it points at
+               a passage rather than quoting it, and that is the shape most of docs/ takes. Both
+               directions are pinned: the same wrong number fails under both shapes, a span off the
+               first line fails, a path-like span is skipped, and a citation of a document docs/
+               does not hold fails rather than resolving to nothing.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -80,8 +91,81 @@ def registered_docs() -> list[str]:
     return [doc for doc, _ in module.SECTIONS]
 
 
+# The document a docs-cross-reference fixture cites, and the line it cites. Line 3 is a heading and
+# line 2 is blank, so a citation of either is rejected; the passage opens on line 4, so an inserted
+# line above it moves the span the citing clause quotes onto the wrong line.
+DOC_TARGET = "docs/docline-target-fixture.md"
+DOC_TARGET_BODY = """# 目标文档
+
+## 一段被引用的正文
+前半句写着 `anchor-symbol`，后半句在下一行继续。
+第二行也属于这一段，没有别的符号。
+"""
+
+# The citing documents. The span form quotes ``anchor-symbol``, which sits on the first line of the
+# range when the number is right; the spanning form carries no code span at all, which is the shape
+# most cross-references take: it points at a passage without quoting it.
+DOC_SPAN_DOC = "docs/docline-span-fixture.md"
+DOC_SPAN_BODY = """# 引用
+
+见 `docs/docline-target-fixture.md:4` 里记的 `anchor-symbol` 那一段。
+"""
+
+DOC_SPAN_RANGE_BODY = """# 引用
+
+见 `docs/docline-target-fixture.md:4-5` 里记的 `anchor-symbol` 那一段。
+"""
+
+DOC_SPAN_PATH_BODY = """# 引用
+
+见 `docs/docline-target-fixture.md:4` 里记的 `Source/WTF/wtf/PlatformUse.h:411-413` 那一处。
+"""
+
+DOC_SPANNING_DOC = "docs/docline-spanning-fixture.md"
+DOC_SPANNING_BODY = """# 引用
+
+那一段的全文在 `docs/docline-target-fixture.md:4`。
+"""
+
+DOC_MISSING_DOC = "docs/docline-missing-fixture.md"
+DOC_MISSING_BODY = """# 引用
+
+那一段的全文在 `docs/docline-absent.md:4`。
+"""
+
+DOC_FIXTURES: dict[str, str] = {
+    "span": DOC_SPAN_BODY,
+    "span-range": DOC_SPAN_RANGE_BODY,
+    "span-path": DOC_SPAN_PATH_BODY,
+    "spanning": DOC_SPANNING_BODY,
+}
+
+
+def doc_fixture(body: str, path: str = DOC_SPAN_DOC):
+    """The clean tree plus a target document and one document that cites it."""
+
+    def seed(root: Path) -> None:
+        copy_tree(root)
+        (root / DOC_TARGET).write_text(DOC_TARGET_BODY, encoding="utf-8")
+        (root / path).write_text(body, encoding="utf-8")
+
+    return seed
+
+
+def doc_missing_fixture(root: Path) -> None:
+    """The clean tree plus a document whose docs citation names a file docs/ does not hold."""
+    copy_tree(root)
+    (root / DOC_MISSING_DOC).write_text(DOC_MISSING_BODY, encoding="utf-8")
+
+
 def copy_tree(root: Path) -> None:
-    """Copy the documents the section scans read, the workflow, and the README they cite by line."""
+    """Copy the documents the section scans read, the workflow, and the README they cite by line.
+
+    Only the registered documents are copied, because the citation scan reads whatever documents the
+    copy holds: a case that copied the whole docs/ directory would fail on a stale cross-reference in
+    an unrelated document, and its own mutation would then be reported beside eleven other findings.
+    A case that needs a document to cite writes both files itself, under the fixture's own paths.
+    """
     for doc in registered_docs():
         (root / doc).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / doc, root / doc)
@@ -688,6 +772,102 @@ def main() -> int:
                   ["cites README.md:9999", "out of bounds", "Result: FAIL"])
             edit(root / ANCHOR_DOC, replace("README.md:9999", "README.md:6"))
             check(f"a citation {label} on its row passes", run(root), 0, "Result: PASS")
+
+    # A docs cross-reference is resolved against the document it names, by basename under docs/. The
+    # bounds and blank-line checks are the whole contract when the clause quotes nothing; the
+    # span-on-first-line rule joins them once the clause does quote something.
+    for kind in ("span", "span-range"):
+        with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+            root = Path(directory)
+            doc_fixture(DOC_FIXTURES[kind])(root)
+            check(f"a docs citation ({kind}) that lands on the quoted span passes", run(root), 0, "Result: PASS")
+
+    case(
+        "a docs citation whose quoted span is absent from the line fails",
+        DOC_SPAN_DOC,
+        replace("记的 `anchor-symbol`", "记的 `other-symbol`"),
+        1,
+        ["cites docs/docline-target-fixture.md:4", "does not hold the code the sentence quotes (「other-symbol」)"],
+        seed=doc_fixture(DOC_FIXTURES["span"]),
+    )
+
+    case(
+        "a docs citation whose quoted span sits on the next line fails",
+        DOC_SPAN_DOC,
+        replace("docline-target-fixture.md:4`", "docline-target-fixture.md:3`"),
+        1,
+        ["cites docs/docline-target-fixture.md:3", "「anchor-symbol」"],
+        seed=doc_fixture(DOC_FIXTURES["span"]),
+    )
+
+    case(
+        "a docs citation past the end of the target fails",
+        DOC_SPAN_DOC,
+        replace("docline-target-fixture.md:4`", "docline-target-fixture.md:999`"),
+        1,
+        ["cites docs/docline-target-fixture.md:999", "docs/docline-target-fixture.md has 5 lines, so the range is out of bounds"],
+        seed=doc_fixture(DOC_FIXTURES["span"]),
+    )
+
+    case(
+        "a docs citation onto a blank line fails",
+        DOC_SPAN_DOC,
+        replace("docline-target-fixture.md:4`", "docline-target-fixture.md:2`"),
+        1,
+        ["cites docs/docline-target-fixture.md:2", "at least one line in the range is blank"],
+        seed=doc_fixture(DOC_FIXTURES["span"]),
+    )
+
+    # A clause whose only span is a path into another tree quotes no construct, so it is read like a
+    # clause with no span at all: bounds and blank lines decide.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        doc_fixture(DOC_FIXTURES["span-path"])(root)
+        check("a docs citation whose only span names other lines passes on bounds alone", run(root), 0, "Result: PASS")
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        doc_fixture(DOC_FIXTURES["spanning"], DOC_SPANNING_DOC)(root)
+        check("a docs citation with no code span passes on bounds and blank lines", run(root), 0, "Result: PASS")
+
+    # The same clause with a wrong number still fails: the exception is the span lookup, not the
+    # bounds and blank-line checks.
+    case(
+        "a docs citation with no code span still fails on a wrong line",
+        DOC_SPANNING_DOC,
+        replace("docline-target-fixture.md:4`", "docline-target-fixture.md:2`"),
+        1,
+        ["cites docs/docline-target-fixture.md:2", "at least one line in the range is blank"],
+        seed=doc_fixture(DOC_FIXTURES["spanning"], DOC_SPANNING_DOC),
+    )
+
+    case(
+        "a docs citation with no code span fails past the end",
+        DOC_SPANNING_DOC,
+        replace("docline-target-fixture.md:4`", "docline-target-fixture.md:999`"),
+        1,
+        ["cites docs/docline-target-fixture.md:999", "out of bounds"],
+        seed=doc_fixture(DOC_FIXTURES["spanning"], DOC_SPANNING_DOC),
+    )
+
+    # A stale number in the span form fails while the spanning form of the same sentence passes, which
+    # is the difference between quoting a construct and pointing at a passage.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        doc_fixture(DOC_FIXTURES["span"])(root)
+        edit(root / DOC_TARGET, insert_above("## 一段被引用的正文"))
+        check("a docs citation whose target shifted by one line fails", run(root), 1,
+              ["cites docs/docline-target-fixture.md:4", "「anchor-symbol」"])
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        doc_missing_fixture(root)
+        check(
+            "a docs citation naming a document that is not there fails",
+            run(root),
+            1,
+            ["cites docs/docline-absent.md:4", "there is no docs/docline-absent.md under docs/"],
+        )
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

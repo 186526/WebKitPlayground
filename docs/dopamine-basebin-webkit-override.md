@@ -8,7 +8,7 @@
 >
 > 2026-11-26 **00:50** 执行过一次 `jbctl update basebin`，之后 **00:51 到 01:00** 连续五次内核 panic；**05:58** 又执行了同一条命令，设备在约 60 秒内停止响应，至 06:16 仍未恢复。两次都只能靠**人工重新越狱**恢复，而重新越狱会把 basebin 还原成出厂形态，也就是装上去的东西随恢复一起消失。
 >
-> 五份 panic 报告是 `panic-full-2026-11-26-{005111,005621,005658,005858,010037}.ips`，全部落在 `00:51:11`–`01:00:37`，也就是 00:50 那次运行的窗口内，逐条原文在 `docs/ios16-patched-dyld-install-and-verify.md:612-616`：`00:51:11` 那份是 `initproc exited -- exit reason namespace 2 subcode 0x5`，其后四份是 `pmap_mark_page_as_ppl_page_internal: page still has mappings, pa=… @pmap_data.c:1101`，四个 `pa` 各不相同。起因是 `launchdhook.dylib` 在被 `launchd` 映射期间被替换：`pmap` 在 PPL 页上遇到残留映射，内核直接 panic。05:58 那次没有 panic 计数，只有 `incident-20261126-basebin.md:5` 的「约 60 秒内停止响应，至 06:16 仍未恢复」。
+> 五份 panic 报告是 `panic-full-2026-11-26-{005111,005621,005658,005858,010037}.ips`，全部落在 `00:51:11`–`01:00:37`，也就是 00:50 那次运行的窗口内，逐条原文在 `docs/ios16-patched-dyld-install-and-verify.md:613-619`：`00:51:11` 那份是 `initproc exited -- exit reason namespace 2 subcode 0x5`，其后四份是 `pmap_mark_page_as_ppl_page_internal: page still has mappings, pa=… @pmap_data.c:1101`，四个 `pa` 各不相同。起因是 `launchdhook.dylib` 在被 `launchd` 映射期间被替换：`pmap` 在 PPL 页上遇到残留映射，内核直接 panic。05:58 那次没有 panic 计数，只有 `incident-20261126-basebin.md:5` 的「约 60 秒内停止响应，至 06:16 仍未恢复」。
 >
 > 记录在 `build-state.md:1069`、`build-state.md:1099`、`incident-20261126-basebin.md:5`、`.tower/comms/inbox/20261126-survey-z6b-tower-survey-summary.md:138`（「Installing a patched one triggered five kernel panics … and required a manual re-jailbreak … **Nothing in this report proposes re-opening it.**」）与 `AGENTS.md` 的「一之二」节。
 >
@@ -1570,7 +1570,7 @@ app 的 `envp` 里四个名字一个都没有（十三·三 的实测），因�
 已知的三件事：
 
 - 今天设备上唯一的两个写入者都是原版：`launchdhook` 449a9606（312848 字节）与 `systemhook` 6f16c545（233520 字节），四个变量名在两个文件里各 0 次 `grep` 命中。所以今天没有任何东西在写这四个名字。
-- 全仓唯一的 helper 环境读数是 `docs/ios16-all-18.3-xpc-endpoint-audit.md:209`，它只列两个名字（`DYLD_LIBRARY_PATH`、`DYLD_FRAMEWORK_PATH`），而且同文件 `:205` 说明 pid 69370 是 **Safari 域**，不是 helper。
+- 全仓唯一的 helper 环境读数是 `docs/ios16-all-18.3-xpc-endpoint-audit.md:281`，它只列两个名字（`DYLD_LIBRARY_PATH`、`DYLD_FRAMEWORK_PATH`），而且同文件 `:205` 说明 pid 69370 是 **Safari 域**，不是 helper。
 - `docs/ios16-override-path-alignment.md:217` 明写这条读数在 helper 的 pid 上「还没取过，它本身的首个读数也是待补项」。
 
 未知的那一件：`WebContent`、`Networking` 那两个 pid 的 `launchctl print … environment` 段落。没有这个读数，「四项全为 true、走快速路径」这句话没有依据，所以本文不写它。

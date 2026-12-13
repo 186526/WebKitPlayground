@@ -532,7 +532,7 @@ dyld 在第一个候选上落空，继续用 `/var/jb/Library/Frameworks`。这�
 
 这不是两个取值碰巧不一致，而是入口对运行环境的要求变了：
 
-- 补丁入口在收到连接后走 `XPCServiceEventHandler`，其中 bootstrap 的初始化走 `WorkQueue::main().dispatchSync(...)`。这一条不是本文从源码读出的：内层仓库没有 `Source/` 树，本文核对的是 `docs/ios16-bootstrap-contract.md:125` 与 `docs/ios16-ipc-layer-audit.md:491`，两处都按 18.3 的行号（`XM18:214-216` 回 `process-finished-launching`，`XM18:226-233` 的 `dispatchSync` 在其后）记了这件事，并注明两版一致。
+- 补丁入口在收到连接后走 `XPCServiceEventHandler`，其中 bootstrap 的初始化走 `WorkQueue::main().dispatchSync(...)`。这一条不是本文从源码读出的：内层仓库没有 `Source/` 树，本文核对的是 `docs/ios16-bootstrap-contract.md:125` 的 `dispatchSync` 这一段与 `docs/ios16-ipc-layer-audit.md:491`，两处都按 18.3 的行号（`XM18:214-216` 回 `process-finished-launching`，`XM18:226-233` 的 `dispatchSync` 在其后）记了这件事，并注明两版一致。
 - `WorkQueue::main()` 包的是 `dispatch_get_main_queue()`，所以 `dispatch_main()` 能把那个 `dispatchSync` 跑起来，而只跑一个 `NSRunLoop` 的 `run` 不会。这一条的依据是补丁自己的注释（`patches/ios18-public-sdk-xpc-main.patch` 最后一段：`the bootstrap message initialises through WorkQueue::main().dispatchSync, which needs the main queue to be driven`）与上面两份文档，本文没有独立源码读数。
 - 反过来说，如果真按 plist 的 `NSRunLoop` 跑，`dispatchSync` 排进主队列的那块**永远不会执行**，初始化根本走不到。
 

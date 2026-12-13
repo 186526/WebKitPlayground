@@ -104,7 +104,7 @@
 因此这一节不是由 pin 证明的。它成立靠三条源码事实：`Source/WTF/wtf/PlatformUse.h:411-413`（18.3）要求
 `USE_EXTENSIONKIT` 的 SDK 版本 `__IPHONE_OS_VERSION_MAX_ALLOWED >= 170400`；16.1 的同一份文件里没有这个宏名；
 `:419-421` 里 `USE_LEGACY_EXTENSIONKIT_SPI` 的条件含 `PLATFORM(IOS_SIMULATOR)`，真机永不成立。这三条连同设备侧证据
-记录在 `docs/ios16-launchd-xpc-resolution-gap.md:262-263`。三条合起来说明 16.1 目标下 `#if USE(EXTENSIONKIT)` 为假，
+记录在 `docs/ios16-launchd-xpc-resolution-gap.md:262-264`。三条合起来说明 16.1 目标下 `#if USE(EXTENSIONKIT)` 为假，
 无论块落在哪一侧都走 XPC 路径。若将来要在文本上钉住这个包络，需要给补丁加回 `#else` 上下文行，
 那时 `LAUNCH_BLOCK` 才能把它纳入比较。`LAUNCH_BLOCK` 上方的注释和模块 docstring 都写了这条边界，不把它写成已证明。
 
