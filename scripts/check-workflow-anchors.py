@@ -31,16 +31,22 @@ an antecedent the checker does not track and the second is another directory's o
 
   * the cited range lies inside the file and is not blank;
   * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,
-    and at least one of those spans appears in the cited range.
+    and at least one of those spans appears on the first line of the cited range.
 
-The second rule is matched against the code portion of the cited workflow lines, so a citation that
+The second rule is matched against the code portion of the cited workflow line, so a citation that
 lands on a comment-only line cannot pass even when the comment repeats the quoted text: the construct
 a sentence names is code, and a comment above or beside it is not where it lives. A README line is
-read whole, because markdown has no trailing-comment rule to split off. The span match
-tolerates surrounding quotes, CJK brackets and runs of spaces, so an edit to the prose around a
-construct does not trip it. A clause with no code span at all also fails, because then the citation
-is not tied to anything the checker can resolve. Path-like spans (``foo.mm:12``) and short spans with
-no letter or digit are skipped: they name another file or carry no construct.
+read whole, because markdown has no trailing-comment rule to split off. It is read on the range's
+first line rather than across the range, because a range's identity sits on its opening line: a
+patch-table row names its patch there and an index entry opens on the line that links the document.
+A one-line shift otherwise moves the neighbour into the range and the quoted text still resolves.
+When that first line is a patch-table row whose first cell is a bare backticked patch name, the row
+is identified by that cell alone, since the prose in the next cell names the patches the row fences.
+The span match tolerates surrounding quotes, CJK brackets and runs of spaces, so an edit to the prose
+around a construct does not trip it. A clause with no code span at all also fails, because then the
+citation is not tied to anything the checker can resolve. Path-like spans (``foo.mm:12``) and short
+spans with no letter or digit are skipped: they name another file or carry no construct. A citation
+written directly after a Han character is still a citation, so a stale number there is reported.
 
 The workflow size is measured from the parsed YAML and only reported; nothing is asserted against it.
 
@@ -492,10 +498,18 @@ POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
 LINE_TOKEN = re.compile(r":\d+(?:-\d+)?(?![\d])")
 
 # A citation names one of the two files above and carries a line or a range. A bare ``:NNN`` needs an
-# antecedent, so only this form is resolved against the file.
+# antecedent, so only this form is resolved against the file. ``re.ASCII`` keeps the lookbehind from
+# treating a Han character as a word character: a citation written directly after one is still a
+# citation, and only an ASCII path character or letter continues the filename in front of it.
 CITATION = re.compile(
-    r"(?<![\w./-])(\.github/workflows/build-webkit\.yml|README\.md):(\d+)(?:-(\d+))?"
+    r"(?<![\w./-])(\.github/workflows/build-webkit\.yml|README\.md):(\d+)(?:-(\d+))?",
+    re.ASCII,
 )
+
+# A patch-table row carries the patch name in its first cell, in backticks and with no spaces. When a
+# citation lands on such a row, that cell is the row's identity: the prose beside it names whatever
+# the patch touches, which includes the patches above and below it.
+PATCH_CELL = re.compile(r"`ios16-[a-z0-9-]+`")
 
 # A code span is one backticked phrase; the sentence around a citation is split at Chinese clause
 # endings, so a citation is checked against the clause that carries it and not the whole paragraph.
@@ -871,16 +885,26 @@ def citation_segment(line: str, citation: re.Match[str], citations: list[re.Matc
     return line[start:end]
 
 
-def cited_body(name: str, cited: list[str]) -> str:
-    """The text of a cited range that a quoted span is looked up in.
+def cited_anchor(name: str, cited: list[str], spans: list[str]) -> bool:
+    """Whether the cited range's first line holds what the citing clause quotes.
 
-    A workflow line is split at its trailing ``#`` so a gate disabled by a comment cannot pass and a
-    comment that repeats a construct cannot stand in for it. A README line is read whole, because a
-    ``#`` in markdown opens a heading or a code fence rather than a comment.
+    The lookup reads the first line of the range only. A range's identity sits on its opening line:
+    a patch-table row names its patch there, and an index bullet opens on the line that links the
+    document. Reading the whole range would let a one-line shift pass, because the construct the
+    sentence quotes then sits on the neighbouring line that moved into the range.
+
+    When that first line is a patch-table row whose first cell is a bare backticked patch name, the
+    row is identified by that name alone. The prose in the second cell names the patches the row
+    interacts with, so a sentence that quotes a neighbouring row's name would otherwise resolve
+    against the wrong row.
     """
-    if name == WORKFLOW_PATH:
-        return re.sub(r"\s+", " ", "\n".join(code_of(line) for line in cited))
-    return re.sub(r"\s+", " ", "\n".join(cited))
+    head = code_of(cited[0]) if name == WORKFLOW_PATH else cited[0]
+    head = re.sub(r"\s+", " ", head)
+    if head.lstrip().startswith("|"):
+        cells = head.lstrip().split("|")
+        if len(cells) > 2 and PATCH_CELL.fullmatch(cells[1].strip()):
+            return bool(spans) and spans[0] == cells[1].strip().strip("`")
+    return any(span in head for span in spans)
 
 
 def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str]]) -> list[str]:
@@ -889,6 +913,8 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
     The rest of a document may describe an earlier tip, so a number there is not rejected outright.
     Instead the cited range must hold the text the citing prose names: a range that no longer covers
     its construct fails here, which is what a stale number does after an edit moves the lines below it.
+    The text is looked up on the range's first line, since that is where the construct a sentence
+    names — a row's patch or an entry's link — actually sits.
 
     ``targets`` maps each citable file to its lines. Each citation is read with the prose between it
     and its neighbours, so two citations in one clause cannot satisfy each other's lookup; a sentence
@@ -914,12 +940,12 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
                 if any(not cited_line.strip() for cited_line in cited):
                     failures.append(f"{where}; at least one line in the range is blank")
                     continue
-                body = cited_body(name, cited)
                 spans = code_spans(citation_segment(text, match, citations))
-                if not spans or not any(span in body for span in spans):
+                if not cited_anchor(name, cited, spans):
                     quoted = ", ".join(f"「{span}」" for span in spans) or "no code span"
                     failures.append(
-                        f"{where}; the cited line does not hold the code the sentence quotes ({quoted})"
+                        f"{where}; the first line of the cited range does not hold the code the "
+                        f"sentence quotes ({quoted})"
                     )
     return failures
 
