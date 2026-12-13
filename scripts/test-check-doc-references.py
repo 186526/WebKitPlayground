@@ -177,6 +177,32 @@ def case_markup_around_citation() -> None:
          0, ("2 citation(s)", "OK: every cited path resolves (2 of 2"))
 
 
+def case_underscore_inside_an_identifier() -> None:
+    """An `_` at the end of an identifier is not an emphasis opener.
+
+    `foo_scripts/test-* today.` ends in a wildcard, and the character before the match is `_`,
+    which the emphasis rule read as an opener and kept the match as the citation `scripts/test-`.
+    Markdown only opens `_` emphasis at a word boundary, so a word character before the underscore
+    means the underscore belongs to the identifier and the match is a wildcard.
+
+    Each tree carries a real path in underscore emphasis, so the two readings of the same
+    character are pinned together in one run: `_docs/anchor.md_` and `_scripts/real.sh_` must
+    resolve as written, and the wildcard line must add nothing. Read wrongly, either half turns
+    the run red — the emphasised path as `anchor.md_`, the wildcard as `scripts/test-`.
+    """
+    for label, wildcard in (
+            ("star", "Runs foo_scripts/test-* today."),
+            ("question mark", "Runs foo_scripts/v1? today.")):
+        case(f"an underscore inside an identifier before a {label} is not emphasis",
+             {"docs/anchor.md": "# anchor\n", "scripts/real.sh": "",
+              "docs/citing.md": f"See _docs/anchor.md_ and _scripts/real.sh_. {wildcard}\n"},
+             0, ("2 citation(s)", "OK: every cited path resolves (2 of 2"))
+    case("underscore emphasis around a missing path still fails at that path",
+         {"docs/anchor.md": "# anchor\n",
+          "docs/citing.md": "See `docs/anchor.md`. See _scripts/gone-noext_ here.\n"},
+         1, "FAIL: docs/citing.md:1 cites scripts/gone-noext, which does not exist")
+
+
 def case_glob_ends_the_token() -> None:
     """A wildcard with nothing after it ends the token and still names no file.
 
@@ -370,6 +396,7 @@ def main() -> int:
     case_glob_after_literal_prefix()
     case_missing_path_next_to_glob()
     case_markup_around_citation()
+    case_underscore_inside_an_identifier()
     case_glob_ends_the_token()
     case_glob_shapes_are_not_citations()
     case_extensionless_eof()

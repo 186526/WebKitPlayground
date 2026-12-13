@@ -87,8 +87,12 @@ HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 #   path that ends in a file extension is a citation even when a `?` follows it (`docs/x.md?`);
 #   everything else is a wildcard and names no file.
 #
-# `_scripts/real.sh_` holds both halves: the tail is `_`, which is not a glob metacharacter at
-# all, so the match is checked before this test is reached.
+# The `_` half needs one more condition, because `_` is a word character and appears inside
+# identifiers: it opens emphasis only when no word character precedes it. `_scripts/real.sh_` is
+# emphasis and resolves as `scripts/real.sh`; `foo_scripts/test-*` is an identifier tail and the
+# wildcard inside it names no file. `_scripts/real.sh_` also holds both halves of the tail test:
+# its tail is `_`, which is not a glob metacharacter at all, so the match is checked before this
+# test is reached.
 #
 # The guard on the tail is load-bearing, and the reason changed with this rule: it is no longer
 # about a dropped citation, it is about reading past the end. At end of file the slice is "",
@@ -99,6 +103,9 @@ HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 GLOB = "*?["
 EXTENSION = re.compile(r"\.[A-Za-z0-9]+$")
 PATH_CHARACTER = re.compile(r"[A-Za-z0-9_./@+-]")
+# Markdown opens `_` emphasis only at a word boundary. `foo_scripts/test-*` has a word character
+# there, so the underscore belongs to the identifier and opens nothing.
+WORD_CHARACTER = re.compile(r"\w")
 CITATION = re.compile(
     r"(?<![A-Za-z0-9/.:$-])"
     r"(?:\.\.?/)*"
@@ -136,9 +143,11 @@ def continues_pattern(text: str, start: int, tail_offset: int) -> bool:
     and a trailing wildcard share: the `*` that closes `**scripts/gone-noext**` or `*docs/x.md*`
     sits exactly where the `*` of `scripts/test-*` sits. Two things separate them. Emphasis opens
     with `*` or `_` immediately before the match (`**x**`, `*x*`, `_x_`), which a wildcard run
-    does not. And a match that already ends in a file extension is a citation whatever follows
-    (`docs/gone.md?`). What is left is a wildcard at the end of a run of text (`scripts/test-*`,
-    `scripts/v1?`), which names no file and must stay silent.
+    does not; `_` opens one only when no word character precedes it, because an underscore inside
+    an identifier (`foo_scripts/test-*`) is part of the name. And a match that already ends in a
+    file extension is a citation whatever follows (`docs/gone.md?`). What is left is a wildcard at
+    the end of a run of text (`scripts/test-*`, `scripts/v1?`), which names no file and must stay
+    silent.
     """
     metacharacter = text[tail_offset]
     following = text[tail_offset + 1:tail_offset + 2]
@@ -146,7 +155,10 @@ def continues_pattern(text: str, start: int, tail_offset: int) -> bool:
         return following != "^"
     if following and PATH_CHARACTER.match(following):
         return True
-    if text[start - 1:start] in ("*", "_"):
+    preceding = text[start - 1:start]
+    if preceding == "*":
+        return False
+    if preceding == "_" and not WORD_CHARACTER.match(text[start - 2:start - 1]):
         return False
     return not EXTENSION.search(text[start:tail_offset])
 
