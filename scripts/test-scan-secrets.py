@@ -75,8 +75,8 @@ def main() -> int:
         check("no root at all exits 2",
               run(), 2, "用法", "脱敏检查通过")
 
-        # A single file root is read. This is the shape build-override-deb.sh:284 passes for the
-        # two override documents.
+        # A single file root is read. This is the shape build-override-deb.sh passes at step 10
+        # for the two override documents.
         offending = root / "offending.txt"
         offending.write_text(OFFENDING_LINE, encoding="utf-8")
         check("a file root with a planted 192.168 address exits 1 naming the file and line",
