@@ -117,10 +117,29 @@ second then fails `git apply --check`. A patch anchored on the already-patched t
 `patch -p1 --dry-run`-against-pristine-626 requirement instead. There is no text that satisfies both.
 
 The decision this mission was spawned to make is therefore: **the sibling patch covers `:1247`; no
-separate patch is warranted.** The reachability chain the sibling checker documents
-(`_overriddenLayoutParameters` set, `firstTransactionIDAfterObscuredInsetChange` present, steady-state
-`_shouldDeferGeometryUpdates == NO`, host is `com.apple.SafariViewService`) is unchanged by this
-decision and still holds.
+separate patch is warranted.** The reachability chain is in the source, in the order the code takes it,
+in `Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm` of the 626 tree:
+
+- the `isFirstTransactionAfterObscuredInsetChange` block opens at `:1236` and clears the stored
+  transaction ID at `:1237`;
+- `_overriddenLayoutParameters` must be non-null, or the lambda returns false at `:1239-1240` before
+  looking at the scene;
+- `self._shouldDeferGeometryUpdates` must be **YES**, or the lambda returns true at `:1242-1243` and
+  never reaches the send. The getter at `:3226-3229` answers YES when
+  `liveResizeParameters` is set, `dynamicViewportUpdateMode != NotResizing`, or
+  `isAnimatingFullScreenExit` is set;
+- with the flag YES, `WTF::IOSApplication::isSafariViewService()` must hold and the scene's
+  `effectiveGeometry.isInteractivelyResizing` is read at `:1247`.
+
+The guard is required in both readings of the flag, and the flag is not what decides it. When
+`_shouldDeferGeometryUpdates` is YES and the host is SafariViewService, `:1247` runs and sends
+`isInteractivelyResizing` to a `UIWindowSceneGeometry` that 16.1 does not implement, which is an
+uncaught `doesNotRecognizeSelector:`. When the flag is NO the send is skipped, but that is a
+per-transaction property, not a build- or device-level one: the same process takes the YES path on a
+transaction that carries `liveResizeParameters` or a resizing `dynamicViewportUpdateMode`. A build that
+compiles the send is therefore unsafe on 16.1 regardless of which path a given transaction takes, which
+is why the line has to be gated at `:1247` rather than assumed unreachable. The sibling patch is the
+right fix because it is the patch that already owns that line; a second one cannot apply after it.
 
 The nearest unguarded `coordinateSpace` consumer is not a second candidate either:
 `WKFullScreenWindowControllerIOS.mm:2239` (`scene.effectiveGeometry.coordinateSpace.bounds`) sits
@@ -154,6 +173,8 @@ names `isSafariViewService`:
 
 and on every other `.isInteractivelyResizing` read, a test, in the `&&` shape or in the `if (...) { }`
 block shape `:4840` uses. Verified answers:
+
+| Input | Plain | `--needs-gate` |
 | --- | --- | --- |
 | pristine `.tmp626` `WKWebViewIOS.mm` | `1` (line 1247, unguarded) | `0` (needs the guard) |
 | scratch copy with the sibling patch applied | `0` (line 1252 neutral) | `3` (not needed) |
