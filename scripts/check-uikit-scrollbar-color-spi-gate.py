@@ -15,8 +15,8 @@ indicator-color selectors it guards:
     preference that reaches it defaults to on: UnifiedWebPreferences.yaml:1108-1115 gives
     CSSScrollbarColorEnabled the WebKit-side default defaultScrollbarColorEnabled(), which
     WebPreferencesDefaultValues.cpp:500-507 answers true precisely when this macro is set.
-  * Six lines reading the two getters, in ScrollingTreeFrameScrollingNodeRemoteIOS.mm:177 and :179,
-    ScrollingTreeOverflowScrollingNodeIOS.mm:106 and :108, and WKWebViewTestingIOS.mm:377 and :379.
+  * Six lines reading the two getters, in ScrollingTreeFrameScrollingNodeRemoteIOS.mm:178 and :180,
+    ScrollingTreeOverflowScrollingNodeIOS.mm:107 and :109, and WKWebViewTestingIOS.mm:378 and :380.
 
 Every one of those lines already sits inside #if HAVE(UIKIT_SCROLLBAR_COLOR_SPI). What was missing was
 the deployment-target term: at IPHONEOS_DEPLOYMENT_TARGET=16.1 the macro was 1, so all eight sends

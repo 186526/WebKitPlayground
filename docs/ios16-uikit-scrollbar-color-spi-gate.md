@@ -125,7 +125,7 @@ from the defines never reaches the unused-name report, so turning the macro off 
 produce "allowed selector ... is not used". The four names have no other registration in any
 `Configurations` directory.
 
-The macro is read only by the seven iOS-family files above and by `WebPreferencesDefaultValues.cpp`;
+Only the six UI files above and `WebPreferencesDefaultValues.cpp` read the macro, through `HAVE()`, and only `PlatformHave.h` defines it;
 the AppKit scrollbar colour path reads `HAVE_APPKIT_SCROLLBAR_COLOR_SPI`, a different macro, and the
 WPE and GTK scrollbar colour paths do not read either one. Gating the UIKit macro therefore changes
 no non-iOS-family code, and at 16.1 it turns the `CSSScrollbarColorEnabled` default off, which is
