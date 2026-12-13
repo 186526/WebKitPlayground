@@ -347,7 +347,7 @@ $ python3 scripts/check-coregraphics-deployment-gates.py --needs-allowlist --web
 rc=3
 ```
 
-两条负测：向已打补丁的 WebCore 文件追加第二个带门的同名块，脚本报 `appears 2 times`；把新块的 `requires-os` 换成 `requires = ["ENABLE_FOO"]`，脚本报 `the audit reads ENABLE_* from GCC_PREPROCESSOR_DEFINITIONS only`。
+两条负测：向已打补丁的 WebCore 文件追加第二个带门的同名块，脚本报 `appears 2 times`；在保留 `requires-os` 的新块里再加一行 `requires = ["ENABLE_FOO"]`，脚本报 `the audit reads ENABLE_* from GCC_PREPROCESSOR_DEFINITIONS only`。
 
 ## 10. 应用顺序与三个补丁在全部补丁中的位置
 
