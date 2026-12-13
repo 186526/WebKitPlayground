@@ -12,7 +12,7 @@
 
 磁盘上有三处各自声明了一个目录。下面是本分支当前的取值，改动前的取值在每处末尾注出。
 
-**第一处，`.xpc` 二进制内嵌的搜索目录。** `patches/ios18-public-sdk-xpc-main.patch:16` 给 `Source/WebKit/Configurations/BaseXPCService.xcconfig` 增加一个持路径的变量，`:22` 的两条 `-dyld_env` 都引用它：
+**第一处，`.xpc` 二进制内嵌的搜索目录。** `patches/ios18-public-sdk-xpc-main.patch:10` 给 `Source/WebKit/Configurations/BaseXPCService.xcconfig` 增加一个持路径的变量，`:16` 的两条 `-dyld_env` 都引用它：
 
 ```
 WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride;
@@ -20,9 +20,9 @@ WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride;
 WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES = -Wl,-dyld_env,DYLD_FRAMEWORK_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT):/var/jb/Library/Frameworks -Wl,-dyld_env,DYLD_LIBRARY_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT)/usr/lib:/var/jb/usr/lib;
 ```
 
-该变量经 `OTHER_LDFLAGS` 进入链接命令行，链接器把两条 `-dyld_env` 写成 `.xpc` 主可执行文件的 `LC_DYLD_ENVIRONMENT` 加载命令。它是链接期常量，产物在 CI 上生成，设备侧无法改写，只有重新链接才能改。**改动前**这一行是同文件第 12 行的 `-Wl,-dyld_env,DYLD_FRAMEWORK_PATH=/var/jb/Library/Frameworks -Wl,-dyld_env,DYLD_LIBRARY_PATH=/var/jb/usr/lib`，只有 deb 安装目录，没有覆盖目录这一项。
+该变量经 `OTHER_LDFLAGS` 进入链接命令行，链接器把两条 `-dyld_env` 写成 `.xpc` 主可执行文件的 `LC_DYLD_ENVIRONMENT` 加载命令。它是链接期常量，产物在 CI 上生成，设备侧无法改写，只有重新链接才能改。**改动前**这一行是同文件第 16 行的 `-Wl,-dyld_env,DYLD_FRAMEWORK_PATH=/var/jb/Library/Frameworks -Wl,-dyld_env,DYLD_LIBRARY_PATH=/var/jb/usr/lib`，只有 deb 安装目录，没有覆盖目录这一项。
 
-**第二处，deb 的安装位置。** `scripts/package-webkit-device-deb.sh:168` 定义 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"`，同文件 `:155` 在 rootless 模式下把 `PREFIX` 设为 `/var/jb`。deb 把五个 framework 装进 `/var/jb/Library/Frameworks`。这一处没有改动。它与第一处的关系变了：**改动前**第一处也是这个目录，两者相同；**改动后**第一处把 `/var/jb/Library/WebKitOverride` 放在首位、本处退为该搜索列表的第二项（见第三节）。
+**第二处，deb 的安装位置。** `scripts/package-webkit-device-deb.sh:309` 定义 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"`，同文件 `:296` 在 rootless 模式下把 `PREFIX` 设为 `/var/jb`。deb 把五个 framework 装进 `/var/jb/Library/Frameworks`。这一处没有改动。它与第一处的关系变了：**改动前**第一处也是这个目录，两者相同；**改动后**第一处把 `/var/jb/Library/WebKitOverride` 放在首位、本处退为该搜索列表的第二项（见第三节）。
 
 **第三处，覆盖脚本建立、核对并删除的目录。** `scripts/install-webkit-override.sh:66` 写成整条字面量，`:75` 到 `:77` 由它派生；`scripts/check-webkit-override.sh:27` 与 `scripts/uninstall-webkit-override.sh:32` 用同一字面量，三个脚本都在 `JBROOT` 不是 `/var/jb` 时按同一子路径改写：
 
@@ -82,7 +82,7 @@ for (const char* list : { list1, list2 }) {
 
 那个变量的级数不在 `:78`。`:77` 先按 `DEPLOYMENT_LOCATION` 在 `:78` 与 `:79` 之间二选一，`:79` 原样引用 `:81`；`:81` 再按 `SHALLOW_BUNDLE` 与 `DEPLOYMENT_LOCATION` 选 `:82` 到 `:85` 四行之一，裸 `..` 是 `:85`（`SHALLOW_BUNDLE=YES`、`DEPLOYMENT_LOCATION=NO`）。`:78` 是 `YES` 分支，它恒在 `:81` 的结果后追加 `/..`，所以两条可能结果是 `../..` 加 `/..` 得 `../../..`（来自 `:83`），或 `../../../../../..` 加 `/..` 得七级（来自 `:82`），拿不到裸 `..`。所以这次构建走的是 `:79` → `:81` → `:85`。同一份产物里 library 那条也是裸 `..`，独立印证了同一个判定：`:74` 是 `YES` 分支，会给 `$(..._TO_FRAMEWORK)/Frameworks`，只有 `:75` 的 `NO` 分支才给出裸 `..`。产物落在 `WebKitBuild/Release-iphoneos/*.xpc` 而不在任何 DSTROOT 下，与两处读数一致。
 
-这一点有构建产物可查，不必只靠 xcconfig 推理：CI run `45331147658`（Xcode 16.4，改动前的成功构建）的 `otool -l` 步骤对 `com.apple.WebKit.GPU`、`.Model`、`.Networking`、`.WebContent.CaptivePortal`、`.WebContent.Development`、`.WebContent` 六个 `.xpc` 各输出同样四条加载命令，首两条就是 `DYLD_FRAMEWORK_PATH=@executable_path/..` 与 `DYLD_LIBRARY_PATH=@executable_path/..`。本仓补丁 `patches/ios18-public-sdk-xpc-main.patch:9` 的 `OTHER_LDFLAGS` 把 `$(WK_RELOCATABLE_FRAMEWORKS_LDFLAGS)` 排在 `$(WK_ROOTLESS_FRAMEWORKS_LDFLAGS_...)` 之前，所以这一条先被写进 `LC_DYLD_ENVIRONMENT`。dyld 按加载命令顺序读 `LC_DYLD_ENVIRONMENT`（`dyld-1042.1` 的 `DyldProcessConfig.cpp:1424-1428` 的 `forDyldEnv`），展开 `@executable_path/`（`:1627-1652`），再用 `setString`（`:1598-1611`）以 `:` 追加，于是 framework 列表是 `@executable_path/..`、覆盖目录、`/var/jb/Library/Frameworks` 三段。
+这一点有构建产物可查，不必只靠 xcconfig 推理：CI run `45331147658`（Xcode 16.4，改动前的成功构建）的 `otool -l` 步骤对 `com.apple.WebKit.GPU`、`.Model`、`.Networking`、`.WebContent.CaptivePortal`、`.WebContent.Development`、`.WebContent` 六个 `.xpc` 各输出同样四条加载命令，首两条就是 `DYLD_FRAMEWORK_PATH=@executable_path/..` 与 `DYLD_LIBRARY_PATH=@executable_path/..`。本仓补丁 `patches/ios18-public-sdk-xpc-main.patch:25` 的 `OTHER_LDFLAGS` 把 `$(WK_RELOCATABLE_FRAMEWORKS_LDFLAGS)` 排在 `$(WK_ROOTLESS_FRAMEWORKS_LDFLAGS_...)` 之前，所以这一条先被写进 `LC_DYLD_ENVIRONMENT`。dyld 按加载命令顺序读 `LC_DYLD_ENVIRONMENT`（`dyld-1042.1` 的 `DyldProcessConfig.cpp:1424-1428` 的 `forDyldEnv`），展开 `@executable_path/`（`:1627-1652`），再用 `setString`（`:1598-1611`）以 `:` 追加，于是 framework 列表是 `@executable_path/..`、覆盖目录、`/var/jb/Library/Frameworks` 三段。
 
 `@executable_path` 是 `.xpc` 自己的主可执行文件路径，`..` 退回它所在的 `XPCServices/` 目录，那里只有 `.xpc` 包，没有 `WebKit.framework`。这一条候选因此必然落空，dyld 按 `Loader.cpp:688-689` 跳到下一条。**它是否被打印取决于进程环境那条列表，且只在覆盖目录承载的镜像上能这样断言**：进程环境列表为空时，内嵌列表被枚举，这一条会被打印并落空；进程环境列表带着覆盖目录时，那条列表先枚举（`DyldProcessConfig.cpp:1876-1877` 的第一个实参是环境列表），覆盖目录给出 `WebKit.framework/WebKit` 并命中，`Loader.cpp:737-740` 置 `stop = true`，`forEachInColonList` 在 `:1708-1709` 与 `:1713-1714` 直接返回，内嵌列表一个成员都不会被枚举，这一条不会出现。`docs/dopamine-basebin-webkit-override.md` 的「十一·七 四个变量各服务哪条路径，以及为什么还要保留构建期那一对」一节里「两者都不存在」一段记录的那次读数不能反推这条结论：那一次是直接执行 `.xpc` 取得的，而且是改动前二进制的读数（内嵌列表当时是 `/var/jb/Library/Frameworks` 与 `/var/jb/usr/lib`，见同文十一·七），所以它只说明探针能打出这一行，不说明 launchd 拉起的 helper 里会不会出现。
 
@@ -168,7 +168,7 @@ WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES = -Wl,-dyld_env,DYLD_FRAMEWORK_PATH=$(WK_ROOT
 
 ## 四、改动清单
 
-**`patches/ios18-public-sdk-xpc-main.patch`**（第 16 行与第 22 行）：新增 `WK_ROOTLESS_FRAMEWORKS_ROOT` 一行持有覆盖目录字面量；`WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES` 改为引用它，并把 deb 安装目录作为后备。
+**`patches/ios18-public-sdk-xpc-main.patch`**（第 10 行与第 16 行）：新增 `WK_ROOTLESS_FRAMEWORKS_ROOT` 一行持有覆盖目录字面量；`WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES` 改为引用它，并把 deb 安装目录作为后备。
 
 **`scripts/install-webkit-override.sh`**：`OVERRIDE_ROOT` 改为整条字面量 `/var/jb/Library/WebKitOverride`，与补丁里那一条字面相同；`JBROOT` 不等于 `/var/jb` 时（文档里的 scratch 目录重放）按同一子路径派生，保持重放布局与设备一致；文件头的 `XPCServices` 说明与 `prune_xpc_services` 的注释改为只陈述能得到支持的理由，不再把「launchd 经 `DYLD_FRAMEWORK_PATH` 解析 helper」当作既定事实。
 

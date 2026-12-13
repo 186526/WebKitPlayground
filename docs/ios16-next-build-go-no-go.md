@@ -8,7 +8,7 @@
 >
 > **2026-11-25 补记。** 本文此后按当天在设备 iPad14,4（iPadOS 16.1 / Dopamine 3.0.13 rootless；记录时的 LAN 地址取代了更早的 `.135`，后者是历史值）上取到的读数做了更正：改动落在第一节的路线 B 判定、第五节全部小节（含新增的 5.4 节）、第六节的最小改动清单与第九节的未验证项。这些更正之后本文不再与调查产物逐字节相同。
 >
-> **2026-11-26 补记。** 路线 A 的判据在代码里换了两次，本文随之一并改写：第一节的判定从「三条已确证的失败」改成「只剩载荷 ABI 一条」，第四节 4.1 与 4.2 两节整段重写，4.5 节按新判据重写并列出四个未验证前提，第二节两处对开关判据的描述、第三节旧表那段、第六节最小改动清单与第九节未验证项同时对齐。载荷数字（共享消息名 2998 条、494 条参数变更、31 条新增 reply、17 + 14 的分组、12 上下）一个未动，它们仍是唯一剩下的那条阻断的依据。改动的依据是 `patches/ios16-ipc-message-number-translation.patch:8302-8304` 的 `peerIsOlderGeneration()` 守卫与 `patches/ios16-xpc-bootstrap-compat.patch:128-149` 的宽度三分支，两处的行号与复跑命令写在各节里。
+> **2026-11-26 补记。** 路线 A 的判据在代码里换了两次，本文随之一并改写：第一节的判定从「三条已确证的失败」改成「只剩载荷 ABI 一条」，第四节 4.1 与 4.2 两节整段重写，4.5 节按新判据重写并列出四个未验证前提，第二节两处对开关判据的描述、第三节旧表那段、第六节最小改动清单与第九节未验证项同时对齐。载荷数字（共享消息名 2998 条、494 条参数变更、31 条新增 reply、17 + 14 的分组、12 上下）一个未动，它们仍是唯一剩下的那条阻断的依据。改动的依据是 `patches/ios16-ipc-message-number-translation.patch:8302-8304` 的 `peerIsOlderGeneration()` 守卫与 `patches/ios16-xpc-bootstrap-compat.patch:140-161` 的宽度三分支，两处的行号与复跑命令写在各节里。
 
 本文回答一个问题：**在触发下一次 4 小时 42 分的 WebKit 构建之前，哪几条必须为真，以及现在判定为 go 还是 no-go。**
 
@@ -22,7 +22,7 @@
 **路线 A：no-go。判据只剩一条，即第 3 条载荷 ABI 不兼容，它不是工作量。前两条已分别被推翻与取代，都不再构成阻断。**
 
 1. **（2026-11-26 作废）翻译层「永不执行」这个判据不成立。** 本文此前写「开关的判据键 `client-sdk-version` 在 16.0 到 18.3 的任何 iOS tag 里都没有被写过，所以 `setShouldTranslateMessageNames(true)` 永不执行」。那个键从未被写过这件事仍然成立，但它已经不决定开关：M149 把判据换成了对端位图的宽度，开关点是 `patches/ios16-ipc-message-number-translation.patch:8302-8304` 的 `if (peerIsOlderGeneration())`。旧判据把「这个键没人写」当成「开关不会执行」，而现在的开关根本不读这个键。依据与复跑命令见 4.1 节。
-2. **（2026-11-26 被取代）helper 死在 XPC 入口这条已在源码层修掉。** 本文此前写 16.1 UI 发的 8 字节位图会让 18.3 helper 的 `RELEASE_ASSERT` 在第一条 bootstrap 消息处崩。`patches/ios16-xpc-bootstrap-compat.patch:81` 删掉了那条断言，改成分三个宽度分支，见 `:132`、`:138`、`:141`。**这条修好只在源码层成立，没有任何真机读数**，未验证的两项写在第九节。
+2. **（2026-11-26 被取代）helper 死在 XPC 入口这条已在源码层修掉。** 本文此前写 16.1 UI 发的 8 字节位图会让 18.3 helper 的 `RELEASE_ASSERT` 在第一条 bootstrap 消息处崩。`patches/ios16-xpc-bootstrap-compat.patch:93` 删掉了那条断言，改成分三个宽度分支，见 `:144`、`:150`、`:153`。**这条修好只在源码层成立，没有任何真机读数**，未验证的两项写在第九节。
 3. **仍成立，且是唯一剩下的阻断：编号翻译只改消息号，不改载荷。** 两版共享消息名 2998 条，其中 494 条载荷参数变了；31 条在 18.3 新增了 reply，塔把这 31 条按「参数是否同时变」分成 17 + 14。这 14 条里有 `WebPageProxy.DecidePolicyForNavigationActionAsync`：16.1 收 13 个参数，18.3 发 1 个参数加一个回复。我抽查了三条，其中两条不该在本组（见 4.3 节），所以真实条数在 12 上下。**前两条的推翻与取代都不改变这一条**：它讲的是编号层与载荷层的关系，编号层通不通都一样成立。
 
 **路线 B：no-go 的判据是一条已被否证的前置条件，它不是构建能解决的。**
@@ -41,9 +41,9 @@ dyld 这一层今天没有生效。补丁在仓库里，构建产物里也有，
 
 由此得到一条必须明说的结论：**编号翻译补丁不在路线 B 的关键路径上，而且应当从启用列表里拿掉。**
 
-依据是补丁自己的门。`patches/ios16-ipc-message-number-translation.patch` 把整个翻译层包在 `IOS_16_MESSAGE_NUMBER_TRANSLATION` 里，该宏由 `__IPHONE_OS_VERSION_MIN_REQUIRED < 180000` 定义，所以按 16.1 部署目标构建时它**总是编进去**。运行时是否真的翻译由同一个补丁在 `Source/WebKit/Shared/AuxiliaryProcess.cpp` 里按对端位图宽度决定：`patches/ios16-ipc-message-number-translation.patch:8302-8304` 的 `if (peerIsOlderGeneration())`（4.1 节）。宽度取自 `patches/ios16-xpc-bootstrap-compat.patch:132-144` 的三个分支。
+依据是补丁自己的门。`patches/ios16-ipc-message-number-translation.patch` 把整个翻译层包在 `IOS_16_MESSAGE_NUMBER_TRANSLATION` 里，该宏由 `__IPHONE_OS_VERSION_MIN_REQUIRED < 180000` 定义，所以按 16.1 部署目标构建时它**总是编进去**。运行时是否真的翻译由同一个补丁在 `Source/WebKit/Shared/AuxiliaryProcess.cpp` 里按对端位图宽度决定：`patches/ios16-ipc-message-number-translation.patch:8302-8304` 的 `if (peerIsOlderGeneration())`（4.1 节）。宽度取自 `patches/ios16-xpc-bootstrap-compat.patch:144-156` 的三个分支。
 
-这个设计在路线 B 下是安全的：UI 与 helper 同为 18.3 时两侧位图等宽，走 `:132` 那一支，标志写 `false`，翻译层空转。所以它不会被删，但也不承担任何职责。**判定路线 B 成功与否，不能引用翻译表。**
+这个设计在路线 B 下是安全的：UI 与 helper 同为 18.3 时两侧位图等宽，走 `:144` 那一支，标志写 `false`，翻译层空转。所以它不会被删，但也不承担任何职责。**判定路线 B 成功与否，不能引用翻译表。**
 
 一处风险要记下来，**它已经以另一种形式落地了**：本文此前写「M85 计划把开关改成编译期常量置真」。那个方向没有落地，落地的 M149 是把开关挂在 `peerIsOlderGeneration()` 上，这个判据对路线 B 返回 `false`，所以第二节担心的「同代连接也被重编号」不会发生。风险随之改写为下面这条：**判据的正确性依赖宽度，而宽度的两个盲区都真实存在**（4.2 节第三条）。对本项目交付的两种配对，宽度分得开；对 16.4、17.x、18.0 到 18.2 这类同为 12 字节的对端，它分不开。
 
@@ -57,7 +57,7 @@ dyld 这一层今天没有生效。补丁在仓库里，构建产物里也有，
 
 ### 4.1 翻译开关的判据是对端位图宽度（2026-11-26 重写；旧判据已作废）
 
-**本文此前这一节写的是「翻译开关恒为假」。那一节已被 M149 推翻，作废。** 它引用的是 `patches/ios16-ipc-message-number-translation.patch:8106` 的 `uiProcessSDKVersionFromBootstrap()`，读 `client-sdk-version` 键。那个函数在本仓库已经不存在：
+**本文此前这一节写的是「翻译开关恒为假」。那一节已被 M149 推翻，作废。** 它引用的是 `patches/ios16-ipc-message-number-translation.patch` 里那个读 `client-sdk-version` 键的 `uiProcessSDKVersionFromBootstrap()`（M149 之后补丁里已无该函数，`:8140` 只剩一行说明它被删掉的注释）。那个函数在本仓库已经不存在：
 
 ```sh
 cd WebKitPlayground
@@ -86,13 +86,13 @@ patches/ios16-ipc-message-number-translation.patch:8302
 | --- | --- |
 | `:20` | `bool peerIsOlderGeneration();` 声明，在 `AuxiliaryProcess.h` 的 `namespace WebKit` 里 |
 | `:69-72` | 定义，读一个进程级 `std::atomic<bool>` |
-| `:128` | `const size_t ownLength = behaviors.storageLengthInBytes();`，本构建自己的宽度 |
-| `:132-136` | 等宽分支：`memcpy` 复制，标志写 `false` |
-| `:138-140` | 更窄分支：标志写 `true`，路线 A 只有在对端确实发 8 字节时走这一支 |
-| `:141-144` | 更宽分支：标志写 `false` |
-| `:149` | `return length < ownLength;` |
+| `:140` | `const size_t ownLength = behaviors.storageLengthInBytes();`，本构建自己的宽度 |
+| `:144-148` | 等宽分支：`memcpy` 复制，标志写 `false` |
+| `:150-152` | 更窄分支：标志写 `true`，路线 A 只有在对端确实发 8 字节时走这一支 |
+| `:153-156` | 更宽分支：标志写 `false` |
+| `:161` | `return length < ownLength;` |
 
-`:139` 与 `:142` 是两条 `RELEASE_LOG_ERROR`，分别打出「narrower than this build's」与「wider than this build's」，真机上可以直接从 helper 日志读这一次走了哪个分支。
+`:151` 与 `:154` 是两条 `RELEASE_LOG_ERROR`，分别打出「narrower than this build's」与「wider than this build's」，真机上可以直接从 helper 日志读这一次走了哪个分支。
 
 **检查器实测。** `scripts/check-translation-switch.py` 把「调用只有一个、位置在 `AuxiliaryProcess::initialize`、且被 `peerIsOlderGeneration()` 守着」写成可复跑的断言。在本文所依据的内层提交上跑：
 
@@ -117,17 +117,17 @@ rc=0
 
 ### 4.2 helper 死在 XPC 入口这条已被宽度分发取代（2026-11-26 重写；源码层已修，真机未验证）
 
-**本文此前这一节把「helper 死在 XPC 入口」写成路线 A 的第二条确证失败。这条失败在源码层已经不存在**，`patches/ios16-xpc-bootstrap-compat.patch:81` 把那条无条件断言整行删掉了：
+**本文此前这一节把「helper 死在 XPC 入口」写成路线 A 的第二条确证失败。这条失败在源码层已经不存在**，`patches/ios16-xpc-bootstrap-compat.patch:93` 把那条无条件断言整行删掉了：
 
 ```
-patches/ios16-xpc-bootstrap-compat.patch:81
+patches/ios16-xpc-bootstrap-compat.patch:93
 -    RELEASE_ASSERT(length == behaviors.storageLengthInBytes());
 -    memcpy(behaviors.storage(), behaviorData, length);
 -
 -    return true;
 ```
 
-取代它的是三个宽度分支，位置与 4.1 节那张表一致：`:132` 等宽、`:138` 更窄、`:141` 更宽，各自写标志并返回。旧断言要求两侧等宽，任何不等宽的对端都会让 `RELEASE_ASSERT` 在 `NDEBUG` 下展开成 `CRASH_WITH_INFO`；新代码对三种宽度都有定义好的行为，`behaviors` 参数保持零初始化，也就是「所有 SDK aligned behavior 取默认值」，不再是崩溃。
+取代它的是三个宽度分支，位置与 4.1 节那张表一致：`:144`等宽、`:150`更窄、`:153`更宽，各自写标志并返回。旧断言要求两侧等宽，任何不等宽的对端都会让 `RELEASE_ASSERT` 在 `NDEBUG` 下展开成 `CRASH_WITH_INFO`；新代码对三种宽度都有定义好的行为，`behaviors` 参数保持零初始化，也就是「所有 SDK aligned behavior 取默认值」，不再是崩溃。
 
 **宽度差异本身仍然成立，它现在是分派的输入而不是崩溃的原因。** 两侧的位图宽度差来自 `SDKAlignedBehavior` 的项数：
 
@@ -136,7 +136,7 @@ patches/ios16-xpc-bootstrap-compat.patch:81
 | `SDKAlignedBehavior::NumberOfBehaviors` | 63 | 64 | 73 | 79 | 93 | 94 |
 | 字节数 | **8** | **8** | 12 | 12 | 12 | **12** |
 
-这六行是补丁自己注释里的读数，`patches/ios16-xpc-bootstrap-compat.patch:97-104`，口径写在 `:90-95`：计的是枚举值 `NumberOfBehaviors`，不是枚举行数，两者差一个哨兵，按行数会把 16.2 与 16.3 错算成三个字。**这六个数是生成器与编译的产物，不是设备读数**，本文没有在真机上取过其中任何一个。
+这六行是补丁自己注释里的读数，`patches/ios16-xpc-bootstrap-compat.patch:109-116`，口径写在 `:102-107`：计的是枚举值 `NumberOfBehaviors`，不是枚举行数，两者差一个哨兵，按行数会把 16.2 与 16.3 错算成三个字。**这六个数是生成器与编译的产物，不是设备读数**，本文没有在真机上取过其中任何一个。
 
 **这条修好只在源码层成立。** 三个必须一起读的限定：
 
@@ -148,7 +148,7 @@ patches/ios16-xpc-bootstrap-compat.patch:81
 
 这条同时解释了此前被归因为「端点归零」的形态：helper 在注册任何东西之前就死了。它与 `_WTFSignpostIndirectLoggingEnabled` 缺符号是**两个不同阶段**的失败，前者在 XPC 入口，后者在 `dyld4::prepare`，两者可以并存，不能互相解释。
 
-**这条修复已经落地，只是没有真机验证。** 4.2 节写的长度分派就是 M85 那个方向，`patches/ios16-xpc-bootstrap-compat.patch:81` 删掉了断言、`:132-144` 改成三分支。所以「修它不难」这句已经过时；仍然成立的是后半句：修好之后立刻撞上 4.3，它单独不构成 go 的理由。
+**这条修复已经落地，只是没有真机验证。** 4.2 节写的长度分派就是 M85 那个方向，`patches/ios16-xpc-bootstrap-compat.patch:93` 删掉了断言、`:144-156` 改成三分支。所以「修它不难」这句已经过时；仍然成立的是后半句：修好之后立刻撞上 4.3，它单独不构成 go 的理由。
 
 ### 4.3 编号之外还差什么（已确证，源码；计数由塔在真树上测得）
 
@@ -285,7 +285,7 @@ releases/Apple/Safari-18.3.1-iOS-18.3.2:Source/WebKit/UIProcess/RemoteLayerTree/
 3. 宽度分发在真机上真的让 helper 活过 XPC 入口。源码层成立，没有跑过一次 16.1 UI 拉起本构建 helper。
 4. 4.3 的分组边界。本文抽查三条命中两条误判，12 与 14 都不是已定数字；而现在是唯一阻断，误差没有别的判据兜住。
 
-前三条里，第 1 条与第 2 条的验证方法写在 `docs/ios16-ipc-message-number-translation.md` 第 8 节（ii），第 3 条的判据是 helper 存活并在日志里打出 `patches/ios16-xpc-bootstrap-compat.patch:139` 或 `:142` 那两条之一；三条在本文第九节各自单列。第 4 条由 4.3 节自身承担，`docs/ios16-ipc-message-number-translation.md` 第 6.2 节对载荷层规模另有一套按接收者聚合的计数，口径与本文 4.3 节不同，两者不能互相替代。
+前三条里，第 1 条与第 2 条的验证方法写在 `docs/ios16-ipc-message-number-translation.md` 第 8 节（ii），第 3 条的判据是 helper 存活并在日志里打出 `patches/ios16-xpc-bootstrap-compat.patch:151` 或 `:154` 那两条之一；三条在本文第九节各自单列。第 4 条由 4.3 节自身承担，`docs/ios16-ipc-message-number-translation.md` 第 6.2 节对载荷层规模另有一套按接收者聚合的计数，口径与本文 4.3 节不同，两者不能互相替代。
 
 ## 五、路线 B 为什么第一步未成立
 
@@ -310,15 +310,15 @@ releases/Apple/Safari-18.3.1-iOS-18.3.2:Source/WebKit/UIProcess/RemoteLayerTree/
 
 | 读数 | 值 | 出处与判据 |
 | --- | --- | --- |
-| `/var/jb/basebin/gen/dyld` 字节数 | **974016** | `../../webkit-install-runbook.md:113` 的表：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」；同行 `:114` 的 `974608` 才是更新后的值 |
-| 判定 (b) 四个精确符号的计数 | **`1 0 0 1`** | 命令在 `../../webkit-install-runbook.md:880-896` 判定 (b)：逐字节数四个完整符号名的出现次数，**不用正则、也不数裸字符串**（同文件 `:882`）。token 过滤是另一种读法，命令在 `../../AGENTS.md:272-283`，两种数法在任何一份 dyld 上都给同一组四位计数。**第 2、3 位才是判据**：`isOverridablePath` 与 `isAlwaysOverridablePath` 为 0 即「新 hook 没进 `gen/dyld`」，见 `../../AGENTS.md:307`。打上补丁的形态是 `1 1 1 1`，对照表（`75952` → `1 1 1 1`、`74352` → `1 0 0 1`）在 `../../AGENTS.md:289-291` |
-| 会被合进 `gen/dyld` 的那个 hook dylib | `/var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib` **74352** 字节，同一判据 `1 0 0 1` | 这是**原版**那份；`basebin.tar` 里打上补丁的那份是 **75952** 字节、判据 `1 1 1 1`。两个字节数与 `../../webkit-install-runbook.md:917-922` 的表逐字一致（`75952` =「打过补丁」，`74352` =「装机原样」） |
-| `/var/jb/basebin/systemhook.dylib` 字节数 | **233520** | `../../webkit-install-runbook.md:1155-1159` 的表：`233520` =「旧，搜索路径这一半未生效」；`:1158` 的 `234336` 才是打上补丁的那份 |
-| 同一文件里六个字符串的计数 | **`0 0 0 0 0 2`** | 命令在 `../../webkit-install-runbook.md:1142-1148`，判据在 `:1155-1159`（旧那份四个变量计数为 `0 0 0 0`）。末尾那个 `2` 是 `DYLD_INSERT_LIBRARIES`，原版就有 |
+| `/var/jb/basebin/gen/dyld` 字节数 | **974016** | `../../webkit-install-runbook.md:113`（提交 7131280 的版本）的表：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」；同行 `:114` 的 `974608` 才是更新后的值 |
+| 判定 (b) 四个精确符号的计数 | **`1 0 0 1`** | 命令在 `../../webkit-install-runbook.md:880-896`（提交 7131280 的版本）判定 (b)：逐字节数四个完整符号名的出现次数，**不用正则、也不数裸字符串**（同文件 `:882`）。token 过滤是另一种读法，命令在 `../../build-state.md`（第八轮 §6 的四元组计数脚本），两种数法在任何一份 dyld 上都给同一组四位计数。**第 2、3 位才是判据**：`isOverridablePath` 与 `isAlwaysOverridablePath` 为 0 即「新 hook 没进 `gen/dyld`」，见 `../../AGENTS.md:273`。打上补丁的形态是 `1 1 1 1`，对照表（`75952` → `1 1 1 1`、`74352` → `1 0 0 1`）在 `../../webkit-install-runbook.md:917-922`（提交 7131280 的版本） |
+| 会被合进 `gen/dyld` 的那个 hook dylib | `/var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib` **74352** 字节，同一判据 `1 0 0 1` | 这是**原版**那份；`basebin.tar` 里打上补丁的那份是 **75952** 字节、判据 `1 1 1 1`。两个字节数与 `../../webkit-install-runbook.md:917-922`（提交 7131280 的版本）的表逐字一致（`75952` =「打过补丁」，`74352` =「装机原样」） |
+| `/var/jb/basebin/systemhook.dylib` 字节数 | **233520** | `../../webkit-install-runbook.md:1155-1159`（提交 7131280 的版本）的表：`233520` =「旧，搜索路径这一半未生效」；`:1158` 的 `234336` 才是打上补丁的那份 |
+| 同一文件里六个字符串的计数 | **`0 0 0 0 0 2`** | 命令在 `../../webkit-install-runbook.md:1142-1148`（提交 7131280 的版本），判据在 `:1155-1159`（旧那份四个变量计数为 `0 0 0 0`）。末尾那个 `2` 是 `DYLD_INSERT_LIBRARIES`，原版就有 |
 
 **四个陷阱，写在这里避免下一轮重复踩。**
 
-1. **判定 (b) 的数法用精确符号名，不用正则、也不数裸子串。** `1 0 0 1` 是逐字节数四个完整 `_MACHOMERGER_HOOK_*` 符号名的出现次数得到的结果（`../../webkit-install-runbook.md:880-896`）。裸子串 `isOverridablePath` 的计数是另一回事（设备上 `7 1 1 2`），那个数在任何一份 dyld 上都不为零，不能当判据。`../../webkit-install-runbook.md:882`（判定 (b) 开头「不用正则、也不数裸字符串」）已写明这一点。
+1. **判定 (b) 的数法用精确符号名，不用正则、也不数裸子串。** `1 0 0 1` 是逐字节数四个完整 `_MACHOMERGER_HOOK_*` 符号名的出现次数得到的结果（`../../webkit-install-runbook.md:880-896`，提交 7131280 的版本）。裸子串 `isOverridablePath` 的计数是另一回事（设备上 `7 1 1 2`），那个数在任何一份 dyld 上都不为零，不能当判据。`../../webkit-install-runbook.md:882`（判定 (b) 开头「不用正则、也不数裸字符串」，提交 7131280 的版本）已写明这一点。
 2. **「`gen/dyld` 里有几个 `_MACHOMERGER_HOOK__` 符号」不是判据。** 它有 **2** 个，分别是原带的 `dlopen_from` 与 `__fcntl` 各一个。为零的不是全部符号，而是**两个 override hook** 这两个名字——这正是判定 (b) 第 2、3 位的含义。
 3. **不要用 `MACHOMERGER` 的出现次数当判据。** `gen/dyld` 里 `MACHOMERGER` 出现 **38** 次，全部是原带两组的 trampoline/orig 符号。
 4. **不要用 mtime 推断「刚装过所以补丁在」。** `gen/` 与 `gen/dyld` 的 mtime 都是当天的 10:37（`Nov 3 01:04` 是原生安装时间），而内容仍是原版。
@@ -476,8 +476,8 @@ TMPDIR
 
 #### 5.4.5 两条原因，都在设备上直接读数
 
-1. `systemhook.dylib` **233520** 字节（原版；打过补丁那份是 234336），里面 `DYLD_FRAMEWORK_PATH` 出现 **0** 次。所以搜索路径注入没发生。判据表在 `../../webkit-install-runbook.md:1155-1159`。
-2. `/var/jb/basebin/gen/dyld` **974016** 字节，判定 (b) 读 **`1 0 0 1`**（第 2、3 位为 0）。按 runbook 自己的表（`../../webkit-install-runbook.md:113-114`），974016 =「只有 Dopamine 原带的两个 hook，basebin 层未更新」。两条独立证据支撑这个判定：**一、** 判定 (b) 本身，`1 0 0 1` 对打上补丁的 `1 1 1 1`（`../../webkit-install-runbook.md:917-922`）；**二、** 会被合进去的 `/var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib` 是原版 **74352** 字节（`basebin.tar` 里打补丁的那份是 **75952** 字节，两个数与 `../../webkit-install-runbook.md:917-922` 的表逐字一致）。
+1. `systemhook.dylib` **233520** 字节（原版；打过补丁那份是 234336），里面 `DYLD_FRAMEWORK_PATH` 出现 **0** 次。所以搜索路径注入没发生。判据表在 `../../webkit-install-runbook.md:1155-1159`（提交 7131280 的版本）。
+2. `/var/jb/basebin/gen/dyld` **974016** 字节，判定 (b) 读 **`1 0 0 1`**（第 2、3 位为 0）。按 runbook 自己的表（`../../webkit-install-runbook.md:113-114`，提交 7131280 的版本），974016 =「只有 Dopamine 原带的两个 hook，basebin 层未更新」。两条独立证据支撑这个判定：**一、** 判定 (b) 本身，`1 0 0 1` 对打上补丁的 `1 1 1 1`（`../../webkit-install-runbook.md:917-922`，提交 7131280 的版本）；**二、** 会被合进去的 `/var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib` 是原版 **74352** 字节（`basebin.tar` 里打补丁的那份是 **75952** 字节，两个数与 `../../webkit-install-runbook.md:917-922`（提交 7131280 的版本）的表逐字一致）。
 
 **这一条的数值细节要写清，否则会被误读成「`gen/dyld` 里没有 MACHOMERGER 符号」。** `gen/dyld` 里有 **2** 个 `_MACHOMERGER_HOOK__` 符号，分别是原带的 `dlopen_from` 与 `__fcntl`；为零的是**两个 override hook 那两个名字**，这正是 `1 0 0 1` 第 2、3 位的含义。另外两个数不能用：裸子串 `isOverridablePath` 的计数在任何一份 dyld 上都不为零（设备上 `7 1 1 2`）；`MACHOMERGER` 出现 **38** 次，全部是原带两组的 trampoline/orig 符号。**也不能用 mtime**：`gen/` 与 `gen/dyld` 的 mtime 都是当天 10:37，而内容仍是原版。
 
@@ -485,7 +485,7 @@ TMPDIR
 
 #### 5.4.6 这一轮的读数和旧记录的关系
 
-本文 5.1 节此前引的 `.tower/comms/inbox/20261125-tower-survey-xpc-endpoint-dyld-dyld-hook-1-strings.md:33` 记 `gen/dyld` 为 974608、两个 hook 计数为 `1`，按当时的状态那是成立的。**它今天作废的原因是文件变了，不是读法变了**：今天同一文件是 974016、判定 (b) 是 `1 0 0 1`。两次用的是同一个数法（按判定 (b) 的四个完整符号名各自 `bytes.count` 计数，不用正则，`../../AGENTS.md:272-283`），所以两份读数可直接对照。**重装 basebin 之后旧读数应能复现**：hook dylib 回到 75952、判定 (b) 回到 `1 1 1 1`、`gen/dyld` 回到 974608、`systemhook.dylib` 回到 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`。**这一条 2026-11-24 当时记的是 `4 2 4 2 4 2`，重装后照那个数去比会判失败**：`systemhook.dylib` 的计数有两种写法，`data.count(s.encode())` 按子串数会把 `__XPC_DYLD_FRAMEWORK_PATH` 里的裸名再算一遍，前四项因此翻倍成 `4 2 4 2`；按整条 entry 比较的真值是 `2 2 2 2`，两种写法在 `234336` 上都非零，所以当时的「通过」结论不受影响，只有发布的数字要换。判据是重跑 `../../webkit-install-runbook.md:1142-1148` 第六阶段那条命令，读它打印的六项，期望值是 `2 2 2 2 4 2`。
+本文 5.1 节此前引的 `.tower/comms/inbox/20261125-tower-survey-xpc-endpoint-dyld-dyld-hook-1-strings.md:33` 记 `gen/dyld` 为 974608、两个 hook 计数为 `1`，按当时的状态那是成立的。**它今天作废的原因是文件变了，不是读法变了**：今天同一文件是 974016、判定 (b) 是 `1 0 0 1`。两次用的是同一个数法（按判定 (b) 的四个完整符号名各自 `bytes.count` 计数，不用正则，`../../build-state.md`（第八轮 §6 的四元组计数脚本）），所以两份读数可直接对照。**重装 basebin 之后旧读数应能复现**：hook dylib 回到 75952、判定 (b) 回到 `1 1 1 1`、`gen/dyld` 回到 974608、`systemhook.dylib` 回到 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`。**这一条 2026-11-24 当时记的是 `4 2 4 2 4 2`，重装后照那个数去比会判失败**：`systemhook.dylib` 的计数有两种写法，`data.count(s.encode())` 按子串数会把 `__XPC_DYLD_FRAMEWORK_PATH` 里的裸名再算一遍，前四项因此翻倍成 `4 2 4 2`；按整条 entry 比较的真值是 `2 2 2 2`，两种写法在 `234336` 上都非零，所以当时的「通过」结论不受影响，只有发布的数字要换。判据是重跑 `../../webkit-install-runbook.md:1142-1148`（提交 7131280 的版本）第六阶段那条命令，读它打印的六项，期望值是 `2 2 2 2 4 2`。
 
 **这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。**
 
@@ -500,7 +500,7 @@ TMPDIR
 | # | 动作 | 判据 | 为何是必需 |
 | --- | --- | --- | --- |
 | 1 | 确认设备可达 | `ssh mobile@<device-ip>` 成功（11-25 本轮就是在记录时的 LAN 地址上取的读数；接手机热点时用 `<hotspot-ip>`，更早的 `.135` 是历史值、现在返回 `No route to host`） | 一切测量的前提。本文原先记「两个地址都不可达」是更早一轮的状态，已不必再跑一遍 |
-| 2 | **重装带两个新 hook 的 basebin，让 dyld 层生效** | `gen/dyld` 变成 974608；判定 (b) 从 `1 0 0 1` 变成 `1 1 1 1`；`dyldhook_merge.arm64e.iOS16-17.dylib` 变成 75952 字节且同一判据变成 `1 1 1 1`；`systemhook.dylib` 变成 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`（从前写的 `4 2 4 2 4 2` 是子串计数；字节数表在 `../../webkit-install-runbook.md:113-114`，判定 (b) 的四个精确符号计数在 `:880-896`、两行对照表在 `:917-922`，`systemhook` 的六项计数命令在 `:1142-1148`、两张版本对照表在 `:1155-1159`；整条 entry 与裸子串两种数法的差别见 `docs/dopamine-basebin-webkit-override.md:161` 与 `:1201`）。**不要用裸子串 `7 1 1 2` 或 `MACHOMERGER` 的出现次数当判据**，理由见 5.1 节「四个陷阱」 | **这一步是本轮新增的第一项。** 5.1 节第三层今天不成立，后面每一条的前提都是它成立。本条是持久性加破坏性操作：命令为 `jbctl update basebin`，会触发 `reboot3(RB2_USERREBOOT)` 且所有应用退出，须用户确认。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。回退方式是用 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑同一条命令 |
+| 2 | **重装带两个新 hook 的 basebin，让 dyld 层生效** | `gen/dyld` 变成 974608；判定 (b) 从 `1 0 0 1` 变成 `1 1 1 1`；`dyldhook_merge.arm64e.iOS16-17.dylib` 变成 75952 字节且同一判据变成 `1 1 1 1`；`systemhook.dylib` 变成 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`（从前写的 `4 2 4 2 4 2` 是子串计数；字节数表在 `../../webkit-install-runbook.md:113-114`（提交 7131280 的版本），判定 (b) 的四个精确符号计数在 `:880-896`、两行对照表在 `:917-922`，`systemhook` 的六项计数命令在 `:1142-1148`、两张版本对照表在 `:1155-1159`；整条 entry 与裸子串两种数法的差别见 `docs/dopamine-basebin-webkit-override.md:161` 与 `:1201`）。**不要用裸子串 `7 1 1 2` 或 `MACHOMERGER` 的出现次数当判据**，理由见 5.1 节「四个陷阱」 | **这一步是本轮新增的第一项。** 5.1 节第三层今天不成立，后面每一条的前提都是它成立。本条是持久性加破坏性操作：命令为 `jbctl update basebin`，会触发 `reboot3(RB2_USERREBOOT)` 且所有应用退出，须用户确认。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。回退方式是用 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑同一条命令 |
 | 3 | 重测 UI 进程是否拿到覆盖路径并加载覆盖目录的二进制 | `launchctl print pid/<PID>` 的 `environment` 段落出现 `DYLD_FRAMEWORK_PATH` 且指向 `...WebKitOverride`；`lldb image list` 里 `WebKit`、`WebCore`、`JavaScriptCore` 三份的前缀含 `WebKitOverride` | 第 3 步的读数是「dyld 层真的生效」的判据。它不成立时，端点读数对 launchd 一句话也没说 |
 | 4 | 建覆盖目录并跑 CrashReporter 差分，确认 UI 进程不再因 `DYLD` 中止 | 目标应用无新增 `termination.namespace = DYLD` 报告 | 归零读数有两种成因，不排除 dyld 中止就无法归因 |
 | 5 | 在同一次运行里取端点读数：用 5.4.1 的正确启动命令、`killall` 清干净、读 `launchctl print pid/<PID>` 的 `services = {` 段落，**按去重后的基础服务名计数** | 若基础服务名仍为 0 或显著少于 4，且 UI 进程存活、无新增 UI 崩溃报告，则判 (B)。**不要用按行 `grep -c` 的 8 当基线**，它不是常量（5.4.2 节） | 这是路线 B 这一层要判的那一项，且只有在第 2、3 步通过后才有效 |
@@ -509,7 +509,7 @@ TMPDIR
 
 **第 5 步判 (A) 时的最小改动清单是另一组，按路线 A 的 4.1 到 4.4。前两项已经落地，落点与行号见下，所以这份清单现在只剩第 3 至 5 项未做：**
 
-1. **（已落地）** `ios16-xpc-bootstrap-compat.patch` 不再按「键缺失」判，改成按位图宽度三分支：`patches/ios16-xpc-bootstrap-compat.patch:128` 取本构建宽度，`:132` 等宽、`:138` 更窄、`:141` 更宽。原文写的「改为长度为 8」并不准确，落地的是三分支而不是单一长度比较。
+1. **（已落地）** `ios16-xpc-bootstrap-compat.patch` 不再按「键缺失」判，改成按位图宽度三分支：`patches/ios16-xpc-bootstrap-compat.patch:140` 取本构建宽度，`:144`等宽、`:150`更窄、`:153`更宽。原文写的「改为长度为 8」并不准确，落地的是三分支而不是单一长度比较。
 2. **（未按此方向落地，问题已被另一种方式解决）** 本文此前要求「把翻译开关从运行期判据改为编译期常量」。M149 没这么做，改成挂在 `peerIsOlderGeneration()` 上（`patches/ios16-ipc-message-number-translation.patch:8302-8304`）。编译期常量会让路线 B 下同代连接也被重编号，第二节那条风险正是针对它的，所以这个方向不应再做。
 3. 在 `handleMessageAsync` 加一处「载荷停在参数边界时合成 `AsyncReplyID`」的适配，解决只差 reply ID 的那一整组（塔报 17 条，见 4.3 节）。
 4. 逐条处理参数变更的消息（条数见 4.3 节的更正）；`DecidePolicyForNavigationActionAsync` 要同时改编码与回复协议（18.3 已无 `DidReceivePolicyDecision` 接收者）。输入事件那一批（`DragEnded`、`GestureEvent` 一类）按第 4.3 节末的规律整体处理。
@@ -557,12 +557,12 @@ TMPDIR
 
 ## 九、未验证项
 
-1. **dyld 层在这台设备上生效**（5.1 节第三层、5.4 节）。这是路线 B 现在的第一项，`gen/dyld` 974016、hook dylib 是原版 74352、判定 (b) 是 `1 0 0 1`（第 2、3 位为 0），三项都说明它不成立。验证方式是重装带两个新 hook 的 basebin 后复跑 runbook 第五阶段判定 (a)、(b) 与第六阶段，正确读数是 hook dylib 75952 且判定 (b) 回到 `1 1 1 1`、`gen/dyld` 974608、`systemhook.dylib` 234336 且六项整条 entry 计数 `2 2 2 2 4 2`。**这里从前写的是 `4 2 4 2 4 2`，那四个数是子串计数，不是真值**：`234336` 那份里 `__XPC_DYLD_FRAMEWORK_PATH` 含裸名子串，按 `data.count(s.encode())` 数会多算一遍，整条 entry 比较得到的真值是 `2 2 2 2`，见 `../../webkit-install-runbook.md:1142-1148` 那条六项计数命令与 `docs/dopamine-basebin-webkit-override.md:1237` 对两种数法的对照。**不要用裸子串计数当复现判据**（5.1 节「四个陷阱」）。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。** 命令是 `jbctl update basebin`，它会触发 `reboot3(RB2_USERREBOOT)`，屏幕上所有应用退出。回退方式是拿 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑一次同一条命令；`.safe_mode` 只停注入，挡不住已经替换的 `gen/dyld`。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。
+1. **dyld 层在这台设备上生效**（5.1 节第三层、5.4 节）。这是路线 B 现在的第一项，`gen/dyld` 974016、hook dylib 是原版 74352、判定 (b) 是 `1 0 0 1`（第 2、3 位为 0），三项都说明它不成立。验证方式是重装带两个新 hook 的 basebin 后复跑 runbook 第五阶段判定 (a)、(b) 与第六阶段，正确读数是 hook dylib 75952 且判定 (b) 回到 `1 1 1 1`、`gen/dyld` 974608、`systemhook.dylib` 234336 且六项整条 entry 计数 `2 2 2 2 4 2`。**这里从前写的是 `4 2 4 2 4 2`，那四个数是子串计数，不是真值**：`234336` 那份里 `__XPC_DYLD_FRAMEWORK_PATH` 含裸名子串，按 `data.count(s.encode())` 数会多算一遍，整条 entry 比较得到的真值是 `2 2 2 2`，见 `../../webkit-install-runbook.md:1142-1148`（提交 7131280 的版本）那条六项计数命令与 `docs/dopamine-basebin-webkit-override.md:1237` 对两种数法的对照。**不要用裸子串计数当复现判据**（5.1 节「四个陷阱」）。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。** 命令是 `jbctl update basebin`，它会触发 `reboot3(RB2_USERREBOOT)`，屏幕上所有应用退出。回退方式是拿 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑一次同一条命令；`.safe_mode` 只停注入，挡不住已经替换的 `gen/dyld`。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。
 2. **launchd 的解析行为**（5.3 节）。仍未测，但它现在排在 dyld 层之后：dyld 没选中覆盖目录时，端点数与无覆盖目录时相同，这个读数对 launchd 一句话也没说。本文原先把它记为「唯一的未测项」，那一句已作废。
 3. **`_CodeSignature` 缺失的影响**。覆盖目录版 `WebKit.framework` 没有 `_CodeSignature`（`build-state.md:954`），从未实测排除。
 4. **`__XPC_DYLD_FRAMEWORK_PATH` 的转交行为**。系统桩没有 `LC_DYLD_ENVIRONMENT`，它加载哪份 `WebKit` 只能靠这个转交；launchd、libxpc、xpcproxy 三处都查不到实现。
-5. **真机 16.1 UI 进程的位图宽度是 8 字节**（4.1、4.2、4.5 节）。这是路线 A 新判据的唯一输入，而它从未在设备上读过：8 字节这个值是按 `SDKAlignedBehavior::NumberOfBehaviors` 的枚举值推出来的，不是设备读数。验证方法二选一：在 16.1 的 MobileSafari 进程里读 `SDKAlignedBehaviors::storageLengthInBytes()`，或跑一次本构建的 helper 并从日志里读 `patches/ios16-xpc-bootstrap-compat.patch:139` 那条 `RELEASE_LOG_ERROR`，看它打的是 `narrower than this build's` 还是别的。**在这一条被实测之前，「路线 A 会翻译」不是已验证事实。**
+5. **真机 16.1 UI 进程的位图宽度是 8 字节**（4.1、4.2、4.5 节）。这是路线 A 新判据的唯一输入，而它从未在设备上读过：8 字节这个值是按 `SDKAlignedBehavior::NumberOfBehaviors` 的枚举值推出来的，不是设备读数。验证方法二选一：在 16.1 的 MobileSafari 进程里读 `SDKAlignedBehaviors::storageLengthInBytes()`，或跑一次本构建的 helper 并从日志里读 `patches/ios16-xpc-bootstrap-compat.patch:151-154` 那条 `RELEASE_LOG_ERROR`，看它打的是 `narrower than this build's` 还是别的。**在这一条被实测之前，「路线 A 会翻译」不是已验证事实。**
 6. **`peerIsOlderGeneration()` 在真机上对路线 A 返回 `true`**（4.1、4.5 节）。它由第 5 条决定，第 5 条未测，所以这一条也未测。源码侧的保证只有 `scripts/check-translation-switch.py` 那一条断言（调用唯一、位置正确、守卫在场），它不涉及运行期取值。
-7. **宽度分发让 helper 真的活过 XPC 入口**（4.2、4.5 节）。`RELEASE_ASSERT` 消失是从补丁文本读出来的，没有在设备上跑过一次「16.1 UI 拉起本构建 helper」。判据是 helper 进程存活且日志里出现 `:139` 或 `:142` 那两条之一，而不是崩溃在 `getClientSDKAlignedBehaviors`。
+7. **宽度分发让 helper 真的活过 XPC 入口**（4.2、4.5 节）。`RELEASE_ASSERT` 消失是从补丁文本读出来的，没有在设备上跑过一次「16.1 UI 拉起本构建 helper」。判据是 helper 进程存活且日志里出现 `:151` 或 `:154` 那两条之一，而不是崩溃在 `getClientSDKAlignedBehaviors`。
 8. **494 条载荷变更没有被按方向分类**。本文只对 31 条 reply 变更与 `CommitLayerTree` 做了方向判定。第 5 至 7 条未测时这一条不影响「no-go」的方向，因为载荷层与编号层独立；但它是路线 A 能否推进的规模上限，仍未界定。
 9. **路线 A 的 `WebProcessCreationParameters` 字段缺项没有逐条核对**。两版结构体互不可读已记录在 `docs/ios16-webprocess-creation-parameters-diff.md`，但「哪些字段可以被默认值替代、哪些是承载性的」没有结论。

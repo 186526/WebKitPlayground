@@ -127,7 +127,7 @@ exception: EXC_BREAKPOINT (SIGTRAP/BPT trap: 5)
 3 WebKit        WebKit::XPCServiceMain(int, char const**)
 ```
 
-`procPath` 是「launchd 从哪条路径启动了进程」的唯一硬证据（`AGENTS.md:544` 的判读表）。这一条落在 `/var/jb/Library/WebKitOverride` 下，且 `build-state.md:358` 另记同一配置下 GPU「能走到 `Successfully spawned`（21:27:48/49/54 三次）」。**这直接满足 (A) 的第一个条件**：launchd 确实为索引外目录解析并 spawn 了服务。
+`procPath` 是「launchd 从哪条路径启动了进程」的唯一硬证据（`AGENTS.md:159` 的判读表）。这一条落在 `/var/jb/Library/WebKitOverride` 下，且 `build-state.md:358` 另记同一配置下 GPU「能走到 `Successfully spawned`（21:27:48/49/54 三次）」。**这直接满足 (A) 的第一个条件**：launchd 确实为索引外目录解析并 spawn 了服务。
 
 **两批记录不能同时成立**（M63 审计 `:175`）：同一类配置，一批读到 spawn 0 与 `failed lookup` 8908 次，另一批读到三次成功 spawn 且有 `procPath`。第四轮把第三轮的表判为无效，理由是设备没有 `pkill`、测的都是旧进程（`build-state.md:442-461`）；但一个没重启的旧进程不会产生新的 `.ips`，所以那个错因解释不了第二批的崩溃报告。这一点已作为 finding 提交，至今未解。
 
@@ -141,9 +141,9 @@ exception: EXC_BREAKPOINT (SIGTRAP/BPT trap: 5)
 
 从「探针读数判 A」到「Safari、微信、Chrome 三款都用上 18.3 的 WebCore」。每一步给出前置条件、命令或文件改动、失败判据。**前一步不通过时不要进入下一步**，否则后一步的数字无法归因。
 
-设备上可用的工具限于：`open`、`uiopen`、`killall`、`sbreload`、`python3`、`launchctl`、`ps`、`plutil`，均在 `/var/jb/usr/bin/`。另有 `lldb`、`rabin2`、`r2`、`clang` 可用（`AGENTS.md:36-37` 的「设备」一节列举）。**没有** `lsof`、`vmmap`、`otool`、`strings`、`shasum`、`pgrep`、`pkill`、`lsappinfo`、`notifyutil`、`/usr/bin/log`（**已确证**，`AGENTS.md:36-37` 与 `:132`，以及 `docs/ios16-override-endpoint-probe.md` 第五节）。`shasum` 单独再确认一次：`AGENTS.md:36` 的可用的调试工具里没有它，`:37` 把它列入「设备上**不存在**」，`../../webkit-install-runbook.md:53` 记实测报 `command not found`，所以设备上哈希只能用 `sha256sum` 或 `python3` 的 `hashlib`。
+设备上可用的工具限于：`open`、`uiopen`、`killall`、`sbreload`、`python3`、`launchctl`、`ps`、`plutil`，均在 `/var/jb/usr/bin/`。另有 `lldb`、`rabin2`、`r2`、`clang` 可用（`AGENTS.md:36-37` 的「设备」一节列举）。**没有** `lsof`、`vmmap`、`otool`、`strings`、`shasum`、`pgrep`、`pkill`、`lsappinfo`、`notifyutil`、`/usr/bin/log`（**已确证**，`AGENTS.md:36-37` 与 `:191`，以及 `docs/ios16-override-endpoint-probe.md` 第五节）。`shasum` 单独再确认一次：`AGENTS.md:36` 的可用的调试工具里没有它，`:37` 把它列入「设备上**不存在**」，`../../webkit-install-runbook.md:53`（提交 7131280 的版本）记实测报 `command not found`，所以设备上哈希只能用 `sha256sum` 或 `python3` 的 `hashlib`。
 
-本文所有 `.xpc` 与 framework 路径都在 `/var/jb/Library/` 下；`.xpc` 内的 `DYLD_FRAMEWORK_PATH` 见 `patches/ios18-public-sdk-xpc-main.patch:22`，该行的首项由同一补丁 `:16` 的 `WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride` 给出。
+本文所有 `.xpc` 与 framework 路径都在 `/var/jb/Library/` 下；`.xpc` 内的 `DYLD_FRAMEWORK_PATH` 见 `patches/ios18-public-sdk-xpc-main.patch:16`，该行的首项由同一补丁 `:10` 的 `WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride` 给出。
 
 ### 第 0 步：确认图形会话在跑
 
@@ -189,7 +189,7 @@ APP=$(/var/jb/usr/bin/ps ax | grep -F 'stable.app/Chrome' | grep -v grep | awk '
 2. 直接 `exec` 浏览器只得到没有页面的 UI 进程，它不请求 WebContent，于是每种配置都会显示 0 spawn；必须带 URL 触发；
 3. 设备上没有 `pkill`、`pgrep`，脚本里写 `pkill` 会**静默失败**，于是每次测的都是同一个旧进程。
 
-**关于应用的选择**：`uiopen <url>` 打开的是系统默认浏览器，这台设备是 Chrome（`com.google.chrome.ios`），不是 Safari（`AGENTS.md:133`，**已确证**）。要测 Safari 用 `uiopen --path /Applications/MobileSafari.app`；`--bundleid` 不能覆盖默认浏览器。
+**关于应用的选择**：`uiopen <url>` 打开的是系统默认浏览器，这台设备是 Chrome（`com.google.chrome.ios`），不是 Safari（`AGENTS.md:45`，**已确证**）。要测 Safari 用 `uiopen --path /Applications/MobileSafari.app`；`--bundleid` 不能覆盖默认浏览器。
 
 **一条纪律**：基线必须与后续读数用**同一条命令、同一个应用、同一次冷启动**。M63 的 6/4 是 Safari 的，`build-state.md` 的 8 是 Chrome 的，两者不可互换（第一节 1.4）。本节固定用 Chrome，因为唯一有完整历史读数表的应用是它。
 
@@ -244,7 +244,7 @@ print(d.get("CFBundleIdentifier"))' \
 
 | 位置 | 值 | 出处 |
 | --- | --- | --- |
-| `.xpc` 的链接期 `LC_DYLD_ENVIRONMENT` | `DYLD_FRAMEWORK_PATH=/var/jb/Library/WebKitOverride:/var/jb/Library/Frameworks`、`DYLD_LIBRARY_PATH=/var/jb/Library/WebKitOverride/usr/lib:/var/jb/usr/lib` | `patches/ios18-public-sdk-xpc-main.patch:22`，首项由 `:16` 的 `WK_ROOTLESS_FRAMEWORKS_ROOT` 给出 |
+| `.xpc` 的链接期 `LC_DYLD_ENVIRONMENT` | `DYLD_FRAMEWORK_PATH=/var/jb/Library/WebKitOverride:/var/jb/Library/Frameworks`、`DYLD_LIBRARY_PATH=/var/jb/Library/WebKitOverride/usr/lib:/var/jb/usr/lib` | `patches/ios18-public-sdk-xpc-main.patch:16`，首项由 `:10` 的 `WK_ROOTLESS_FRAMEWORKS_ROOT` 给出 |
 | UI 进程经 basebin 注入的 `DYLD_FRAMEWORK_PATH` | `.../procursus/Library/WebKitOverride`（即 `/var/jb/Library/WebKitOverride`） | `dopamine-basebin/0001-systemhook-set-search-paths.patch:92-93`，`JBROOT_PATH("/Library/WebKitOverride")` |
 
 两条搜索列表都以覆盖目录开头，所以覆盖目录存在时两端解析到同一份；`/var/jb/Library/Frameworks` 退为后备项，只有覆盖目录缺该镜像时才会被走到（补丁 `:19-21` 的注释说明了后备项的用途）。**M69 之前 `.xpc` 一侧写的是 `/var/jb/Library/Frameworks`，与 UI 不同目录**，那是本步要消除的状态；现在的状态是已对齐，但**尚未在设备上验证**（需重建打包后按下面的失败判据核对）。
@@ -253,7 +253,7 @@ print(d.get("CFBundleIdentifier"))' \
 
 **改动**：只保留一个目录作为 18.3 的唯一来源，二选一。
 
-- **推荐（M69 已落地）**：`patches/ios18-public-sdk-xpc-main.patch:16` 定义唯一字面量 `/var/jb/Library/WebKitOverride`，`:22` 的两条 `-dyld_env` 以它为首项，`/var/jb/Library/Frameworks` 作后备。这让 UI 与 helper 都首先命中覆盖目录，`/var/jb/Library/Frameworks` 退回为纯粹的上游安装位置。**改后必须重建并重新打包**，因为 `LC_DYLD_ENVIRONMENT` 是链接期常量，只能重新链接才能改（`docs/dopamine-basebin-webkit-override.md` 第九节「风险」里「内嵌的 library 路径无条件生效，不受任何开关控制」一段，**已确证**）。补丁改了但构建没重跑时，设备上的 `.xpc` 仍是旧值，见下面的失败判据。
+- **推荐（M69 已落地）**：`patches/ios18-public-sdk-xpc-main.patch:10` 定义唯一字面量 `/var/jb/Library/WebKitOverride`，`:16` 的两条 `-dyld_env` 以它为首项，`/var/jb/Library/Frameworks` 作后备。这让 UI 与 helper 都首先命中覆盖目录，`/var/jb/Library/Frameworks` 退回为纯粹的上游安装位置。**改后必须重建并重新打包**，因为 `LC_DYLD_ENVIRONMENT` 是链接期常量，只能重新链接才能改（`docs/dopamine-basebin-webkit-override.md` 第九节「风险」里「内嵌的 library 路径无条件生效，不受任何开关控制」一段，**已确证**）。补丁改了但构建没重跑时，设备上的 `.xpc` 仍是旧值，见下面的失败判据。
 - **备选**：删掉覆盖目录，让 UI 与 helper 都走 `/var/jb/Library/Frameworks`。这条路被 basebin 的设计明确排除：那个目录带 `AltList.framework` 与 `CydiaSubstrate.framework`，把它们变成每个被 spawn 进程的候选是 `dopamine-basebin/0001-systemhook-set-search-paths.patch:86-89` 注释里写明要避免的事（**已确证**）。仅在推荐方案不可行时使用。
 
 **失败判据**：
@@ -328,7 +328,7 @@ sudo /var/jb/usr/bin/lldb -b -o "process attach --pid $APP" -o "image list -o -f
 
 ### 第 6 步：证明页面真的渲染，并三款应用各测一轮
 
-**这是「能用」的唯一判据。** `AGENTS.md` 记录过一次「进程稳定 3 分钟、确认加载新引擎」但用户报白屏（`docs/ios16-whole-18.3-deployment-path.md` 第 6 步引用 `AGENTS.md:586`，**已确证**）。端点存在只说明 launchd 解析成功，不说明 UI 与 helper 能通信，更不说明能画出一帧。
+**这是「能用」的唯一判据。** `AGENTS.md:60` 把这条写成结论纪律第 1 条 ——「进程活着」不等于「页面能渲染」，唯一标准是页面上真的出现了内容（`docs/ios16-whole-18.3-deployment-path.md` 第 6 步同引此条，**已确证**）。端点存在只说明 launchd 解析成功，不说明 UI 与 helper 能通信，更不说明能画出一帧。
 
 **三款应用，各自冷启动**。拉起方式只写仓库里有实测记录的两种，不写未验证的命令：
 
@@ -343,7 +343,7 @@ sleep 3
 /var/jb/usr/bin/uiopen 'https://example.com/'
 ```
 
-**微信与 Safari 的第二轮由用户手动冷启动，不要用 `uiopen --bundleid`。** 同一台设备上有一组已归档的对照读数：`open -b com.apple.mobilesafari` 返回 `Couldn't open application: -b. Reason: 7, application not found`，`uiopen <url>` 打开的是系统默认浏览器 Chrome 而不是 Safari，只有 `uiopen --path /Applications/MobileSafari.app` 能拉起 Safari（`docs/ios16-whole-18.3-deployment-path.md` 附录 B.3 的表格）。另外三次读数取自 2026-11-26 那次会话、没有随仓库提交：`uiopen --bundleid com.apple.mobilesafari` 退出码 0 但 5 秒后 `ps -A` 里没有进程；`launchctl asuser 501 ...` 返回 45，因为设备上没有 `/usr/libexec/launchctl`。结论是「宿主只能由用户手动冷启动」（**已确证**）。`AGENTS.md:133` 另记 `--bundleid` 不能覆盖默认浏览器，实测仍会拉起 Chrome。**所以第 6 步在无人值守时做不完整**：Safari 与微信各需要一次人工点开。
+**微信与 Safari 的第二轮由用户手动冷启动，不要用 `uiopen --bundleid`。** 同一台设备上有一组已归档的对照读数：`open -b com.apple.mobilesafari` 返回 `Couldn't open application: -b. Reason: 7, application not found`，`uiopen <url>` 打开的是系统默认浏览器 Chrome 而不是 Safari，只有 `uiopen --path /Applications/MobileSafari.app` 能拉起 Safari（`docs/ios16-whole-18.3-deployment-path.md` 附录 B.3 的表格）。另外三次读数取自 2026-11-26 那次会话、没有随仓库提交：`uiopen --bundleid com.apple.mobilesafari` 退出码 0 但 5 秒后 `ps -A` 里没有进程；`launchctl asuser 501 ...` 返回 45，因为设备上没有 `/usr/libexec/launchctl`。结论是「宿主只能由用户手动冷启动」（**已确证**）。`AGENTS.md:45` 另记 `--bundleid` 不能覆盖默认浏览器，实测仍会拉起 Chrome。**所以第 6 步在无人值守时做不完整**：Safari 与微信各需要一次人工点开。
 
 微信的 bundle id 是 `com.tencent.xin`（`tools/idevice-webkit/WebSafeWebKitFilter.plist:15`，**已确证**）。它必须单独测：`build-state.md:240` 记录过「Safari、WeChat、Chrome 三个 app 都无法加载网站」是同一现象的三个样本，而 `:248-249` 记录过 WeChat 的 WebContent `Successfully spawned` 多次、`lldb image list` 确认加载覆盖目录的 `WebKit`，页面**仍然打不开**——**进程活着不等于页面能渲染**，这条在这台设备上已经被打过脸一次。
 
@@ -386,13 +386,13 @@ sleep 3
 
 **在 (A) 路线下的含义。** 同代是结构性的：helper 由覆盖目录的 `.xpc` 起动，`.xpc` 的内嵌路径指向覆盖目录，UI 的注入路径也指向覆盖目录，于是两端按构造就是同一份字节。**不需要任何额外机制。**
 
-需要检查的只有「同一份构建」这一层：打包脚本的必需项保证 `WebKit`、`WebCore`、`JavaScriptCore`、`WebKitLegacy` 一起进包，缺一个就 `exit 1`（`scripts/package-webkit-device-deb.sh:198-204`）。「同代」指同一次构建产出，不是同版本号：设备上出现过 `/var/jb` 是 `620.2.4-20261123233945` 的旧字节而新包已装上的组合，版本号一致但字节不同代（M66 文档 2.1 节，**已确证**）。判据用 `shasum -a 256` 比两侧二进制，不用版本号。
+需要检查的只有「同一份构建」这一层：打包脚本的必需项保证 `WebKit`、`WebCore`、`JavaScriptCore`、`WebKitLegacy` 一起进包，缺一个就 `exit 1`（`scripts/package-webkit-device-deb.sh:1145-1151`）。「同代」指同一次构建产出，不是同版本号：设备上出现过 `/var/jb` 是 `620.2.4-20261123233945` 的旧字节而新包已装上的组合，版本号一致但字节不同代（M66 文档 2.1 节，**已确证**）。判据用 `shasum -a 256` 比两侧二进制，不用版本号。
 
 **在 (B) 路线下的含义不同，且不可能满足。** (B) 下 UI 永远是 16.1、helper 是 18.3，跨代是**定义**而不是缺陷。跨代的后果已确证：两端对同一结构体给出不同布局，在 `initializeWebProcess` 处 `PAC_EXCEPTION, code = 1` 崩溃（`build-state.md:415-420`，**已确证**，两批崩溃签名一致）。要绕过只能做 IPC 协议转换层，而那一层已被证伪（第五节）。
 
 ### 3.3 `usedImages` 不能用作镜像来源判据
 
-**这条在 (A) 路线下的具体含义。** 验证第 5 步时，不得用崩溃报告的 `usedImages` 判断 helper 加载了哪份 `WebKit`。`usedImages` 只收录**被栈帧引用到的**镜像，它回答的是「栈顶帧落在哪个镜像」，不是镜像清单（`AGENTS.md:548` 的「七、读崩溃报告」，**已确证**；M65 的实测：下标集合与 `threads[*].frames[*].imageIndex` 完全相等）。所以：
+**这条在 (A) 路线下的具体含义。** 验证第 5 步时，不得用崩溃报告的 `usedImages` 判断 helper 加载了哪份 `WebKit`。`usedImages` 只收录**被栈帧引用到的**镜像，它回答的是「栈顶帧落在哪个镜像」，不是镜像清单（`AGENTS.md:161` 的 `usedImages` 一条，**已确证**；M65 的实测：下标集合与 `threads[*].frames[*].imageIndex` 完全相等）。所以：
 
 - `usedImages` 里**出现** `/var/jb` 的 `WebKit` → 可以说明当时有栈帧落在它上面；
 - **不出现** → 既不证明加载过，也不证明没加载过。
@@ -474,7 +474,7 @@ sleep 3
 
 **会，而且退化的判据与已知的崩溃签名完全一致。**
 
-退化路径：launchd 从覆盖目录的 `XPCServices` 解析出四个服务（(A) 成立）→ helper 由该 `.xpc` 起动 → 该 `.xpc` 的内嵌 `DYLD_FRAMEWORK_PATH` 首项是 `/var/jb/Library/WebKitOverride`、后备项是 `/var/jb/Library/Frameworks`（`patches/ios18-public-sdk-xpc-main.patch:22` 的现值，首项由 `:16` 给出）→ 而 UI 进程经 basebin 注入只指向 `/var/jb/Library/WebKitOverride`。首项命中时两端同目录；**退化发生在首项不命中时**：覆盖目录缺该镜像，helper 落到后备的 `/var/jb/Library/Frameworks`，而 UI 进程没有后备项，于是两端分叉。若这两个目录的字节不同代（只重装了一侧就会出现，`iOS` 上没有版本检查：`WebKitBundleVersion` 的比对在 `XPCServiceMain.mm:107-123` 的 `#if PLATFORM(MAC) || PLATFORM(MACCATALYST)` 内，iOS 编译掉——M63 审计 `:173`，**已确证**），两端就变成跨代。
+退化路径：launchd 从覆盖目录的 `XPCServices` 解析出四个服务（(A) 成立）→ helper 由该 `.xpc` 起动 → 该 `.xpc` 的内嵌 `DYLD_FRAMEWORK_PATH` 首项是 `/var/jb/Library/WebKitOverride`、后备项是 `/var/jb/Library/Frameworks`（`patches/ios18-public-sdk-xpc-main.patch:16` 的现值，首项由 `:10` 给出）→ 而 UI 进程经 basebin 注入只指向 `/var/jb/Library/WebKitOverride`。首项命中时两端同目录；**退化发生在首项不命中时**：覆盖目录缺该镜像，helper 落到后备的 `/var/jb/Library/Frameworks`，而 UI 进程没有后备项，于是两端分叉。若这两个目录的字节不同代（只重装了一侧就会出现，`iOS` 上没有版本检查：`WebKitBundleVersion` 的比对在 `XPCServiceMain.mm:107-123` 的 `#if PLATFORM(MAC) || PLATFORM(MACCATALYST)` 内，iOS 编译掉——M63 审计 `:173`，**已确证**），两端就变成跨代。
 
 **那时的判据**（三条，都可在设备上取）：
 
