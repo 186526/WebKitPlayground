@@ -158,7 +158,7 @@ error: allowed symbol "CGStyleCreateColorMatrix" is not used
 
 ## 7. 白名单补丁必须排在 split 补丁之后
 
-`patches/ios16-spi-audit-legacy-allowlist-split.patch` 从 WebCore 的 132 行块里删掉六个名称、在文件末尾追加四个新块，把文件从 896 行改成 966 行。本补丁的 WebCore hunk 头是 `@@ -556,9 +556,7 @@` 与 `@@ -947,3 +945,22 @@`，它们锚定的是 split 之后的 966 行文件：`556` 附近是 `symbols` 列表里 `CGStyleCreateShadow2` 一带，`945` 是 split 追加之后的文件末尾。
+`patches/ios16-spi-audit-legacy-allowlist-split.patch` 从 WebCore 的 132 行块里删掉六个名称、在文件末尾追加四个新块，把文件从 896 行改成 949 行。本补丁的 WebCore hunk 头是 `@@ -556,9 +556,7 @@` 与 `@@ -947,3 +945,22 @@`，它们锚定的是 split 之后的 949 行文件：`556` 附近是 `symbols` 列表里 `CGStyleCreateShadow2` 一带，`945` 是 split 追加之后的文件末尾。
 
 两个补丁的文件名排序决定了应用顺序：`ios16-spi-audit-legacy-allowlist-split.patch` 与 `ios16-spi-audit-legacy-coregraphics-symbols.patch` 在第 21、22 位（按 `ls patches/*.patch` 的顺序数，两个宏补丁在第 7、13 位）。名字在前者先应用。
 
