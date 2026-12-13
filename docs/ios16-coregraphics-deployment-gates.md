@@ -158,9 +158,9 @@ error: allowed symbol "CGStyleCreateColorMatrix" is not used
 
 ## 7. 白名单补丁必须排在 split 补丁之后
 
-`patches/ios16-spi-audit-legacy-allowlist-split.patch` 从 WebCore 的 132 行块里删掉六个名称、在文件末尾追加四个新块，把文件从 896 行改成 966 行。本补丁的 WebCore hunk 头是 `@@ -556,9 +556,7 @@` 与 `@@ -945,3 +945,22 @@`，它们锚定的是 split 之后的 966 行文件：`556` 附近是 `symbols` 列表里 `CGStyleCreateShadow2` 一带，`945` 是 split 追加之后的文件末尾。
+`patches/ios16-spi-audit-legacy-allowlist-split.patch` 从 WebCore 的 132 行块里删掉六个名称、在文件末尾追加四个新块，把文件从 896 行改成 966 行。本补丁的 WebCore hunk 头是 `@@ -556,9 +556,7 @@` 与 `@@ -947,3 +945,22 @@`，它们锚定的是 split 之后的 966 行文件：`556` 附近是 `symbols` 列表里 `CGStyleCreateShadow2` 一带，`945` 是 split 追加之后的文件末尾。
 
-两个补丁的文件名排序决定了应用顺序：`ios16-spi-audit-legacy-allowlist-split.patch` 与 `ios16-spi-audit-legacy-coregraphics-symbols.patch` 在第 19、20 位（按 `ls patches/*.patch` 的顺序数，两个宏补丁在第 7、12 位）。名字在前者先应用。
+两个补丁的文件名排序决定了应用顺序：`ios16-spi-audit-legacy-allowlist-split.patch` 与 `ios16-spi-audit-legacy-coregraphics-symbols.patch` 在第 21、22 位（按 `ls patches/*.patch` 的顺序数，两个宏补丁在第 7、13 位）。名字在前者先应用。
 
 顺序不能反，有两个直接读数。对**未打** split 补丁的 626 文件单独跑本补丁：
 
@@ -201,7 +201,7 @@ $ git status --porcelain
 
 PDF 块额外要求保留 `!defined(HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT)` 守卫；颜色矩阵块不要求，因为 18.3.1 本来就没有那个守卫，在 626 上强求会让补丁抄来的 18.3.1 块通不过。
 
-`--macro` 把普通模式收窄到 `MACROS` 里被点名的那一个块。工作流按补丁名分别复检就是因为这个参数：两个宏补丁在排序里位于第 7、12 位，第 7 位应用时 PDF 块还是 626 的 `PLATFORM(COCOA)`，一次评估两块会在还没写的那一块上失败。收窄之后仍然把该块的 12 组用例全部走一遍。点名一个头文件里不存在的宏是错误而不是跳过，因为这条命令只在对应补丁应用之后才跑。
+`--macro` 把普通模式收窄到 `MACROS` 里被点名的那一个块。工作流按补丁名分别复检就是因为这个参数：两个宏补丁在排序里位于第 7、13 位，第 7 位应用时 PDF 块还是 626 的 `PLATFORM(COCOA)`，一次评估两块会在还没写的那一块上失败。收窄之后仍然把该块的 12 组用例全部走一遍。点名一个头文件里不存在的宏是错误而不是跳过，因为这条命令只在对应补丁应用之后才跑。
 
 ### 8.2 白名单模式
 
@@ -351,7 +351,7 @@ rc=3
 
 ## 10. 应用顺序与三个补丁在全部补丁中的位置
 
-`ls patches/*.patch` 排序后，两个宏补丁在第 7、12 位，split 补丁在第 19 位，白名单补丁在第 20 位。
+`ls patches/*.patch` 排序后，两个宏补丁在第 7、13 位，split 补丁在第 21 位，白名单补丁在第 22 位。
 
 按排序把全部 49 个补丁套在一棵合成的 626 树上，44 个应用成功，3 个失败：`ios16-ipc-message-number-translation.patch`、`ios16-xpc-bootstrap-compat.patch`、`ios18-public-sdk-text-extraction-availability.patch`。去掉本轮三个补丁重跑同一棵合成树，失败的仍是同样三个，所以这三个失败来自合成树的构造（两个 translation 变体互相冲突、两个目标文件在 626 里不存在），与本轮改动无关。
 
@@ -361,20 +361,20 @@ rc=3
 
 | 位置 | 内容 |
 | --- | --- |
-| `:640-641` | 两个标志 `ref_needs_coregraphics_gate=0`、`ref_needs_coregraphics_spi_allowlist=0` |
-| `:944-987` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
-| `:1253-1254` | 两行回显，与其余 `ref_*` 标志放在一起 |
-| `:1449` 与 `:1463` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
-| `:1821-1869` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
+| `:641-642` | 两个标志 `ref_needs_coregraphics_gate=0`、`ref_needs_coregraphics_spi_allowlist=0` |
+| `:944-988` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
+| `:1273-1274` | 两行回显，与其余 `ref_*` 标志放在一起 |
+| `:1469` 与 `:1483` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
+| `:1867-1897` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
 
 两个独立步骤：
 
 | 行号 | 标题 | 步骤下标（1 起算） |
 | --- | --- | --- |
-| `:2288` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 30 |
-| `:2310` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 31 |
+| `:2369` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 31 |
+| `:2391` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 32 |
 
-两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释。整个文件现在 45 个步骤、40 个 `run:` 块；本文档的两个步骤各带一个 `run:` 块，合入前 main 是 43 个步骤、38 个 `run:` 块。
+两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释。整个文件现在 46 个步骤、41 个 `run:` 块；本文档的两个步骤各带一个 `run:` 块，合入前 main 是 44 个步骤、39 个 `run:` 块。
 
 ## 12. 没有执行的部分
 

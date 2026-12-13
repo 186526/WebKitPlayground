@@ -1953,7 +1953,7 @@ jobs:
             # files is the proof they landed.
             #
             # Each macro patch is rechecked with --macro naming its own macro. The two patches sit
-            # at sorted positions 7 and 12, so when the colour-matrix patch lands the PDF block
+            # at sorted positions 7 and 13, so when the colour-matrix patch lands the PDF block
             # still carries the 626 `PLATFORM(COCOA)` clause and a run over both blocks fails on the
             # block the later patch has not written yet.
             if [ "$(basename "$p")" = ios16-cgstyle-colormatrix-blur-gate.patch ]; then

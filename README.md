@@ -363,11 +363,11 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 51 files: 49 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 52 files: 50 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 27 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 28 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -460,7 +460,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 41 records, grouped by what they answer.
+`docs/` holds 42 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -534,7 +534,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (12):
+Building (13):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
