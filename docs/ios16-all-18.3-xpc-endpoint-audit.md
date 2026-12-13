@@ -134,13 +134,13 @@ WebKit 全树的命名 XPC 服务调用点如下，没有一处位于 UI 进程�
 | 7 | `xpc_main` 在公开 iOS SDK 上不可用；旧写法用 `xpc_connection_create(nullptr,nullptr)` 建的是客户端连接，收不到 launchd 的握手，helper 的计数器因此冻结 | `XPCServiceMain.mm` | 用 `xpc_connection_create_mach_service(XPC_SERVICE_NAME, nullptr, 1)`（flags 位 0 即 `XPC_CONNECTION_MACH_SERVICE_LISTENER`）复现 `xpc_main` 的 listener 语义；符号用 `dlsym` 取，事件里只接受 `XPC_TYPE_CONNECTION` 并把它本身交给 `XPCServiceEventHandler` | 见本节末「iOS 分支改成 listener 之后：机制与构建后的设备判据」 | 已覆盖，`ios18-public-sdk-xpc-main.patch` |
 | 8 | helper 需要知道去哪找 18.3 的 framework | `BaseXPCService.xcconfig` | `-Wl,-dyld_env,...` 写进 `.xpc` | `otool -l` 里 `.xpc` 有 `LC_DYLD_ENVIRONMENT`；`lldb image list` 里 helper 的 `WebKit` 路径为 `/var/jb` | 已覆盖；路径已与 install 脚本对齐，设备侧未验证，见第七节 |
 | 9 | **launchd 是否为索引外的 `XPCServices` 现扫** | 无（判定项） | 不改代码 | 第四节的判据命令 | **未知，未测** |
-| 10 | `ios18-public-sdk-xpc-main.patch` 里的 `/var/jb/Library/Frameworks` 与 install 脚本的 `/var/jb/Library/WebKitOverride` 不一致 | `patches/ios18-public-sdk-xpc-main.patch`、`scripts/install-webkit-override.sh`、`scripts/check-webkit-override.sh`、`scripts/uninstall-webkit-override.sh` | 各处改成同一个字面量 `/var/jb/Library/WebKitOverride`：补丁第 16 行的 `WK_ROOTLESS_FRAMEWORKS_ROOT` 供第 22 行两条 `-dyld_env` 引用，`install-webkit-override.sh:66`、`check-webkit-override.sh:27`、`uninstall-webkit-override.sh:32` 各写一次同一字面量；两条搜索列表改为覆盖目录在前、deb 目录作后备 | 先 `grep` 四处字面量必须相等（命令与输出见 `docs/ios16-override-path-alignment.md` 第五节）；设备回网后对 UI 与 helper 各取一次 `image list`，两者 `WebKit` 必须同目录，且必须同为 `/var/jb/Library/WebKitOverride/WebKit.framework/WebKit`，这就是「第一个解析成功的候选」的等价读数。读这个 helper 必须是 launchd 拉起的那一个（就是取 `image list` 的同一个进程），不能靠直接执行 `.xpc`：直接执行绕过 `xpcproxy`，读数由启动它的 shell 是否经 systemhook 派生决定，两个方向都会错（见 `docs/ios16-override-path-alignment.md` 第六节第 3 项）。要交叉验证 helper 的进程环境列表里有没有覆盖目录，读同一个 helper 的 `environment` 段落：出现 `DYLD_FRAMEWORK_PATH => <overlay>` 说明这个列表带着覆盖目录（这是 dyld 先枚举环境列表、本判据要的那个前提）。**这句只在那个段落存在时成立。** 2026-11-26T01:20:01+0800 在本设备上，`launchctl print pid/684`（Chrome）全文没有 `environment` 这个键，而 `launchctl print pid/1103`（MobileSafari）有、四行、只有 `PATH`、`CFFIXED_USER_HOME`、`HOME`、`TMPDIR`；同一天同一个 pid 1103 的 `envp` 有 10 条。所以「整段没有这四个变量」推不出「这个列表为空」，可能是没打印，也可能打印的是域级列表而不是进程的 `envp`。要判定进程实际携带什么，用 `scripts/inspect-process-env.py --check <pid>` 读 `sysctl(KERN_PROCARGS2)`，写法与三种误读见 `../../webkit-install-runbook.md` 的「设备排查：读进程环境变量」一节。这个读数**不**能判定「`__XPC_` 转交成立」：`systemhook` 在 `launchd → xpcproxy → service` 链上直接写裸名（`dopamine-basebin/0001-systemhook-set-search-paths.patch:99-104` 同时设两种拼写），附录 A 那个 Safari 读数正是这种来源，所以「`__XPC_` 转交是否存在」仍是未验证项（见 `docs/ios16-override-path-alignment.md` 第六节第 3 项）。不要等 deb 那一行的候选出现：dyld 命中即 `stop`，后面那行不会被打印。若进程环境那条列表为空，`DYLD_PRINT_SEARCHING` 下第一行打印的会是上游 `BaseXPCService.xcconfig:70-71`（路径级数由 `:79`→`:81`→`:85`）写进去的 `@executable_path/..` 落空项（CI run `45331147658` 的 `otool -l` 里六个 `.xpc` 都有）；进程环境列表带着覆盖目录时内嵌列表不被枚举，这一行不出现。两种情形它都不算判据 | **已修**；机制、后备项的用途与未验证项见 `docs/ios16-override-path-alignment.md` |
+| 10 | `ios18-public-sdk-xpc-main.patch` 里的 `/var/jb/Library/Frameworks` 与 install 脚本的 `/var/jb/Library/WebKitOverride` 不一致 | `patches/ios18-public-sdk-xpc-main.patch`、`scripts/install-webkit-override.sh`、`scripts/check-webkit-override.sh`、`scripts/uninstall-webkit-override.sh` | 各处改成同一个字面量 `/var/jb/Library/WebKitOverride`：补丁第 10 行的 `WK_ROOTLESS_FRAMEWORKS_ROOT` 供第 16 行两条 `-dyld_env` 引用，`install-webkit-override.sh:66`、`check-webkit-override.sh:27`、`uninstall-webkit-override.sh:32` 各写一次同一字面量；两条搜索列表改为覆盖目录在前、deb 目录作后备 | 先 `grep` 四处字面量必须相等（命令与输出见 `docs/ios16-override-path-alignment.md` 第五节）；设备回网后对 UI 与 helper 各取一次 `image list`，两者 `WebKit` 必须同目录，且必须同为 `/var/jb/Library/WebKitOverride/WebKit.framework/WebKit`，这就是「第一个解析成功的候选」的等价读数。读这个 helper 必须是 launchd 拉起的那一个（就是取 `image list` 的同一个进程），不能靠直接执行 `.xpc`：直接执行绕过 `xpcproxy`，读数由启动它的 shell 是否经 systemhook 派生决定，两个方向都会错（见 `docs/ios16-override-path-alignment.md` 第六节第 3 项）。要交叉验证 helper 的进程环境列表里有没有覆盖目录，读同一个 helper 的 `environment` 段落：出现 `DYLD_FRAMEWORK_PATH => <overlay>` 说明这个列表带着覆盖目录（这是 dyld 先枚举环境列表、本判据要的那个前提）。**这句只在那个段落存在时成立。** 2026-11-26T01:20:01+0800 在本设备上，`launchctl print pid/684`（Chrome）全文没有 `environment` 这个键，而 `launchctl print pid/1103`（MobileSafari）有、四行、只有 `PATH`、`CFFIXED_USER_HOME`、`HOME`、`TMPDIR`；同一天同一个 pid 1103 的 `envp` 有 10 条。所以「整段没有这四个变量」推不出「这个列表为空」，可能是没打印，也可能打印的是域级列表而不是进程的 `envp`。要判定进程实际携带什么，用 `scripts/inspect-process-env.py --check <pid>` 读 `sysctl(KERN_PROCARGS2)`，写法与三种误读见 `../../webkit-install-runbook.md` 的「设备排查：读进程环境变量」一节。这个读数**不**能判定「`__XPC_` 转交成立」：`systemhook` 在 `launchd → xpcproxy → service` 链上直接写裸名（`dopamine-basebin/0001-systemhook-set-search-paths.patch:99-104` 同时设两种拼写），附录 A 那个 Safari 读数正是这种来源，所以「`__XPC_` 转交是否存在」仍是未验证项（见 `docs/ios16-override-path-alignment.md` 第六节第 3 项）。不要等 deb 那一行的候选出现：dyld 命中即 `stop`，后面那行不会被打印。若进程环境那条列表为空，`DYLD_PRINT_SEARCHING` 下第一行打印的会是上游 `BaseXPCService.xcconfig:70-71`（路径级数由 `:79`→`:81`→`:85`）写进去的 `@executable_path/..` 落空项（CI run `45331147658` 的 `otool -l` 里六个 `.xpc` 都有）；进程环境列表带着覆盖目录时内嵌列表不被枚举，这一行不出现。两种情形它都不算判据 | **已修**；机制、后备项的用途与未验证项见 `docs/ios16-override-path-alignment.md` |
 
 第 9 行是唯一的阻断项，其余九项都已落地或有明确改法。第 10 行不影响归零判定，但会让「是否真的跑的是全 18.3」无法从路径前缀反推。
 
 ### iOS 分支改成 listener 之后：机制与构建后的设备判据
 
-第 7 行在 M166（内层 `main` 上的 `patches/ios18-public-sdk-xpc-main.patch`，`@@ -271,8 +269,54 @@` hunk）改写了 iOS 分支。以下代码与注释原文取自该补丁：
+第 7 行在 M166（内层 `main` 上的 `patches/ios18-public-sdk-xpc-main.patch`，`@@ -274,3 +289,47 @@` hunk）改写了 iOS 分支。以下代码与注释原文取自该补丁：
 
 ```objc
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
@@ -182,14 +182,12 @@ WebKit 全树的命名 XPC 服务调用点如下，没有一处位于 UI 进程�
             return;
         }
         // A listener yields connections and errors, nothing else, and an error means no connection
-        // will ever arrive. Report it and end instead of idling in dispatch_main.
+        // will ever arrive. Report it and end instead of idling in the main run loop.
         RELEASE_LOG_FAULT(IPC, "Exiting: listener received %{public}s instead of a connection", xpc_type_get_name(xpc_get_type(event)));
         exitProcess(EXIT_FAILURE);
     });
     xpc_connection_resume(listener);
-    // The bootstrap message initialises through WorkQueue::main().dispatchSync, which needs the
-    // main queue to be driven, so drain it instead of running the main run loop.
-    dispatch_main();
+    runXPCServiceMainRunLoop();
 #endif
 ```
 
@@ -213,30 +211,34 @@ WebKit 全树的命名 XPC 服务调用点如下，没有一处位于 UI 进程�
 
 ## 六、两个现有补丁覆盖了哪些改动，逐 hunk 对照
 
-### `patches/ios16-xpc-bootstrap-compat.patch`（215 行，7 个 hunk）
+### `patches/ios16-xpc-bootstrap-compat.patch`（285 行，9 个 hunk）
 
 | hunk 位置 | 内容 | 对应上表 |
 | --- | --- | --- |
-| `XPCServiceEntryPoint.h @@ -93,8 +93,14` | 入口签名加默认第三参数 | 第 5 行 |
-| `XPCServiceEntryPoint.mm @@ -90,10 +90,66` | `getClientSDKAlignedBehaviors` 改写后的函数体（`RELEASE_ASSERT` 删除，按数据块宽度分派：等宽 `memcpy` 进位图并返回真，更窄丢弃留全零并返回真，更宽丢弃并返回假；不为 `client-sdk-version` 做回退。这一形态由 `97cfd79`、`ddfaa5f`、`e657b79` 这一串提交确定，其中 `e657b79` 恢复等宽拷贝） | 第 6 行 |
-| `XPCServiceMain.mm @@ -124,6 +124,8` | `InitializerFunction` 改三参数 | 第 5 行 |
-| `XPCServiceMain.mm @@ -152,18 +154,49` | `ContainerEnvironmentVariables` 双来源、`OverrideLanguages` 双来源、`pre-bootstrap` 分支（18.x 已删除这条路径，`Source/WebKit` 在八个 18.x tag 上对该串 0 命中；分支形态取自发货 16.1 的 `XPCServiceMain.mm:145-149`） | 第 3、4 行 |
-| `XPCServiceMain.mm @@ -174,11 +207,21` | `ContainerEnvironmentVariables` 取到才 `apply` | 第 3 行 |
-| `XPCServiceMain.mm @@ -201,7 +244,9`、`@@ -230,11 +275,14` | 调用处传第三参数、配平 | 第 5 行 |
+| `AuxiliaryProcess.h @@ -213,5 +213,18`（补丁第 5 行） | 加 `peerIsOlderGeneration()` 声明，供 `AuxiliaryProcess::initialize` 读宽度答案 | 第 6 行 |
+| `XPCServiceEntryPoint.h @@ -93,8 +93,14`（补丁第 28 行） | 入口签名加默认第三参数 | 第 5 行 |
+| `XPCServiceEntryPoint.mm @@ -36,8 +36,34`（补丁第 48 行） | 加 `#include <atomic>`、进程级的 `peerIsOlderGenerationFlag()` 与读取它的函数 | 第 6 行 |
+| `XPCServiceEntryPoint.mm @@ -90,10 +116,76`（补丁第 83 行） | `getClientSDKAlignedBehaviors` 改写后的函数体（`RELEASE_ASSERT` 删除，按数据块宽度分派：等宽 `memcpy` 进位图并返回真，更窄丢弃留全零并返回真，更宽丢弃并返回假；不为 `client-sdk-version` 做回退。这一形态由 `97cfd79`、`ddfaa5f`、`e657b79` 这一串提交确定，其中 `e657b79` 恢复等宽拷贝） | 第 6 行 |
+| `XPCServiceMain.mm @@ -124,6 +124,8`（补丁第 169 行） | 加进程级的 `static NeverDestroyed<OSObjectPtr<xpc_object_t>> priorityBoostMessage;` | 第 4 行 |
+| `XPCServiceMain.mm @@ -152,18 +154,49`（补丁第 178 行） | `ContainerEnvironmentVariables` 双来源、`OverrideLanguages` 双来源、`pre-bootstrap` 分支（18.x 已删除这条路径，`Source/WebKit` 在八个 18.x tag 上对该串 0 命中；分支形态取自发货 16.1 的 `XPCServiceMain.mm:145-149`） | 第 3、4 行 |
+| `XPCServiceMain.mm @@ -174,11 +207,21`（补丁第 232 行） | `ContainerEnvironmentVariables` 取到才 `apply` | 第 3 行 |
+| `XPCServiceMain.mm @@ -201,7 +244,9`（补丁第 259 行） | `InitializerFunction` 改三参数 | 第 5 行 |
+| `XPCServiceMain.mm @@ -230,11 +275,14`（补丁第 270 行） | 调用处传第三参数 | 第 5 行 |
 
 覆盖了第 3、4、5、6 行。**未覆盖**第 2 行（那是另一个补丁的事）、第 8 行（`.xpc` 的加载命令）、第 9、10 行。
 
 `patches/ios16-ipc-message-number-translation.patch` 不触碰 `XPCServiceEntryPoint.mm`：它曾经在该文件末尾插入一段 `getUIProcessSDKVersion`，两个补丁因此在一个 hunk 的插入位置上相争；现在这段被删除，18.3.1 树用的这个文件只改 `Platform/IPC` 下的文件、`AuxiliaryProcess.cpp` 与 `project.pbxproj`。626 树用的 `patches/ios16-ipc-message-number-translation-626.patch` 则要改这个文件：626 树不套用 bootstrap 补丁，宽度的记录只能由翻译补丁自己写进 `getClientSDKAlignedBehaviors`，谓词的定义也由它内嵌在 `MessageNumberTranslation.h`，两个补丁在这个文件上不再相争，因为 626 树上只有翻译补丁会打它。
 
-### `patches/ios18-public-sdk-xpc-main.patch`（117 行，5 个 hunk）
+### `patches/ios18-public-sdk-xpc-main.patch`（96 行，4 个 hunk）
+
+`f21c874` 为兼容 626 树重锚了 hunk 1，并把两处 `[[NSRunLoop mainRunLoop] performBlock:]` 的改写并进了 hunk 4；`6848434` 又把 `dispatch_main()` 换成 `runXPCServiceMainRunLoop()`。下表按当前的 hunk 头与补丁内行号写。
 
 | hunk 位置 | 内容 | 对应上表 |
 | --- | --- | --- |
-| `BaseXPCService.xcconfig @@ -59,7 +59,20`（第 4 行） | 第 16 行 `WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride`；第 22 行 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES = -Wl,-dyld_env,DYLD_FRAMEWORK_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT):/var/jb/Library/Frameworks -Wl,-dyld_env,DYLD_LIBRARY_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT)/usr/lib:/var/jb/usr/lib` | 第 8 行 |
-| `XPCServiceMain.mm @@ -31,6 +31,7`（第 30 行） | 加 `#import <dlfcn.h>`，供下面 `dlsym` 使用 | 支撑第 7 行 |
-| `XPCServiceMain.mm @@ -135,9 +136,9`（第 38 行） | 收到 `XPC_ERROR_CONNECTION_INVALID` 时直接 `exitProcess`，不再走 `performBlock:` | 支撑第 7 行 |
-| `XPCServiceMain.mm @@ -205,10 +206,7`（第 51 行） | 入口函数指针找不到时直接退出 | 支撑第 7 行 |
-| `XPCServiceMain.mm @@ -271,8 +269,54`（第 63 行） | 非 macOS 平台建 **listener** 连接（`xpc_connection_create_mach_service` + flags 位 0，符号用 `dlsym` 取），handler 只接受 `XPC_TYPE_CONNECTION` 并把它交给 `XPCServiceEventHandler`；末尾 `dispatch_main()`。原文见第五节末 | 第 7 行 |
+| `BaseXPCService.xcconfig @@ -115,1 +115,21`（补丁第 4 行） | 新侧第 120 行 `WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride`；第 126 行 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES = -Wl,-dyld_env,DYLD_FRAMEWORK_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT):/var/jb/Library/Frameworks -Wl,-dyld_env,DYLD_LIBRARY_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT)/usr/lib:/var/jb/usr/lib`；第 135 行 `OTHER_LDFLAGS = $(inherited) …` | 第 8 行 |
+| `XPCServiceMain.mm @@ -32,2 +32,3`（补丁第 29 行） | 加 `#import <dlfcn.h>`，供下面 `dlsym` 使用 | 支撑第 7 行 |
+| `XPCServiceMain.mm @@ -52,1 +53,15`（补丁第 33 行） | 加 `runXPCServiceMainRunLoop()`：`CFRunLoopRun()` 驱动主队列，返回时 `RELEASE_LOG_FAULT` 加 `exitProcess` | 支撑第 7 行 |
+| `XPCServiceMain.mm @@ -274,3 +289,47`（补丁第 49 行） | 非 macOS 平台建 **listener** 连接（`xpc_connection_create_mach_service` + flags 位 0，符号用 `dlsym` 取），handler 只接受 `XPC_TYPE_CONNECTION` 并把它交给 `XPCServiceEventHandler`；末尾 `runXPCServiceMainRunLoop()`。原文见第五节末 | 第 7 行 |
 
 覆盖了第 7 行与第 8 行。第 8 行的路径值曾是第七节记录的不一致，现已对齐。
 
@@ -248,7 +250,7 @@ WebKit 全树的命名 XPC 服务调用点如下，没有一处位于 UI 进程�
 
 第二条已作为 finding 提交，本文只记录事实，不在此修；第一条已由 M69 在源码侧修掉，设备侧验证仍未做。
 
-**路径不一致（已修，设备未验证）。** `ios18-public-sdk-xpc-main.patch` 原先第 12 行给每个 `.xpc` 链接期写死 `DYLD_FRAMEWORK_PATH=/var/jb/Library/Frameworks`，而 `install-webkit-override.sh` 把 framework 复制到 `/var/jb/Library/WebKitOverride`。M69 之后补丁写成两处搜索列表都以覆盖目录开头：`:16` 的 `WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride`，`:22` 的 `DYLD_FRAMEWORK_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT):/var/jb/Library/Frameworks` 与 `DYLD_LIBRARY_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT)/usr/lib:/var/jb/usr/lib`；`install-webkit-override.sh:66` 与 `check-webkit-override.sh:27` 各写一次同一字面量，所以三处的目录名可以 `grep` 比对。覆盖目录存在时 helper 与 UI 都首先解析到它，`/var/jb/Library/Frameworks` 只作后备。**剩下的是设备侧验证，不是源码缺口**：补丁改后必须重建并重新打包才会进 `.xpc` 的 `LC_DYLD_ENVIRONMENT`，而这一步还没做；`iOS` 上没有版本检查（`WebKitBundleVersion` 的比对在 `XPCServiceMain.mm:107-123` 的 `#if PLATFORM(MAC) || PLATFORM(MACCATALYST)` 内，iOS 编译掉），所以两侧字节是否同代只能靠 `shasum` 与 `image list` 直接比，不能靠版本号推断。
+**路径不一致（已修，设备未验证）。** `ios18-public-sdk-xpc-main.patch` 原先第 12 行给每个 `.xpc` 链接期写死 `DYLD_FRAMEWORK_PATH=/var/jb/Library/Frameworks`，而 `install-webkit-override.sh` 把 framework 复制到 `/var/jb/Library/WebKitOverride`。M69 之后补丁写成两处搜索列表都以覆盖目录开头：`:10` 的 `WK_ROOTLESS_FRAMEWORKS_ROOT = /var/jb/Library/WebKitOverride`，`:16` 的 `DYLD_FRAMEWORK_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT):/var/jb/Library/Frameworks` 与 `DYLD_LIBRARY_PATH=$(WK_ROOTLESS_FRAMEWORKS_ROOT)/usr/lib:/var/jb/usr/lib`；`install-webkit-override.sh:66` 与 `check-webkit-override.sh:27` 各写一次同一字面量，所以三处的目录名可以 `grep` 比对。覆盖目录存在时 helper 与 UI 都首先解析到它，`/var/jb/Library/Frameworks` 只作后备。**剩下的是设备侧验证，不是源码缺口**：补丁改后必须重建并重新打包才会进 `.xpc` 的 `LC_DYLD_ENVIRONMENT`，而这一步还没做；`iOS` 上没有版本检查（`WebKitBundleVersion` 的比对在 `XPCServiceMain.mm:107-123` 的 `#if PLATFORM(MAC) || PLATFORM(MACCATALYST)` 内，iOS 编译掉），所以两侧字节是否同代只能靠 `shasum` 与 `image list` 直接比，不能靠版本号推断。
 
 **`build-state.md` 内部有一处未处理的冲突。** 第二轮记录覆盖目录带 `XPCServices` 时 GPU 有过三次 `Successfully spawned` 且有崩溃报告 `procPath` 指向覆盖目录（第 336 行）；第三轮的 A/B 表（第 377-384 行）却记录同一配置 spawn 为 0；第四轮判定第三轮的错因是设备没有 `pkill`、测的都是旧进程（第 442-461 行）。一个没重启的旧进程不会产生新的 `.ips`，所以第二轮那次崩溃不可能由这个错因造成，两份记录不能同时成立。这直接影响第四节 (A)/(B) 的判定，已作为 finding 提交。
 
@@ -279,7 +281,7 @@ WebKit 全树的命名 XPC 服务调用点如下，没有一处位于 UI 进程�
 - 覆盖目录不存在时 Safari 域（pid 69370）`services = {` 六条：`com.apple.accessibility.BrailleTranslation.BrailleTranslationService`、`com.apple.WebKit.WebContent`、`com.apple.MTLCompilerService`、`com.apple.WebKit.GPU`、`com.apple.WebKit.Networking`、`com.apple.WebKit.WebContent.CaptivePortal`。
 - **2026-11-25 20:41 CST 复核，同一口径在 Chrome pid 626 上：`services = {` 段 14 行、去重后基础名 12 个，其中 WebKit 名下 4 个（`WebContent`、`GPU`、`Networking`、`WebContent.CaptivePortal`）。按行 `grep -cE` 得 9，其中 5 条是带 UUID 后缀的页面实例。上面那条「六条」与 `build-state.md` 的「8」都是采样值，不是常量；判据用去重后的基础名。**
 - `launchctl print pid/69370` 的 `environment` 段落含 `DYLD_LIBRARY_PATH => .../procursus/Library/WebKitOverride/usr/lib` 与 `DYLD_FRAMEWORK_PATH => .../procursus/Library/WebKitOverride`。
-- `/var/jb/basebin/gen/dyld` **974016** 字节、`sha256 486620f0c5ce26e602f0155412375d9c9d564f10b014fee2c369cd58e55751ba`、`Nov 25 10:37`。判据是 runbook 第五阶段判定 (b)：先用 `_MACHOMERGER_HOOK_[A-Za-z0-9_$]+` 取出全部合并后符号，再按 `dlopen_from`、`isOverridablePath`、`isAlwaysOverridablePath`、`__fcntl` 四个名字过滤，读数依次写成四列。设备上这份文件读 **`1 0 0 1`**，即 `dlopen_from` 与 `__fcntl` 两个原生 hook 在场、两个覆盖用的 hook 不在，所以 basebin 层当前**未**部署；补齐后是 `1 1 1 1`。**不要改用裸子串计数**：裸串 `isOverridablePath` 在 `gen/dyld` 里本来就出现 1 次，来自 dyld 自己的导出符号 `__ZNK5dyld413ProcessConfig9DyldCache17isOverridablePathEPKc`；`MACHOMERGER` 出现 38 次，全部来自原生两个 hook 的符号、trampoline 与 orig，这两个数在任何一份 dyld 上都不为零，区分不了装没装。设备上**没有 `strings`**，用 `strings | grep -c` 会得到假 0。**这两个字节数在 `../../webkit-install-runbook.md:113-114` 的表里含义相反，读任何一处之前先对一遍**：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」，`974608` =「已合入两个新 hook」。本附录早先记的那一版是 974608 字节、`Nov 24 08:44`，那是 11-24 那个时点的读数，不是现行值；那一版已不在设备上，`dyld.old` 也不在了。同一天的读数与判据见 `docs/ios16-whole-18.3-deployment-path.md` 附录 B 的 B.1。
+- `/var/jb/basebin/gen/dyld` **974016** 字节、`sha256 486620f0c5ce26e602f0155412375d9c9d564f10b014fee2c369cd58e55751ba`、`Nov 25 10:37`。判据是 runbook 第五阶段判定 (b)：先用 `_MACHOMERGER_HOOK_[A-Za-z0-9_$]+` 取出全部合并后符号，再按 `dlopen_from`、`isOverridablePath`、`isAlwaysOverridablePath`、`__fcntl` 四个名字过滤，读数依次写成四列。设备上这份文件读 **`1 0 0 1`**，即 `dlopen_from` 与 `__fcntl` 两个原生 hook 在场、两个覆盖用的 hook 不在，所以 basebin 层当前**未**部署；补齐后是 `1 1 1 1`。**不要改用裸子串计数**：裸串 `isOverridablePath` 在 `gen/dyld` 里本来就出现 1 次，来自 dyld 自己的导出符号 `__ZNK5dyld413ProcessConfig9DyldCache17isOverridablePathEPKc`；`MACHOMERGER` 出现 38 次，全部来自原生两个 hook 的符号、trampoline 与 orig，这两个数在任何一份 dyld 上都不为零，区分不了装没装。设备上**没有 `strings`**，用 `strings | grep -c` 会得到假 0。**这两个字节数在 `../../webkit-install-runbook.md:113-114`（提交 7131280 的版本）的表里含义相反，读任何一处之前先对一遍**：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」，`974608` =「已合入两个新 hook」。本附录早先记的那一版是 974608 字节、`Nov 24 08:44`，那是 11-24 那个时点的读数，不是现行值；那一版已不在设备上，`dyld.old` 也不在了。同一天的读数与判据见 `docs/ios16-whole-18.3-deployment-path.md` 附录 B 的 B.1。
 - `/var/jb/Library/Frameworks/WebKit.framework/WebKit` 50758784 字节，`Nov 24 18:06`，`LC_BUILD_VERSION` 为 `platform=2 minos=16.1.0 sdk=18.5.0`；五个 `.xpc` 的 `minos` 同为 `16.1.0`，各自二进制含 `DYLD_FRAMEWORK_PATH` 2 次、`/var/jb/Library/Frameworks` 1 次；系统桩这两个串均为 0。
 - `/var/jb/Library/WebKitOverride` 为 `ABSENT`。
 

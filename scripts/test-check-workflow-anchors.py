@@ -43,7 +43,15 @@ the scope it must not exceed:
                boundary must open on one — that is what a deleted line above the step breaks — while
                a run-block range only has to open on code, and a comment-only opening always fails.
                An out-of-bounds bare-name citation fails naming the resolved path, and a citation
-               naming a workflow the checkout does not hold fails naming it.
+               naming a workflow the checkout does not hold fails naming it;
+  sources      a ``patches/<name>.patch``, ``dopamine-basebin/<name>.patch`` or ``scripts/<name>.<ext>``
+               citation in docs/ or the README is resolved against that file at the root: it must
+               exist, the number or range must be in bounds, and a range must cover one non-blank
+               line. The landing line is not required to hold code and no quoted span is required,
+               because a document may describe a patch's own comment on purpose. Both a patch and a
+               script are pinned in both directions, a blank single line and a blank range fail, a
+               missing file fails naming it, and a ``../``-prefixed citation is skipped rather than
+               failed, since it names the outer repository this checkout does not hold.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -113,6 +121,34 @@ DOC_TARGET_BODY = """# 目标文档
 # The citing documents. The span form quotes ``anchor-symbol``, which sits on the first line of the
 # range when the number is right; the spanning form carries no code span at all, which is the shape
 # most cross-references take: it points at a passage without quoting it.
+# A patch and a script the suite writes itself, plus the sentences that cite them. The patch is six
+# lines and line 5 is blank, so a range that reaches it still passes (one non-blank line is enough)
+# while a range of line 5 alone fails. The script is four lines and line 3 is blank, which is the
+# shape a range of ``:3`` takes when an edit leaves the cited code two lines lower.
+SOURCE_PATCH = "patches/source-citation-fixture.patch"
+SOURCE_PATCH_BODY = """diff --git a/fixture b/fixture
+@@ -1,2 +1,3 @@
+ unchanged
++added
+
+ unchanged again
+"""
+
+SOURCE_SCRIPT = "scripts/source-citation-fixture.sh"
+SOURCE_SCRIPT_BODY = """#!/bin/sh
+PREFIX="/var/jb"
+
+LIBRARY_NAMES="WebKit WebCore"
+"""
+
+# The citing document. It carries one patch citation and one script citation, both in bounds and both
+# covering a non-blank line, so the clean case proves the rule accepts the shape docs/ uses.
+SOURCE_DOC = "docs/source-citation-fixture.md"
+SOURCE_CITATION = """# 引用
+
+补丁在 `patches/source-citation-fixture.patch:2-5` 加了一行；脚本在 `scripts/source-citation-fixture.sh:2` 设 `PREFIX`。
+"""
+
 DOC_SPAN_DOC = "docs/docline-span-fixture.md"
 DOC_SPAN_BODY = """# 引用
 
@@ -417,6 +453,26 @@ def citation_fixture(root: Path) -> None:
     copy_tree(root)
     (root / BOOTSTRAP_DOC).parent.mkdir(parents=True, exist_ok=True)
     (root / BOOTSTRAP_DOC).write_text(CITATION_FIXTURE, encoding="utf-8")
+
+
+def source_citation_fixture(root: Path) -> None:
+    """The clean tree plus a patch, a script and a document that cites both.
+
+    The patch and the script are written here rather than copied from the tree under test, so an edit
+    to a real patch or script cannot leave these cases checking numbers the fixture no longer holds.
+    """
+    copy_tree(root)
+    (root / SOURCE_PATCH).parent.mkdir(parents=True, exist_ok=True)
+    (root / SOURCE_PATCH).write_text(SOURCE_PATCH_BODY, encoding="utf-8")
+    (root / SOURCE_SCRIPT).parent.mkdir(parents=True, exist_ok=True)
+    (root / SOURCE_SCRIPT).write_text(SOURCE_SCRIPT_BODY, encoding="utf-8")
+    (root / SOURCE_DOC).write_text(SOURCE_CITATION, encoding="utf-8")
+
+
+def source_absent_fixture(root: Path) -> None:
+    """The clean tree plus the same document, with no patch and no script beside it."""
+    copy_tree(root)
+    (root / SOURCE_DOC).write_text(SOURCE_CITATION, encoding="utf-8")
 
 
 def readme_fixture(root: Path) -> None:
@@ -1127,6 +1183,103 @@ def main() -> int:
         ],
         seed=basebin_fixture(BASEBIN_BARE_CITATION),
     )
+
+    # The patch and script rule, in both directions. A citation is resolved against the file it
+    # names: in bounds and covering one non-blank line passes; past the end, on blank lines, or
+    # naming a file the checkout does not hold fails. The last case is the ``../`` spelling, which
+    # names the outer repository and is skipped rather than failed.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_citation_fixture(root)
+        check(
+            "a patch and a script citation in bounds passes",
+            run(root),
+            0,
+            ["Result: PASS", "ok   every patch and script citation in docs/ and README.md is in bounds and non-blank"],
+        )
+        edit(root / SOURCE_DOC, replace("patch:2-5", "patch:2-9"))
+        check(
+            "a patch citation past the end of the file fails",
+            run(root),
+            1,
+            [
+                "cites patches/source-citation-fixture.patch:2-9",
+                "patches/source-citation-fixture.patch has 6 lines, so the range is out of bounds",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_citation_fixture(root)
+        edit(root / SOURCE_DOC, replace("patch:2-5", "patch:5"))
+        check(
+            "a patch citation on a blank line fails",
+            run(root),
+            1,
+            [
+                "cites patches/source-citation-fixture.patch:5",
+                "every line in the range is blank",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_citation_fixture(root)
+        edit(root / SOURCE_DOC, replace(".sh:2", ".sh:3"))
+        check(
+            "a script citation on a blank line fails",
+            run(root),
+            1,
+            [
+                "cites scripts/source-citation-fixture.sh:3",
+                "every line in the range is blank",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_citation_fixture(root)
+        edit(root / SOURCE_DOC, replace(".sh:2", ".sh:9"))
+        check(
+            "a script citation past the end of the file fails",
+            run(root),
+            1,
+            [
+                "cites scripts/source-citation-fixture.sh:9",
+                "scripts/source-citation-fixture.sh has 4 lines, so the range is out of bounds",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_absent_fixture(root)
+        check(
+            "a citation naming a patch the checkout does not hold fails",
+            run(root),
+            1,
+            [
+                "cites patches/source-citation-fixture.patch:2-5",
+                "this checkout holds no patches/source-citation-fixture.patch, so the citation names no file",
+                "this checkout holds no scripts/source-citation-fixture.sh, so the citation names no file",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_citation_fixture(root)
+        (root / SOURCE_DOC).write_text(
+            "# 引用\n\n"
+            "补丁在 `../patches/source-citation-fixture.patch:2-5`，脚本在 `../../scripts/source-citation-fixture.sh:2`，"
+            "同一句里还写着 `../patches/absent.patch:99`。\n",
+            encoding="utf-8",
+        )
+        check(
+            "a ../-prefixed citation is skipped rather than failed",
+            run(root),
+            0,
+            ["Result: PASS"],
+            absent="this checkout holds no ../",
+        )
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

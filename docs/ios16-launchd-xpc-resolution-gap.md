@@ -62,7 +62,7 @@ xpc_connection_set_bootstrap(m_xpcConnection.get(), initializationMessage.get())
 
 `_CFBundleSetupXPCBootstrap` 在 CoreFoundation 的私有头里有声明（`apple-oss-distributions/CF`, `CFBundlePriv.h:259-260`，`CF_AVAILABLE(10_10, 8_0)`），但 CF 开源树只有 CFLite，**实现不在其中**（`grep -c XPCBootstrap CFBundle.c` = 0）。所以「bootstrap 字典里到底带了哪些 framework 路径」无源码可查。
 
-这一点很重要：launchd 若要从「该 pid 域加载了什么」推算候选集，最直接的通道就是这份握手时提交的 bootstrap 字典。另一条可能的通道是 launchd 在 `dlopen` 时收到 dyld 的通知（dyld 有 `dlopen_from` 一类的回调点，Dopamine 的 dyld 补丁就挂在它上面，`docs/ios16-all-18.3-xpc-endpoint-audit.md:282` 记录过设备 `gen/dyld` 的判定 (b) 里 `dlopen_from` 计数为 1），所以「launchd 完全不知道进程 dlopen 了什么」这个说法不能成立。两条通道的区别在于时机：bootstrap 字典只在启动时提交一次，dyld 通知则随每次 `dlopen` 发生。
+这一点很重要：launchd 若要从「该 pid 域加载了什么」推算候选集，最直接的通道就是这份握手时提交的 bootstrap 字典。另一条可能的通道是 launchd 在 `dlopen` 时收到 dyld 的通知（dyld 有 `dlopen_from` 一类的回调点，Dopamine 的 dyld 补丁就挂在它上面，`docs/ios16-all-18.3-xpc-endpoint-audit.md:284` 记录过设备 `gen/dyld` 的判定 (b) 里 `dlopen_from` 计数为 1），所以「launchd 完全不知道进程 dlopen 了什么」这个说法不能成立。两条通道的区别在于时机：bootstrap 字典只在启动时提交一次，dyld 通知则随每次 `dlopen` 发生。
 
 现有读数无法区分这两条通道，但它们对本文结论的影响相同：**两个通道都只在「有镜像被加载」时才带回 framework 路径**。空目录与只含 `Info.plist` 的目录不产生新镜像，两条通道都不触发，于是仍是系统那份 `WebKit` 的条目。
 
@@ -79,7 +79,7 @@ SKIP_INSTALL[sdk=iphone*17.3*] = NO;
 
 16.1 的同一份文件里**没有 `SKIP_INSTALL` 这一组行**（`curl ... | grep -c SKIP_INSTALL` 返回 0）。（已确证，可复现。）
 
-所以 18.3 在 iOS 上默认**不把这些 `.xpc` 装进 `WebKit.framework/XPCServices`**。本工程用 `package-webkit-device-deb.sh:329-342` 把顶层 `.xpc` 搬进 `WebKit.framework/XPCServices`，再整体复制到 `/var/jb/Library/WebKitOverride`。也就是说：18.3 的 `.xpc` 本来就没打算被 launchd 索引，是被本工程的打包步骤强行放进一个索引外目录的。**这是「索引外路径」这个现象的来源，可复现。**
+所以 18.3 在 iOS 上默认**不把这些 `.xpc` 装进 `WebKit.framework/XPCServices`**。本工程用 `package-webkit-device-deb.sh:1284-1297` 把顶层 `.xpc` 搬进 `WebKit.framework/XPCServices`，再整体复制到 `/var/jb/Library/WebKitOverride`。也就是说：18.3 的 `.xpc` 本来就没打算被 launchd 索引，是被本工程的打包步骤强行放进一个索引外目录的。**这是「索引外路径」这个现象的来源，可复现。**
 
 ---
 
@@ -123,7 +123,7 @@ M63 第八节第 5 条把这一项列为「未实测排除」。本节把它拆�
 关于「若校验失败会不会表现为服务名查不到」，可以给出的结构性判断（**假设**）：
 
 - 若 launchd 在**建映射时**校验签名，失败的表现会是该 bundle 不进映射，也就是「查不到服务名」而不是「签名无效」。这与观察到的 `failed lookup` 形态一致，所以这个机制不能排除。
-- 但有一条反向证据：`build-state.md:513` 记录「系统 16.1 的壳与自建的壳给出同样结果」。系统壳带 `_CodeSignature` 且签名有效，自建壳由 `ldid -S` 临时签名（`package-webkit-device-artifacts.sh:291-292`、`:356-358`；`package-webkit-device-deb.sh:362-415`）。两者结果相同，说明**签名差异不是这两个用例之间的变量**。这条证据强度受限于该读数与第五节讨论的争议读数同源。
+- 但有一条反向证据：`build-state.md:513` 记录「系统 16.1 的壳与自建的壳给出同样结果」。系统壳带 `_CodeSignature` 且签名有效，自建壳由 `ldid -S` 临时签名（`package-webkit-device-artifacts.sh:293-360`（`ldid` 调用在 `:358` 与 `:360`）；`package-webkit-device-deb.sh:1421-1473`）。两者结果相同，说明**签名差异不是这两个用例之间的变量**。这条证据强度受限于该读数与第五节讨论的争议读数同源。
 
 `ldid` 是 ad-hoc 签名，生成的是 `LC_CODE_SIGNATURE`，不产生 `_CodeSignature` 目录，该目录是 `codesign` 的产物。本工程的打包流程只用 `ldid`，所以 `/var/jb` 那份**结构上不可能有** `_CodeSignature` 目录（**有源码支撑**：`package-webkit-device-deb.sh` 全文 `grep codesign` 无命中）。这意味着这一项无法靠改打包脚本「补上」，只能换签名工具，或证明它无关。
 
@@ -436,7 +436,7 @@ launchd_flat_mach_namespace = false;
 
 真正支撑这一步的是两条设备读数：
 
-- Safari（pid 69370）的 `services = {` 只有六条（`docs/ios16-all-18.3-xpc-endpoint-audit.md:279`），Chrome 基线 8 条（`build-state.md:502`）。若是 `root_jobmgr`，列出的是全系统服务（数百条），不可能是六条或八条。
+- Safari（pid 69370）的 `services = {` 只有六条（`docs/ios16-all-18.3-xpc-endpoint-audit.md:281`），Chrome 基线 8 条（`build-state.md:502`）。若是 `root_jobmgr`，列出的是全系统服务（数百条），不可能是六条或八条。
 - 四个 WebKit 服务名在 `system`/`user/501`/`gui/501` 三域都查不到（`build-state.md:408`）。
 
 这两条只说明「`print pid/N` 看到的那个集合很小」，不能单独证明「这个集合来自 XPC 域」，也不能排除「来自某个很小的非 XPC 域」。9.9 第 1 条是能把它定案的读数。
@@ -490,7 +490,7 @@ if (!(rootj && rootj->xpc_bootstrapper)) {
 
 ### 9.3 helper 不登记 Mach 服务名，它作为 listener 接受 launchd 递来的连接
 
-18.3 的 iOS helper 入口没有一条「自己把服务名登记成 Mach 服务、等人来连」的路径。本仓库的 18.3 构建在非 macOS 上走的是 `patches/ios18-public-sdk-xpc-main.patch` 的 `@@ -271,8 +269,54 @@` 那个 hunk。以下是从内层 `main` 上的 `patches/ios18-public-sdk-xpc-main.patch` 原样抄出的 `#else` 分支：
+18.3 的 iOS helper 入口没有一条「自己把服务名登记成 Mach 服务、等人来连」的路径。本仓库的 18.3 构建在非 macOS 上走的是 `patches/ios18-public-sdk-xpc-main.patch` 的 `@@ -274,3 +289,47 @@` 那个 hunk。以下是从内层 `main` 上的 `patches/ios18-public-sdk-xpc-main.patch` 原样抄出的 `#else` 分支：
 
 ```objc
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
@@ -532,14 +532,12 @@ if (!(rootj && rootj->xpc_bootstrapper)) {
             return;
         }
         // A listener yields connections and errors, nothing else, and an error means no connection
-        // will ever arrive. Report it and end instead of idling in dispatch_main.
+        // will ever arrive. Report it and end instead of idling in the main run loop.
         RELEASE_LOG_FAULT(IPC, "Exiting: listener received %{public}s instead of a connection", xpc_type_get_name(xpc_get_type(event)));
         exitProcess(EXIT_FAILURE);
     });
     xpc_connection_resume(listener);
-    // The bootstrap message initialises through WorkQueue::main().dispatchSync, which needs the
-    // main queue to be driven, so drain it instead of running the main run loop.
-    dispatch_main();
+    runXPCServiceMainRunLoop();
 #endif
 ```
 
@@ -563,12 +561,12 @@ if (!(rootj && rootj->xpc_bootstrapper)) {
 
 **这是静态结论，尚未在设备上验证。** M166 只做了 `git apply --check -v`，没有构建产物。构建后要在设备上验证的四条判据（`mach_msg_sent`/`recv` 从冻结状态开始增长、三款浏览器各测一轮渲染、失败日志的区分、无新崩溃）写在 `docs/ios16-all-18.3-xpc-endpoint-audit.md` 第五节末的「iOS 分支改成 listener 之后：机制与构建后的设备判据」一节。
 
-整段在上游同一文件里没有对应物：上游同一文件里 `xpc_connection_create` 出现次数为 0，只有 `xpc_main` 两行。`patches/ios18-public-sdk-xpc-main.patch` 的 `@@ -271,8 +269,54 @@` hunk 把这两行换成 `#if PLATFORM(MAC) || PLATFORM(MACCATALYST)` 分支加这段代码。按补丁的新行号，`#if` 在 `+272`、`#else` 在 `+275`、`#endif` 在 `+319`。
+整段在上游同一文件里没有对应物：上游同一文件里 `xpc_connection_create` 出现次数为 0，只有 `xpc_main` 两行。`patches/ios18-public-sdk-xpc-main.patch` 的 `@@ -274,3 +289,47 @@` hunk 把这两行换成 `#if PLATFORM(MAC) || PLATFORM(MACCATALYST)` 分支加这段代码。按补丁的新行号，`#if` 在 `+289`、`#else` 在 `+292`、`#endif` 在 `+334`。
 
 行号有两种口径，不能混着引：
 
-- **补丁文件自身的行号**：`#if` `:272`、`#else` `:275`、`#endif` `:319`。
-- **应用全套补丁后的树内行号**：工作流按文件名排序，`ios16-xpc-bootstrap-compat.patch` 先跑，它在 `XPCServiceEventHandler` 里插了约 50 行，都在这个 hunk 之前。M166 的 `git apply --check -v` 输出是「块 #4 成功应用于 319（偏移 50 行）」，即 hunk 起点落在树内 `:319`，`#else` 落在 `:325`、`#endif` 落在 `:369`。**这个树内行号是 M166 那次实测的偏移，重建时若前面的补丁变了，偏移也会变，读数以当次 `git apply --check -v` 为准。**
+- **补丁文件自身的行号**：`#if` `:289`、`#else` `:292`、`#endif` `:334`。
+- **应用全套补丁后的树内行号**：工作流按文件名排序，`ios16-xpc-bootstrap-compat.patch` 先跑，它在 `XPCServiceEventHandler` 里插了约 50 行，都在这个 hunk 之前。M166 的 `git apply --check -v` 输出是「块 #4 成功应用于 319（偏移 50 行）」，即 hunk 起点落在树内 `:319`，`#else` 落在 `:325`、`#endif` 落在 `:369`。**那一次读数是在 hunk 头还写着 `+269` 时取的，此后 `f21c874` 把 hunk 头改到 `+289`，三个数都要按新的 `git apply --check -v` 重取，不能由 `+289` 直接加 50 推出。**这个树内行号是 M166 那次实测的偏移，重建时若前面的补丁变了，偏移也会变，读数以当次 `git apply --check -v` 为准。**
 
 另有一处可以反过来验证 helper 不走 Mach 服务名这条路。**分上游与本仓库树两种口径，行号不能混用：三处差一行，一处相同。**
 
@@ -637,7 +635,7 @@ if (!strcmp(key, "LaunchDaemons")) {                                     // :38
 }
 ```
 
-**`LaunchDaemons` 键两个目录都扫，先 `basebin` 后 `Library`；`Paths` 键两个目录都追加。** 只放 `/var/jb/Library/LaunchDaemons` 的 plist **也会**被发现；`basebin` 只因先扫而在 label 重复时抢先生效。外层仓库根目录的 `hotspot-ipv4.md:135`（不是 `WebKitPlayground` 内的路径，内层从来没有这个文件）原句把发现机制写成「钩子在重启用户空间后从 `var/jb/basebin/LaunchDaemons` 发现任务」，与这里的源码冲突，已在该文件更正理由（保留其「补一份 basebin 镜像无害」的实践结论）。
+**`LaunchDaemons` 键两个目录都扫，先 `basebin` 后 `Library`；`Paths` 键两个目录都追加。** 只放 `/var/jb/Library/LaunchDaemons` 的 plist **也会**被发现；`basebin` 只因先扫而在 label 重复时抢先生效。外层仓库根目录的 `hotspot-ipv4.md:114`（不是 `WebKitPlayground` 内的路径，内层从来没有这个文件）原句把发现机制写成「钩子在重启用户空间后从 `var/jb/basebin/LaunchDaemons` 发现任务」，与这里的源码冲突，已在该文件更正理由（保留其「补一份 basebin 镜像无害」的实践结论）。
 
 注入进的是 launchd **自己的**配置字典（键是 plist 全路径），所以这些任务的 manager 是 `root_jobmgr`，即 **system 域**。9.2 已说明：`MachServices` 与 `Program` 都会被尊重，但建出来的是域内普通条目。
 
@@ -837,7 +835,7 @@ git show refs/tags/releases/Apple/Safari-18.3.1-iOS-18.3.2:Source/WebKit/Shared/
 
 ```sh
 # 9.3 本仓库补丁确实把这两行换成了 listener 分支，且没有留客户端连接
-grep -n -A3 '^@@ -271,8 +269,54 @@' WebKitPlayground/patches/ios18-public-sdk-xpc-main.patch
+grep -n -A3 '^@@ -274,3 +289,47 @@' WebKitPlayground/patches/ios18-public-sdk-xpc-main.patch
 grep -c 'xpc_connection_create(nullptr' WebKitPlayground/patches/ios18-public-sdk-xpc-main.patch   # 应为 0
 grep -c 'xpc_connection_create_listener\|xpc_connection_create_mach_service' WebKitPlayground/patches/ios18-public-sdk-xpc-main.patch   # 应为 4
 grep -n 'machServiceListenerFlag = 1' WebKitPlayground/patches/ios18-public-sdk-xpc-main.patch   # 应为 1 处，值为 1

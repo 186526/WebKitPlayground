@@ -30,6 +30,29 @@ against that document under docs/. Only those forms are resolved: a bare ``:NNN`
 and a citation outside docs/, are out of scope by design, because the first needs an antecedent the
 checker does not track and the second is another directory's own gate.
 
+A citation of a file inside this checkout is also checked when it names a patch under ``patches/``
+or ``dopamine-basebin/``, or a script under ``scripts/``. Those are the citations that drift
+silently: two edits to a patch moved every hunk below them and left forty citations in docs/
+pointing at comment blocks, and one script rewrite left eight citations pinned to a 515-line
+snapshot of a file that is now 1828 lines. Each is resolved against the file it names — the file
+must exist, the number or range must be inside it, and at least one line of the cited range must be
+non-blank — and a citation of a file the checkout does not hold fails naming that file.
+
+The cited landing line is not required to hold code, and the range is not required to be free of
+blank lines. A document that describes a patch's own explanatory comment cites that comment on
+purpose: ``ios16-whole-18.3-deployment-path.md`` cites ``0001-systemhook-set-search-paths.patch:86-89
+为注释``, so a rule that demanded code would reject a correct citation, and a range cited across a
+blank line inside a hunk would fail for no reason. Requiring one non-blank line is the strongest
+rule that neither rejects those citations nor passes one that lands on the blank line an edit left
+behind.
+
+Nothing outside this checkout is resolved, and a path there is skipped rather than failed. A
+``../``-prefixed path names the outer repository — ``../../webkit-install-runbook.md:880-896`` is
+declared there as a citation of a 1395-line file at commit ``7131280``, and the docs annotate each
+such number with that commit — and a bare ``AGENTS.md``, ``build-state.md`` or
+``webkit-install-runbook.md`` names that same outer tree. A gate that failed on a path it cannot
+read would be wrong on every run and impossible to fix from inside this repository.
+
   * the cited range lies inside the file and is not blank;
   * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,
     and at least one of those spans appears on the first line of the cited range.
@@ -540,6 +563,17 @@ LINE_TOKEN = re.compile(r":\d+(?:-\d+)?(?![\d])")
 # bare alternative from matching the ``basebin-build.yml`` inside ``.github/workflows/basebin-build.yml``.
 CITATION = re.compile(
     r"(?<![\w./-])((?:\.github/workflows/)?[A-Za-z0-9._-]+\.yml|README\.md|docs/[A-Za-z0-9._-]+\.md)"
+    r":(\d+)(?:-(\d+))?",
+    re.ASCII,
+)
+
+# A patch or a script inside this checkout, cited by its path from the repository root. The lookbehind
+# is what keeps a ``../``-prefixed citation out: the outer repository's files are not read here, and
+# the slash in front of the path is a path character, so ``../../webkit-install-runbook.md:113`` and
+# ``../patches/x.patch:9`` never match this expression at all.
+SOURCE_CITATION = re.compile(
+    r"(?<![\w./-])((?:patches|dopamine-basebin)/[A-Za-z0-9._-]+\.patch"
+    r"|scripts/[A-Za-z0-9._-]+\.[A-Za-z0-9]+)"
     r":(\d+)(?:-(\d+))?",
     re.ASCII,
 )
@@ -1131,6 +1165,59 @@ def read_targets(repo_root: Path, workflow_path: Path) -> dict[str, list[str]]:
     return targets
 
 
+def read_source_citation_documents(repo_root: Path) -> dict[str, list[str]]:
+    """Every markdown document under docs/ and the README, keyed by its repo-relative path.
+
+    The README is read too: it registers the checker suites and cites the scripts they guard, so a
+    stale script number there is the same drift a docs citation carries.
+    """
+    documents = read_citation_documents(repo_root)
+    readme = repo_root / README_PATH
+    if readme.is_file():
+        documents[README_PATH] = readme.read_text(encoding="utf-8").splitlines()
+    return documents
+
+
+def check_source_citations(
+    documents: dict[str, list[str]], repo_root: Path
+) -> list[str]:
+    """Reject a patch or script citation that is out of bounds or lands on blank lines.
+
+    A patch and a script are cited for what one of their lines says, and both drift without any
+    signal: two edits to a patch moved every hunk below them, and a script rewrite left eight
+    citations in docs/ pointing into a section it no longer has. Each citation is therefore resolved
+    against the file at run time. The contract is the bounds, the file's existence and one non-blank
+    line in the range — nothing about the content, because a document may describe a patch's or a
+    script's own comment as deliberately as it describes code, and no span in the citing clause is
+    required, because such prose usually names the construct in words rather than quoting it.
+
+    A path that names the outer repository is not read here: ``../``-prefixed spellings and the bare
+    ``AGENTS.md``, ``build-state.md`` and ``webkit-install-runbook.md`` are skipped rather than
+    failed, and ``SOURCE_CITATION`` never matches them, since the slash in front of a ``../`` path is
+    a path character the lookbehind rejects.
+    """
+    failures: list[str] = []
+    for doc, lines in documents.items():
+        for entries in paragraphs(lines):
+            text, offsets = paragraph_body(entries)
+            for match in SOURCE_CITATION.finditer(text):
+                key = match.group(1)
+                first = int(match.group(2))
+                last = int(match.group(3) or first)
+                where = f"{doc}:{line_of_offset(offsets, match.start())} cites {match.group(0)}"
+                path = repo_root / key
+                if not path.is_file():
+                    failures.append(f"{where}; this checkout holds no {key}, so the citation names no file")
+                    continue
+                target = path.read_text(encoding="utf-8").splitlines()
+                if first < 1 or last > len(target):
+                    failures.append(f"{where}; {key} has {len(target)} lines, so the range is out of bounds")
+                    continue
+                if not any(line.strip() for line in target[first - 1 : last]):
+                    failures.append(f"{where}; every line in the range is blank")
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Check that the workflow constructs the registration documents cite still exist."
@@ -1182,6 +1269,10 @@ def main() -> int:
             "citation",
             check_citations(read_citation_documents(args.repo_root), read_targets(args.repo_root, workflow_path)),
         ),
+        (
+            "source",
+            check_source_citations(read_source_citation_documents(args.repo_root), args.repo_root),
+        ),
     ):
         failures.extend(found)
         if not found:
@@ -1191,6 +1282,7 @@ def main() -> int:
                     "count": "ok   no registration section quotes an absolute step or run-block total",
                     "position": "ok   no registration section quotes a step position",
                     "citation": "ok   every workflow, README and docs citation in docs/ lands on the line it quotes",
+                    "source": "ok   every patch and script citation in docs/ and README.md is in bounds and non-blank",
                 }[label]
             )
 

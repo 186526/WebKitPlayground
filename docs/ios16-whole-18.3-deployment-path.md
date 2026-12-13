@@ -103,7 +103,7 @@ M64 的审计（`.tower/comms/inbox/20261125-survey-protocol-divergence-tower-su
 
 | # | 必要条件 | 仓库侧状态 | 设备侧状态 |
 | --- | --- | --- | --- |
-| 一 | 三个 framework 同代，且 UI 进程与每一个 helper 同代 | 已满足一半。`scripts/package-webkit-device-deb.sh:198-204` 的 `required_items` 把 `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework` 列为必需，缺一个就 `exit 1`；但「UI 与 helper 同时换」不由任何脚本保证 | 已满足一半。`/var/jb/Library/Frameworks` 下五个 framework 来自同一次构建（`WebKit` 50758784 字节、2026-11-24 18:06、`LC_BUILD_VERSION` 为 `platform=2 minos=16.1.0 sdk=18.5.0`；外层仓库 `build-state.md` 的「设备上没有 `strings`，也没有这一组诊断与启动工具」一节早前记的 50758752 是 07:39 的上一版，原文「两处二进制 `WebCore` 93318960 字节、`WebKit` 50758752 字节」）；但 UI 与 helper 从未同时换成 18.3，这正是 PAC 崩溃的成因；方向只能从 22:39 那批推定，且那批的覆盖目录内容与 helper 的 `WebKit` 路径都没有记录（见 1.1 节） |
+| 一 | 三个 framework 同代，且 UI 进程与每一个 helper 同代 | 已满足一半。`scripts/package-webkit-device-deb.sh:1145-1151` 的 `required_items` 把 `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework` 列为必需，缺一个就 `exit 1`；但「UI 与 helper 同时换」不由任何脚本保证 | 已满足一半。`/var/jb/Library/Frameworks` 下五个 framework 来自同一次构建（`WebKit` 50758784 字节、2026-11-24 18:06、`LC_BUILD_VERSION` 为 `platform=2 minos=16.1.0 sdk=18.5.0`；外层仓库 `build-state.md` 的「设备上没有 `strings`，也没有这一组诊断与启动工具」一节早前记的 50758752 是 07:39 的上一版，原文「两处二进制 `WebCore` 93318960 字节、`WebKit` 50758752 字节」）；但 UI 与 helper 从未同时换成 18.3，这正是 PAC 崩溃的成因；方向只能从 22:39 那批推定，且那批的覆盖目录内容与 helper 的 `WebKit` 路径都没有记录（见 1.1 节） |
 | 二 | 三个 framework 的路径唯一，不同时存在系统副本与 `/var/jb` 副本 | **未满足**。`install-webkit-override.sh` 的 `OVERRIDE_ROOT` 把第二份复制到 `/var/jb/Library/WebKitOverride`，与 `/var/jb/Library/Frameworks` 同时可被 dyld 选中 | **未满足**。系统的 `/System/Library/Frameworks` 与 `/var/jb/Library/Frameworks` 两份都在；`/var/jb/Library/WebKitOverride` 当前不存在 |
 | 三 | helper 拿到覆盖路径。途径只有两条：它自己的 `LC_DYLD_ENVIRONMENT`，或 `__XPC_DYLD_FRAMEWORK_PATH` 的转交 | `patches/ios18-public-sdk-xpc-main.patch` 的 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES` 给那五个 `.xpc` 写入了内嵌路径，第一项是 `WK_ROOTLESS_FRAMEWORKS_ROOT`（= `/var/jb/Library/WebKitOverride`），后备项是 `/var/jb/Library/Frameworks`；系统桩零条。basebin 的补丁里有四个变量（`0001-systemhook-set-search-paths.patch:100-103`），但设备上那份 `systemhook.dylib` 是 233520 字节的原版、里面 `DYLD_FRAMEWORK_PATH` 出现 0 次，所以**变量没有设上**；`__XPC_` 版本的转交行为无实现可查 | **不成立**（2026-11-25 实测）。两件事依次卡住：先是 `systemhook` 没设变量，再是 dyld 没被放行用磁盘副本（`gen/dyld` 974016，两个 override hook 为 0）。本轮 UI 进程的 `environment` 段落只有 `PATH`/`CFFIXED_USER_HOME`/`HOME`/`TMPDIR`，`lldb image list` 里三份 framework 全在 `/System`。读数见附录 B 的 B.1 与 B.7。「转交与内嵌谁优先」在变量设上之前无从谈起 |
 | 四 | launchd 能从该目录为 UI 进程解析出四个服务名 | 无代码可改，这是 launchd 的行为 | **未测**。它排在第三条之后：第三条今天不成立，所以即使取到端点读数也不能归因。另外这一行原先写的「`gui/501` 图形域未恢复，任何新读数都取不到」不成立——同日设备健康运行时 `gui/501` 也是 0 行（附录 B 的 B.5） |
@@ -457,13 +457,13 @@ grep 'possible path(DYLD_FRAMEWORK/LIBRARY_PATH)' "$L" | grep -E 'WebKit\.framew
 grep 'found:' "$L" | grep -E 'WebKit\.framework/WebKit"|WebCore\.framework/WebCore"'
 ```
 
-**预期：** 两串候选**并存**，但两串的字符串形态不同——桩自己的 `LC_DYLD_ENVIRONMENT` 给出 `/var/jb/Library/WebKitOverride` 与 `/var/jb/Library/Frameworks` 两个字面量目录（3.1 节）；basebin 的 `systemhook` 注入的纯名 `DYLD_FRAMEWORK_PATH` 给出**解析后的 preboot 绝对路径**，形如 `/private/preboot/<uuid>/.../procursus/Library/WebKitOverride`，**不是** `/var/jb` 字面量。`../../webkit-install-runbook.md:1007` 记的 2026-11-24 05:58Z 实测输出就是这个形态，该段写明「前缀是 preboot 真实路径而不是 `/var/jb`，这是正常的」，因为 `systemhook` 交付的是解析后的绝对路径，没有保留 `/var/jb` 这层软链。`systemhook` 挂在 spawn 上，`/var/jb` 下被 shell 直接执行的二进制同样在钩子范围内，所以这一串出现是正常结果，不是异常。**判据是 `found:` 的落点，不是哪一串出现。**
+**预期：** 两串候选**并存**，但两串的字符串形态不同——桩自己的 `LC_DYLD_ENVIRONMENT` 给出 `/var/jb/Library/WebKitOverride` 与 `/var/jb/Library/Frameworks` 两个字面量目录（3.1 节）；basebin 的 `systemhook` 注入的纯名 `DYLD_FRAMEWORK_PATH` 给出**解析后的 preboot 绝对路径**，形如 `/private/preboot/<uuid>/.../procursus/Library/WebKitOverride`，**不是** `/var/jb` 字面量。`../../webkit-install-runbook.md:1007`（提交 7131280 的版本）记的 2026-11-24 05:58Z 实测输出就是这个形态，该段写明「前缀是 preboot 真实路径而不是 `/var/jb`，这是正常的」，因为 `systemhook` 交付的是解析后的绝对路径，没有保留 `/var/jb` 这层软链。`systemhook` 挂在 spawn 上，`/var/jb` 下被 shell 直接执行的二进制同样在钩子范围内，所以这一串出现是正常结果，不是异常。**判据是 `found:` 的落点，不是哪一串出现。**
 
 ```sh
 grep 'found:' "$L" | grep -E 'WebKit\.framework/WebKit"'
 ```
 
-`found:` 落在哪一串，那个目录就是这次直接运行实际采用的。**不成立时：** 若一条 `possible path(DYLD_FRAMEWORK/LIBRARY_PATH)` 都没有，先确认 `DYLD_PRINT_SEARCHING` 是否被 dyld 的允许列表挡住（`DYLD_PRINT_SEARCHING=1 /var/jb/usr/bin/python3` 探 `NoSuchX` 是最小的对照，见 `../../webkit-install-runbook.md:988-1016` 的「第一步 (d-1)」），不要据此推断 helper 的行为。
+`found:` 落在哪一串，那个目录就是这次直接运行实际采用的。**不成立时：** 若一条 `possible path(DYLD_FRAMEWORK/LIBRARY_PATH)` 都没有，先确认 `DYLD_PRINT_SEARCHING` 是否被 dyld 的允许列表挡住（`DYLD_PRINT_SEARCHING=1 /var/jb/usr/bin/python3` 探 `NoSuchX` 是最小的对照，见 `../../webkit-install-runbook.md:988-1016`（提交 7131280 的版本）的「第一步 (d-1)」），不要据此推断 helper 的行为。
 
 **3d-2. 谁优先：3d-1 的那次运行已经回答了一半，先读它，再决定要不要另做一次。** `systemhook` 会给直接执行的二进制注入纯名 `DYLD_FRAMEWORK_PATH`（`dopamine-basebin/0001-systemhook-set-search-paths.patch:43` 用 `envbuf_variable_matches` 判定「已存在」），所以 3d-1 的日志里本来就有两串候选：桩内嵌的那串，与注入的那串。**`found:` 落在哪一串，就是 dyld 在「内嵌」与「环境变量」之间的实际选择**，不需要再手工注入。
 
@@ -521,7 +521,7 @@ ps -Ao pid,comm | grep -E 'WebKit\.WebContent' | grep -v grep
 
 **3d-3 的读法限制要写明。** helper 自己的 stderr 落在系统日志里，而这台设备没有可用的 `log` 命令（`log` 没有可执行文件，`command -v log` 命中 zsh 内建），所以拿不到 launched helper 的候选行，只能拿加载结果。因此 3d-3 判「哪一种来源最终胜出」，判不了「哪一个中间候选被跳过」。要拿后一半，得改 basebin 把 `DYLD_PRINT_TO_FILE` 也设进 spawn 环境，那超出本文范围。
 
-**还要确认开关没被关掉。** `DisableJBFrameworkPath` 为真时四个变量都不设（`dopamine-basebin/0001-systemhook-set-search-paths.patch:106-116`）。设备上没有 `plutil`（`../../webkit-install-runbook.md:1169`：`/var/jb/usr/bin/plutil` 与 `/usr/bin/plutil` 都不存在），用 `python3` 的 `plistlib` 读：
+**还要确认开关没被关掉。** `DisableJBFrameworkPath` 为真时四个变量都不设（`dopamine-basebin/0001-systemhook-set-search-paths.patch:106-116`）。设备上没有 `plutil`（`../../webkit-install-runbook.md:1169`（提交 7131280 的版本）：`/var/jb/usr/bin/plutil` 与 `/usr/bin/plutil` 都不存在），用 `python3` 的 `plistlib` 读：
 
 ```sh
 python3 - <<'PY'
@@ -537,7 +537,7 @@ except Exception as exc:
 PY
 ```
 
-**预期：** 输出 `config.plist absent -> search paths enabled by default`。这是当前设备的状态：该文件不存在（`../../webkit-install-runbook.md:1169`），开关取默认值即启用（同处原文：「在这个状态下开关处于默认值，即启用」）。**不成立时：** 若输出 `DisableJBFrameworkPath = True`，说明覆盖路径整层被关，先恢复再谈其余读数。
+**预期：** 输出 `config.plist absent -> search paths enabled by default`。这是当前设备的状态：该文件不存在（`../../webkit-install-runbook.md:1169`，提交 7131280 的版本），开关取默认值即启用（同处原文：「在这个状态下开关处于默认值，即启用」）。**不成立时：** 若输出 `DisableJBFrameworkPath = True`，说明覆盖路径整层被关，先恢复再谈其余读数。
 
 **若 3d-1 取不到候选行**（日志文件为空或没有 `possible path` 行），该缺口维持未测状态，不要用 `usedImages` 或 `vmSummary` 去替代这个判断。**本节三条全部待设备回网后执行。**
 
@@ -606,7 +606,7 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 ### 第 6 步：用页面渲染判断可用性，而不是用进程存活
 
-`../../AGENTS.md:586` 记录过一次「进程稳定 3 分钟、确认加载新引擎」但用户报白屏。判据只有一条：页面上真的出现内容。Safari、Chrome、微信三款各测一轮，比单看进程数可靠。
+`../../AGENTS.md:60` 把这条写成结论纪律第 1 条 ——「进程活着」不等于「页面能渲染」，唯一标准是页面上真的出现了内容。Safari、Chrome、微信三款各测一轮，比单看进程数可靠。
 
 ---
 
@@ -627,21 +627,21 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 | 组 | 行号 | 内容 | 缺件时 |
 | --- | --- | --- | --- |
-| `required_items` | `:198-204` | `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework`、`libwebrtc.dylib` | `log_error` 后 `exit 1`（循环在 `:241-246`） |
-| `recommended_items` | `:206-215` | `libANGLE-shared.dylib`、`WebGPU.framework`、四个 `.xpc`（`WebContent`、`Networking`、`GPU`、`WebContent.CaptivePortal`），另有两个 `.xpc`（`WebContent.Crashy`、`WebContent.Development`） | `log_warn` 后继续（循环在 `:283-291`） |
-| `ondemand_items` | `:217-221` | `webpushd`、`adattributiond`、`com.apple.WebKit.WebAuthn.xpc` | `log_note` 后继续（循环在 `:293-300`） |
+| `required_items` | `:1145-1151` | `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework`、`libwebrtc.dylib` | `log_error` 后 `exit 1`（循环在 `:1189-1195`） |
+| `recommended_items` | `:1156-1166` | `libANGLE-shared.dylib`、`WebGPU.framework`、四个 `.xpc`（`WebContent`、`Networking`、`GPU`、`WebContent.CaptivePortal`），另有两个 `.xpc`（`WebContent.Crashy`、`WebContent.Development`） | `log_warn` 后继续（循环在 `:1238-1246`） |
+| `ondemand_items` | `:1168-1172` | `webpushd`、`adattributiond`、`com.apple.WebKit.WebAuthn.xpc` | `log_note` 后继续（循环在 `:1248-1256`） |
 
 **注意分组：五个 framework 不在同一个列表里。** `WebKit`、`WebCore`、`WebKitLegacy`、`JavaScriptCore` 是必需项，`WebGPU` 是推荐项。所以「五个 framework 都会被打进包」这句话只在 `WebGPU.framework` 确实存在于构建产物时成立；它缺失时脚本只警告，不中止。
 
 ### 5.3 顶层 `.xpc` 被搬进 `WebKit.framework/XPCServices`
 
-`:329-342` 做这件事。三种情况：
+`:1284-1297` 做这件事。三种情况：
 
-- `WebKit.framework/XPCServices/<name>` 已存在且是符号链接：删掉链接，把顶层那份移进去（`:335-337`）；
-- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`:338-340`）；
-- 该位置不存在：直接移入（`:341`）。
+- `WebKit.framework/XPCServices/<name>` 已存在且是符号链接：删掉链接，把顶层那份移进去（`:1290-1291`）；
+- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`:1293-1294`）；
+- 该位置不存在：直接移入（`:1296`）。
 
-`:329` 的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 `:155` 的 `PREFIX="/var/jb"` 与 `:168` 的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
+`:1284` 的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 `:296` 的 `PREFIX="/var/jb"` 与 `:309` 的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
 
 ### 5.4 这个 deb 装上之后能避开哪一条
 
@@ -682,7 +682,7 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 - `launchctl print gui/501` 为 0 行、`exit=125`（加 `sudo` 一样）；`launchctl print user/501` 为 2135 行、`active count = 573`；`launchctl print user/501/com.apple.SpringBoard` 为 `state = running`。2026-11-25 20:41 CST 复核。**这一条不能用来判断设备是否健康**：同日另一轮实测（附录 B 的 B.5）在设备正常运行时（Safari pid 622、Chrome pid 626、23 个 WebKit helper）也读到 `gui/501` 为 0 行、`launchctl print system` 的域列表里只有 `user/501`。图形会话落在这台设备的 `user/501` 域。**本文第 0 步与 2.4 节里「`gui/501` 为空则任何应用都无法启动」这句因此不成立**；那两处已在本文改写（第 0 步改成以 `user/501` 的 SpringBoard job 为门，2.4 节加了三种情形的次序，见 B.5），`docs/ios16-launchd-xpc-resolution-gap.md` 的同一处更正属另一组改动。
 - `/var/jb/Library/WebKitOverride` 不存在。
 - `/var/jb` 是 `/private/preboot/1365146172213F87EA86B1C2E2A9BD3EAD711C77755E01EE22DEC1CDCC29B90C60C18A22DDD057613BBD33717E603CEB/dopamine-ML13U0/procursus` 的符号链接。
-- `/usr/lib/dyld` 指向同一 preboot 目录下的 `basebin/gen/dyld`。2026-11-25 20:41 CST 复核为 **974016 字节**、`sha256 486620f0c5ce26e602f0155412375d9c9d564f10b014fee2c369cd58e55751ba`、`Nov 25 10:37`。basebin 层的判据是 runbook 第五阶段判定 (b)：逐字节数四个完整 `_MACHOMERGER_HOOK_*` 符号名（`dlopen_from`、`isOverridablePath`、`isAlwaysOverridablePath`、`__fcntl`）的出现次数，读数依次写成四列，不用正则、也不数裸字符串（`../../webkit-install-runbook.md:864-878`）。`gen/dyld` 与设备上的 `dyldhook_merge.arm64e.iOS16-17.dylib`（74352 字节）都是 `1 0 0 1`，两个覆盖用的 hook 不在；`basebin.tar` 里那份补丁版 hook dylib（75952 字节）是 `1 1 1 1`。所以 basebin 层当前**未**部署。第 2、3 位才是可区分处：裸串 `isOverridablePath` 在 `gen/dyld` 里本来就出现 1 次，来自 dyld 自己的导出符号；`MACHOMERGER` 出现 38 次，全部来自原生两个 hook 的符号、trampoline 与 orig；数这两个量恒得 1 与 38，与补丁无关。另外 `isAlwaysOverridablePath` 的前缀是 `_ZN5` 不是 `_ZNK5`，直接拿带 `_ZNK5` 的完整串匹配会把补丁版也数成 0。早先记的 974608 字节那一版已不在设备上，`dyld.old` 也不在了。**这两个字节数在 `../../webkit-install-runbook.md:113-114` 的表里含义相反，读任何一处之前先对一遍**：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」，`974608` =「已合入两个新 hook」。附录 A 原先那条 974608 记录的旁证（两个 hook 计数为 `1`）与今天用的是同一个数法，差别在文件，见 B.1 末段。
+- `/usr/lib/dyld` 指向同一 preboot 目录下的 `basebin/gen/dyld`。2026-11-25 20:41 CST 复核为 **974016 字节**、`sha256 486620f0c5ce26e602f0155412375d9c9d564f10b014fee2c369cd58e55751ba`、`Nov 25 10:37`。basebin 层的判据是 runbook 第五阶段判定 (b)：逐字节数四个完整 `_MACHOMERGER_HOOK_*` 符号名（`dlopen_from`、`isOverridablePath`、`isAlwaysOverridablePath`、`__fcntl`）的出现次数，读数依次写成四列，不用正则、也不数裸字符串（`../../webkit-install-runbook.md:864-878`，提交 7131280 的版本）。`gen/dyld` 与设备上的 `dyldhook_merge.arm64e.iOS16-17.dylib`（74352 字节）都是 `1 0 0 1`，两个覆盖用的 hook 不在；`basebin.tar` 里那份补丁版 hook dylib（75952 字节）是 `1 1 1 1`。所以 basebin 层当前**未**部署。第 2、3 位才是可区分处：裸串 `isOverridablePath` 在 `gen/dyld` 里本来就出现 1 次，来自 dyld 自己的导出符号；`MACHOMERGER` 出现 38 次，全部来自原生两个 hook 的符号、trampoline 与 orig；数这两个量恒得 1 与 38，与补丁无关。另外 `isAlwaysOverridablePath` 的前缀是 `_ZN5` 不是 `_ZNK5`，直接拿带 `_ZNK5` 的完整串匹配会把补丁版也数成 0。早先记的 974608 字节那一版已不在设备上，`dyld.old` 也不在了。**这两个字节数在 `../../webkit-install-runbook.md:113-114`（提交 7131280 的版本）的表里含义相反，读任何一处之前先对一遍**：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」，`974608` =「已合入两个新 hook」。附录 A 原先那条 974608 记录的旁证（两个 hook 计数为 `1`）与今天用的是同一个数法，差别在文件，见 B.1 末段。
 - `/var/jb/Library/Frameworks` 含 `AltList.framework`、`CydiaSubstrate.framework`、`JavaScriptCore.framework`、`WebCore.framework`、`WebGPU.framework`、`WebKit.framework`、`WebKitLegacy.framework`、`adattributiond`、`webpushd`。
 - `ps -Ao comm` 里有 3 个 WebKit helper（70750、70751、70753），`ppid` 全为 1，全部来自 `/System/Library/Frameworks/WebKit.framework/XPCServices/...`，没有宿主进程。
 - 对 70753 跑 `lldb image list -o -f`：`[86] /System/Library/Frameworks/WebKit.framework/WebKit`、`[113] /System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore`、`[115] /System/Library/PrivateFrameworks/WebCore.framework/WebCore`。
@@ -704,15 +704,15 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 | 读数 | 值 | 出处与判据 |
 | --- | --- | --- |
-| `/var/jb/basebin/gen/dyld` 字节数 | **974016** | `../../webkit-install-runbook.md:113` 的表：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」；`:114` 的 `974608` 才是更新后的值 |
-| `gen/dyld` 里判定 (b) 的四个计数 | **`1 0 0 1`** | 命令在 `../../webkit-install-runbook.md:880-896` 判定 (b)：逐字节数四个完整符号名的出现次数，**不用正则、也不数裸字符串**（同文件 `:882`）。token 过滤是另一种读法，命令在 `../../AGENTS.md:272-283`，两种数法给同一组四位计数。**第 2、3 位为 0 即判据**：`isOverridablePath` 与 `isAlwaysOverridablePath` 这两个新 hook 不在。文件里并非没有 `_MACHOMERGER_HOOK__` 符号，原带的 `dlopen_from` 与 `__fcntl` 各一个仍在，见下面第 2 个陷阱 |
-| 会被合进 `gen/dyld` 的那个 hook dylib | `/var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib` **74352** 字节，同一判据 `1 0 0 1` | 这是**原版**那份；`basebin.tar` 里打补丁的那份是 **75952** 字节、判据 `1 1 1 1`。两个字节数与 `../../webkit-install-runbook.md:917-922` 的表逐字一致（`75952` =「打过补丁」，`74352` =「装机原样」） |
-| `/var/jb/basebin/systemhook.dylib` 字节数 | **233520** | `../../webkit-install-runbook.md:1155-1159` 的表：`233520` =「旧，搜索路径这一半未生效」；`:1158` 的 `234336` 才是打上补丁的那份 |
-| 同一文件里六个字符串的计数 | **`0 0 0 0 0 2`** | 命令在 `../../webkit-install-runbook.md:1142-1148`，判据在 `:1155-1159`（旧那份四个变量计数为 `0 0 0 0`）。末尾那个 `2` 是 `DYLD_INSERT_LIBRARIES`，原版就有 |
+| `/var/jb/basebin/gen/dyld` 字节数 | **974016** | `../../webkit-install-runbook.md:113`（提交 7131280 的版本）的表：`974016` =「只有 Dopamine 原带的两个 hook，basebin 层未更新」；`:114` 的 `974608` 才是更新后的值 |
+| `gen/dyld` 里判定 (b) 的四个计数 | **`1 0 0 1`** | 命令在 `../../webkit-install-runbook.md:880-896`（提交 7131280 的版本）判定 (b)：逐字节数四个完整符号名的出现次数，**不用正则、也不数裸字符串**（同文件 `:882`）。token 过滤是另一种读法，命令在 `../../build-state.md`（第八轮 §6 的四元组计数脚本），两种数法给同一组四位计数。**第 2、3 位为 0 即判据**：`isOverridablePath` 与 `isAlwaysOverridablePath` 这两个新 hook 不在。文件里并非没有 `_MACHOMERGER_HOOK__` 符号，原带的 `dlopen_from` 与 `__fcntl` 各一个仍在，见下面第 2 个陷阱 |
+| 会被合进 `gen/dyld` 的那个 hook dylib | `/var/jb/basebin/dyldhook_merge.arm64e.iOS16-17.dylib` **74352** 字节，同一判据 `1 0 0 1` | 这是**原版**那份；`basebin.tar` 里打补丁的那份是 **75952** 字节、判据 `1 1 1 1`。两个字节数与 `../../webkit-install-runbook.md:917-922`（提交 7131280 的版本）的表逐字一致（`75952` =「打过补丁」，`74352` =「装机原样」） |
+| `/var/jb/basebin/systemhook.dylib` 字节数 | **233520** | `../../webkit-install-runbook.md:1155-1159`（提交 7131280 的版本）的表：`233520` =「旧，搜索路径这一半未生效」；`:1158` 的 `234336` 才是打上补丁的那份 |
+| 同一文件里六个字符串的计数 | **`0 0 0 0 0 2`** | 命令在 `../../webkit-install-runbook.md:1142-1148`（提交 7131280 的版本），判据在 `:1155-1159`（旧那份四个变量计数为 `0 0 0 0`）。末尾那个 `2` 是 `DYLD_INSERT_LIBRARIES`，原版就有 |
 
 **四个陷阱，写在这里避免下一轮重复踩。**
 
-1. **判定 (b) 的数法用精确符号名，不用正则、也不数裸子串。** `1 0 0 1` 是逐字节数四个完整 `_MACHOMERGER_HOOK_*` 符号名的出现次数得到的结果（`../../webkit-install-runbook.md:880-896`）。裸子串 `isOverridablePath` 的计数是另一回事，设备上是 `7 1 1 2`（`dlopen_from 7`、`isOverridablePath 1`、`isAlwaysOverridablePath 1`、`__fcntl 2`），那个数在任何一份 dyld 上都不为零，不能当判据。`../../webkit-install-runbook.md:882`（判定 (b) 开头「不用正则、也不数裸字符串」）已写明这一点。
+1. **判定 (b) 的数法用精确符号名，不用正则、也不数裸子串。** `1 0 0 1` 是逐字节数四个完整 `_MACHOMERGER_HOOK_*` 符号名的出现次数得到的结果（`../../webkit-install-runbook.md:880-896`，提交 7131280 的版本）。裸子串 `isOverridablePath` 的计数是另一回事，设备上是 `7 1 1 2`（`dlopen_from 7`、`isOverridablePath 1`、`isAlwaysOverridablePath 1`、`__fcntl 2`），那个数在任何一份 dyld 上都不为零，不能当判据。`../../webkit-install-runbook.md:882`（判定 (b) 开头「不用正则、也不数裸字符串」，提交 7131280 的版本）已写明这一点。
 2. **「`gen/dyld` 里有几个 `_MACHOMERGER_HOOK__` 符号」不是判据。** 它有 **2** 个，分别是原带的 `dlopen_from` 与 `__fcntl` 各一个。为零的不是全部符号，而是**两个 override hook** 这两个名字——这正是判定 (b) 第 2、3 位的含义。
 3. **不要用 `MACHOMERGER` 的出现次数当判据。** `gen/dyld` 里它出现 **38** 次，全部是原带的 `dlopen_from` 与 `__fcntl` 两组 hook 及其 trampoline/orig 符号。
 4. **也不要用 mtime 推断「刚装过所以补丁在」。** 今天 `gen/` 与 `gen/dyld` 的 mtime 都是当天的 10:37（`Nov 3 01:04` 是原生安装时间），而内容仍是原版。
@@ -826,7 +826,7 @@ lldb -b -o "process attach --pid 2628" -o "image list -o -f" -o detach -o quit 2
 
 ### B.9 使路线 B 往前走的最小改动清单（按下单顺序）
 
-1. 重装带两个新 hook 的 basebin，让 `gen/dyld` 变成 974608、判定 (b) 从 `1 0 0 1` 变成 `1 1 1 1`、`dyldhook_merge.arm64e.iOS16-17.dylib` 变成 75952 字节且同一判据变成 `1 1 1 1`、`systemhook.dylib` 变成 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`（字节数表在 `../../webkit-install-runbook.md:113-114`；判定 (b) 的四个精确符号计数在 `../../AGENTS.md:272-283`，两行对照表在 `:917-922`；`systemhook` 的两行表在 `:1155-1159`，计数写法以同文件 `:1163` 为准，那里已说明 `4 2 4 2 4 2` 是子串计数、真值是 `2 2 2 2`）。**这段从前写把 runbook 当作 `4 2 4 2 4 2` 的出处，那是错的**：runbook `:1163` 已把该值记为「当时按子串计的读数」，整条 entry 的真值写在同一处。**不要用裸子串 `7 1 1 2` 或 `MACHOMERGER` 的出现次数当判据**，理由见 B.1 的四个陷阱。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。** 命令是 `jbctl update basebin`，它会触发 `reboot3(RB2_USERREBOOT)`，屏幕上所有应用退出。回退方式是拿 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑一次同一条命令；`.safe_mode` 只停注入，挡不住已经替换的 `gen/dyld`。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。
+1. 重装带两个新 hook 的 basebin，让 `gen/dyld` 变成 974608、判定 (b) 从 `1 0 0 1` 变成 `1 1 1 1`、`dyldhook_merge.arm64e.iOS16-17.dylib` 变成 75952 字节且同一判据变成 `1 1 1 1`、`systemhook.dylib` 变成 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`（字节数表在 `../../webkit-install-runbook.md:113-114`（提交 7131280 的版本）；判定 (b) 的四个精确符号计数在 `../../build-state.md`（第八轮 §6 的四元组计数脚本），两行对照表在 `:917-922`；`systemhook` 的两行表在 `:1155-1159`，计数写法以同文件 `:1163` 为准，那里已说明 `4 2 4 2 4 2` 是子串计数、真值是 `2 2 2 2`）。**这段从前写把 runbook 当作 `4 2 4 2 4 2` 的出处，那是错的**：runbook `:1163` 已把该值记为「当时按子串计的读数」，整条 entry 的真值写在同一处。**不要用裸子串 `7 1 1 2` 或 `MACHOMERGER` 的出现次数当判据**，理由见 B.1 的四个陷阱。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。** 命令是 `jbctl update basebin`，它会触发 `reboot3(RB2_USERREBOOT)`，屏幕上所有应用退出。回退方式是拿 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑一次同一条命令；`.safe_mode` 只停注入，挡不住已经替换的 `gen/dyld`。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。
 2. 重测 UI 进程的 `environment` 段落与 `lldb image list`（第四节的第 4 步），确认 `DYLD_FRAMEWORK_PATH` 出现且三份 framework 的前缀含 `WebKitOverride`。
 3. 只有前两步通过后才执行第 5 步，用 B.3 的正确启动命令、B.4 的去重计数口径判 launchd 解析不解析。
 
