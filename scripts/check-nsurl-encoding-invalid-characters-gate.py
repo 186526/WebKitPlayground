@@ -29,8 +29,9 @@ a way for the 16.1 build to send the missing selector:
     block to keep both arms: the #if arm sends an encodingInvalidCharacters: initializer and the
     #else arm sends one that does not. A consumer that lost its #else arm would have no initializer
     at all for the macro's off value, so a header that gates the macro correctly would be reported
-    safe while the 16.1 build failed to compile the one arm it has. No sibling checker reads a
-    consumer file, which is why this assertion is here.
+    safe while the 16.1 build failed to compile the one arm it has. Sibling checkers read consumer
+    files only to test what surrounds a send; requiring both arms is a different test, which is why
+    this assertion is here.
 
 The seam is the macro rather than the one send site: the send sits in a shared pasteboard helper, the
 #else arm is the 16.1 shape, and the next pasteboard reader added upstream inherits the macro's
