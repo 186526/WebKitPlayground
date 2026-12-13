@@ -361,20 +361,20 @@ rc=3
 
 | 位置 | 内容 |
 | --- | --- |
-| `:641-642` | 两个标志 `ref_needs_coregraphics_gate=0`、`ref_needs_coregraphics_spi_allowlist=0` |
-| `:944-988` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
-| `:1273-1274` | 两行回显，与其余 `ref_*` 标志放在一起 |
-| `:1469` 与 `:1483` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
-| `:1867-1882` 与 `:1914-1921` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
+| `:643-644` | 两个标志 `ref_needs_coregraphics_gate=0`、`ref_needs_coregraphics_spi_allowlist=0` |
+| `:947-990` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
+| `:1323-1324` | 两行回显，与其余 `ref_*` 标志放在一起 |
+| `:1519` 与 `:1533` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
+| `:1959-1974` 与 `:2020-2027` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
 
 两个独立步骤：
 
 | 行号 | 标题 | 步骤下标（1 起算） |
 | --- | --- | --- |
-| `:2369` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 31 |
-| `:2391` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 32 |
+| `:2527` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 33 |
+| `:2549` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 34 |
 
-两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释。整个文件现在 46 个步骤、41 个 `run:` 块；本文档的两个步骤各带一个 `run:` 块，合入前 main 是 44 个步骤、39 个 `run:` 块。
+两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释。整个文件现在 48 个步骤、43 个 `run:` 块；本文档的两个步骤各带一个 `run:` 块，合入前 main 是 46 个步骤、41 个 `run:` 块。
 
 ## 12. 没有执行的部分
 
