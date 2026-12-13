@@ -150,6 +150,17 @@ jobs:
           unset SDKROOT
           bash tools/idevice-webkit/tests/run.sh 2>&1 | tee "$LOGS/tests.txt"
 
+      - name: Hold each slice check to its own failure
+        run: |
+          set -euo pipefail
+          # tests/run.sh reads the arm64 slice with llvm-objdump and llvm-nm, and
+          # each check used to print a pass when its tool failed. This suite
+          # makes the tool absent, makes it fail, and hands the readers a file
+          # they cannot open, and requires each to fail with its own message.
+          # The shim above is what the absent-tool case removes.
+          python3 tools/idevice-webkit/tests/test-slice-checks.py 2>&1 |
+            tee "$LOGS/slice-checks.txt"
+
       - name: Build the arm64e slice with Apple ld
         run: |
           set -euo pipefail

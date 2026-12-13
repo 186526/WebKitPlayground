@@ -13,7 +13,8 @@ against the two dyld variants produced here.
     verify-padding.py /usr/lib /usr/bin /System/Library/Frameworks ...
 
 Prints a count of signatures that match, and every mismatch with its own
-numbers. Exits 1 when any signature violates the rule.
+numbers. Exits 1 when any signature violates the rule, and 2 when no signature
+was read at all, because a root that held none leaves the rule unchecked.
 """
 import glob
 import os
@@ -72,6 +73,13 @@ def main(argv):
     for path, datasize, blob_length, slack, predicted in mismatches:
         print("  %s datasize=%d superblob=%d slack=%d predicted=%d"
               % (path, datasize, blob_length, slack, predicted))
+    # A root that holds no signature, or none the reader can open, leaves the
+    # rule unchecked. Reporting 0 violations for it would claim the rule holds
+    # on a sample of nothing, which is what the 806-file reading is not.
+    if total == 0:
+        print("verify-padding: no signature was read from %s, so the rule was not checked"
+              % ", ".join(roots), file=sys.stderr)
+        return 2
     return 0 if not mismatches else 1
 
 

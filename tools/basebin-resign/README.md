@@ -168,10 +168,14 @@ writes under `/var/jb/basebin`.
   `mov x0,#0xff; ret` over `getAMFI` and `DOPA<version>\0` over `LC_UUID`.
 - `inspect-signature.py` — dump `LC_CODE_SIGNATURE`, superblob slots and
   CodeDirectory fields; `--compare a b` diffs two files field by field.
-- `reproduce.sh` — the four-step recipe for any hook dylib.
-- `matrix.sh` — the identifier/preserve table above.
+- `reproduce.sh` — the four-step recipe for any hook dylib. It prints one row per
+  hook and exits 1 when any hook's steps failed, with the count of failed hooks.
+- `matrix.sh` — the identifier/preserve table above. A row whose signing failed
+  prints no fields, and the script exits 1 with the count of failed rows.
 - `verify-padding.py` — check `datasize = align16(superblob + 18000)` against
-  arbitrarily many signed files; exits 1 on any violation.
+  arbitrarily many signed files. It exits 1 on any violation, and 2 when it read
+  no signature at all: a root that held none, or one that does not exist, would
+  otherwise report 0 violations and read as the rule holding on an empty sample.
 
 ## Not verified
 

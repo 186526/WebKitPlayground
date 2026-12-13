@@ -24,6 +24,7 @@ work="$1"
 shift
 orig="$1"
 shift
+failed=0
 
 mkdir -p "$work"
 cp "$orig" "$work/dyld.orig"
@@ -50,5 +51,9 @@ run_one() {
 }
 
 for hook in "$@"; do
-	run_one "$hook"
+	run_one "$hook" || failed=$((failed + 1))
 done
+if [ "$failed" -gt 0 ]; then
+	echo "$failed of $# hooks failed; the rows above are not a measurement"
+	exit 1
+fi

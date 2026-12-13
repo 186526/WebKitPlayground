@@ -223,15 +223,17 @@ and prints `the arm64e slice carries cpusubtype 0x80000002, chained fixups and
 __init_offsets pass`. The arm64e slice is optional there, because building it
 takes the device; `package-deb.sh` is where its absence stops a release.
 
-`build.sh` runs the same four checks on the slice it just linked, through
-`check-slice.py` rather than `llvm-objdump`/`llvm-nm`: the device that links the
-arm64e slice has neither, only `llvm-otool-16` and `llvm-nm-16`. `check-slice.py`
-parses the Mach-O itself, so the arm64e path can run where the arm64 path's
-`llvm-objdump` checks cannot. The `-fixup_chains` flag is what the arm64e link
-has to be given: the device's own ld64 writes `LC_DYLD_INFO_ONLY` and
-`__mod_init_func` for this image without it, and `LC_DYLD_CHAINED_FIXUPS` with
-`__init_offsets` when it is passed. `check-slice.py` is what makes the two
-outcomes distinguishable in a build, and it is red on the flagless slice.
+The slice checks read their answers with `llvm-objdump` and `llvm-nm`, and each
+one states which of three things happened: the tool is absent, the tool failed,
+or the slice carries the defect. `run.sh` stops before the first check when
+either tool is missing, and prints `missing tool: llvm-objdump llvm-nm` with the
+reason that none of the checks ran; a tool that is present and fails on the
+slice is reported as `llvm-objdump --macho -h failed on <slice>`, with its own
+output, rather than as a missing `__init_offsets`. That inversion is what the
+script used to have: `! llvm-objdump ... | grep -q __init_offsets` turns a
+failing tool into "the constructor is not in __init_offsets". `SLICE` names the
+slice these checks read, and `tests/test-slice-checks.py` points it at fixtures
+to hold each failure to its own message.
 
 The last check reads the disassembly of `_write_file` out of the same slice
 and fails if the function assigns `w2` before its call to `open`. Darwin's
@@ -240,7 +242,30 @@ declaration makes the compiler put it in `w2` instead, where the device's `open`
 never looks. That is what left the reports at modes the code never asked for,
 `0504` for the test process and `0740` for the six values tried on the device,
 and stopped the stage clock at 1 because the owner could not write again. The check is on the
-linked slice rather than on the source, so a stale `build/` is caught too.
+linked slice rather than on the source, so a stale `build/` is caught too. An
+empty body fails the check: a disassembly that returned nothing, and a slice
+whose `_write_file` was inlined or renamed, are both reads that saw no
+instruction, and only a body that was read and holds no `mov w2,` passes.
+
+`build.sh` runs the same four checks on the slice it just linked, through
+`check-slice.py` rather than `llvm-objdump`/`llvm-nm`: the device that links the
+arm64e slice has neither, only `llvm-otool-16` and `llvm-nm-16`. `check-slice.py`
+parses the Mach-O itself, so the arm64e path can run where the arm64 path's
+`llvm-objdump` checks cannot. The `-fixup_chains` flag is what the arm64e link
+has to be given: the device's own ld64 writes `LC_DYLD_INFO_ONLY` and
+`__mod_init_func` for this image without it, and `LC_DYLD_CHAINED_FIXUPS` with
+`__init_offsets` when it is passed. `check-slice.py` is what makes the two
+outcomes distinguishable in a build, and it is red on the flagless slice. It
+exits with its own message rather than a traceback when it cannot read the file
+at all, and so does `sign-adhoc.py`.
+
+`build.sh` reads `_write_file`'s disassembly only where `llvm-objdump` and its
+`--macho` option exist. Where they do not, which is the device that links the
+arm64e slice, it prints `skip: no Mach-O disassembler here, so the _write_file
+check did not run` and builds. A disassembly that came back empty is a failure
+there too, for the reason the same read fails in `run.sh`. `run.sh` does not
+skip: the host that builds the arm64 slice carries the tool, and CI links it
+into a shim directory, so a run without it stops before the slice checks.
 
 `file_writer_test.c` covers the same function from the other side and doubles
 as the type guard. It renames `open`, `fchmod`, `close` and `write` to recorders
