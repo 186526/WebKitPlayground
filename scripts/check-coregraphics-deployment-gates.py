@@ -78,6 +78,12 @@ Usage:
   #         neither block (SKIP)
   # exit 1: a block evaluates the wrong way at a deployment target, or a block cannot be read
 
+  scripts/check-coregraphics-deployment-gates.py --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+    --macro HAVE_CGSTYLE_COLORMATRIX_BLUR
+  # exit 0: the named block answers 0 below iOS 17 and 1 from 17.0 on all 12 cases
+  # exit 1: it evaluates the wrong way at a deployment target, it cannot be read, the header does
+  #         not define the named macro, or the name is not one of MACROS
+
   scripts/check-coregraphics-deployment-gates.py --needs-gate \
     --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
   # exit 0: the ref needs the patches
@@ -101,6 +107,12 @@ Usage:
 --needs-allowlist exists for the workflow's pre-apply gate, the way --needs-gate does: the skip is
 not decided by that answer alone, and the plain run after the patch is applied is what proves it
 landed.
+
+--macro narrows a plain run to the one MACROS entry it names, because the two macro patches sit at
+sorted positions 7 and 12: when the first lands, the second block still carries the 626 clause, and
+a run over both blocks would fail on the block that patch has not written yet. A named block the
+header does not define is an error rather than a skip, since the run only happens after that patch
+applied.
 
 A header carrying neither block prints SKIP and exits 0: a ref that predates both macros has nothing
 to gate, so the patches cannot apply and the workflow skips them. The 18.3.1 tree is not that case --
@@ -551,6 +563,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="decide whether an unpatched tree needs the allowlist patch, for the workflow's precheck",
     )
+    parser.add_argument(
+        "--macro",
+        help="restrict a plain --platform-have run to this one macro",
+    )
     args = parser.parse_args(argv)
 
     allowlist_mode = args.webcore_toml is not None or args.webkit_toml is not None
@@ -562,6 +578,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--needs-allowlist reads --webcore-toml and --webkit-toml")
     if allowlist_mode and (args.webcore_toml is None or args.webkit_toml is None):
         parser.error("--needs-allowlist and the plain allowlist run read both --webcore-toml and --webkit-toml")
+    if args.macro is not None:
+        if allowlist_mode:
+            parser.error("--macro reads --platform-have")
+        if args.needs_gate:
+            parser.error("--macro narrows a plain run, not --needs-gate")
+        if args.macro not in {macro for macro, _ in MACROS}:
+            raise SystemExit(
+                f"Error: unknown macro {args.macro}; expected one of "
+                + ", ".join(macro for macro, _ in MACROS)
+            )
 
     if allowlist_mode:
         webcore, webkit = args.webcore_toml, args.webkit_toml
@@ -588,12 +614,15 @@ def main(argv: list[str] | None = None) -> int:
     blocks = {
         macro: extract_block(args.platform_have, macro, require_guard)
         for macro, require_guard in MACROS
+        if args.macro is None or macro == args.macro
     }
 
     if args.needs_gate:
         return needs_gate(blocks, clang)
 
     if all(block is None for block in blocks.values()):
+        if args.macro is not None:
+            raise SystemExit(f"Error: {args.platform_have} does not define {args.macro}")
         print(f"SKIP: {args.platform_have} defines neither macro, so there is no arm to select")
         print("\nResult: PASS (skipped)")
         return 0

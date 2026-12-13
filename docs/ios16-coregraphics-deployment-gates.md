@@ -63,7 +63,7 @@ grep -rn "CGSTYLE_COLORMATRIX_BLUR" Source/
 grep -rn "COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT" Source/
 ```
 
-`CGSTYLE_COLORMATRIX_BLUR` 共 9 处：`PlatformHave.h:1402` 是唯一的 `#define`，其余八处是 `HAVE()` 使用，分布在 `CoreGraphicsSPI.h:283`、`:302`、`:506`，`GraphicsContextCG.cpp:1153`、`:1194`、`:1202`，`GraphicsContextCG.h:164`，`FEColorMatrix.cpp:155`，`FEGaussianBlur.cpp:178`（`WebCore` 的 `FEGaussianBlur` 那一处还要求 `HAVE(CGSTYLE_FIXES_DROP_SHADOW_BLUR)` 同时成立）。`COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT` 只有 `PlatformHave.h:1561` 的 `!defined` 判断与 `:1562` 的定义，加上三个使用点：`CoreGraphicsSPI.h:55`、`PDFKitSPI.h:94`、`UnifiedPDFPlugin.mm:2084`。
+`CGSTYLE_COLORMATRIX_BLUR` 共 10 处：`PlatformHave.h:1402` 是唯一的 `#define`，其余九处是 `HAVE()` 使用，分布在 `CoreGraphicsSPI.h:283`、`:302`、`:506`，`GraphicsContextCG.cpp:1153`、`:1194`、`:1202`，`GraphicsContextCG.h:164`，`FEColorMatrix.cpp:155`，`FEGaussianBlur.cpp:178`（`WebCore` 的 `FEGaussianBlur` 那一处还要求 `HAVE(CGSTYLE_FIXES_DROP_SHADOW_BLUR)` 同时成立）。其中 `GraphicsContextCG.cpp:1202` 是 `setCGStyle` 里 `WTF::switchOn(*style, ...)` 的 `GraphicsColorMatrix` 分支。`COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT` 只有 `PlatformHave.h:1561` 的 `!defined` 判断与 `:1562` 的定义，加上三个使用点：`CoreGraphicsSPI.h:55`、`PDFKitSPI.h:94`、`UnifiedPDFPlugin.mm:2084`。
 
 ## 2. 两个宏关掉的调用链
 
@@ -201,6 +201,8 @@ $ git status --porcelain
 
 PDF 块额外要求保留 `!defined(HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT)` 守卫；颜色矩阵块不要求，因为 18.3.1 本来就没有那个守卫，在 626 上强求会让补丁抄来的 18.3.1 块通不过。
 
+`--macro` 把普通模式收窄到 `MACROS` 里被点名的那一个块。工作流按补丁名分别复检就是因为这个参数：两个宏补丁在排序里位于第 7、12 位，第 7 位应用时 PDF 块还是 626 的 `PLATFORM(COCOA)`，一次评估两块会在还没写的那一块上失败。收窄之后仍然把该块的 12 组用例全部走一遍。点名一个头文件里不存在的宏是错误而不是跳过，因为这条命令只在对应补丁应用之后才跑。
+
 ### 8.2 白名单模式
 
 `--webcore-toml` 与 `--webkit-toml` 必须同时给。脚本按 `[[legacy]]` 切块，只认「键 = 方括号列表」与 `allow-unused = true` 这两种形状，其它形状直接报错而不是跳过。对三个名称各断言四件事：
@@ -215,6 +217,7 @@ PDF 块额外要求保留 `!defined(HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_
 | 模式 | 0 | 1 | 3 |
 | --- | --- | --- | --- |
 | `--platform-have`（普通） | 每个存在的块在两张表上都答对；或两个宏都不存在（`SKIP`） | 某个块在某个部署目标上答错，或块读不出来 | — |
+| `--platform-have --macro` | 被点名的那一个块在该表的 12 组上都答对 | 它答错、读不出来，或头文件不定义它 | — |
 | `--needs-gate` | 该 ref 需要补丁 | 读不出来，无法判定 | 不需要（两个块已带版本子句，或两个宏都不存在） |
 | `--webcore-toml --webkit-toml`（普通） | 三个名称各在一处、带门；或两个文件都不存在（`SKIP`） | 有要求不成立 | — |
 | `--needs-allowlist` | 该 ref 需要补丁 | — | 不需要（三个名称已带门，或两个文件都不存在） |
@@ -283,6 +286,24 @@ rc=3
 
 守卫负测：把 PDF 块的 `!defined(...)` 删掉、子句不变，普通模式 `rc=1` 并报 `no longer carries the !defined(...) guard`；给颜色矩阵块加上 `!defined`、子句不变，普通模式仍 `rc=0`，确认那一处不要求守卫。
 
+只打 `patches/ios16-cgstyle-colormatrix-blur-gate.patch`、没打 PDF 补丁的 626 头文件，正是应用循环处理第 7 位补丁时的状态：
+
+```
+$ python3 scripts/check-coregraphics-deployment-gates.py --platform-have .../PlatformHave.h
+...（颜色矩阵块 12 条 ok）
+FAIL HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT iOS 16.1: HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT is 1, expected 0
+...（PDF 块 6 条 FAIL）
+Result: FAIL (6 finding(s))
+rc=1
+$ python3 scripts/check-coregraphics-deployment-gates.py --platform-have .../PlatformHave.h \
+    --macro HAVE_CGSTYLE_COLORMATRIX_BLUR
+...（颜色矩阵块 12 条 ok）
+Result: PASS
+rc=0
+```
+
+不带 `--macro` 的那次就是改动前的复检形态：它在第 7 位补丁之后报 6 条 FAIL，工作流打印 `PATCH APPLIED BUT HAS NO EFFECT` 并停下，构建不会开始。收窄之后该臂只评估补丁刚写好的那一块。PDF 补丁应用之后再跑 `--macro HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`，同样 12 条 ok、`rc=0`。
+
 白名单模式，未打补丁的 626 树：
 
 ```
@@ -340,20 +361,20 @@ rc=3
 
 | 位置 | 内容 |
 | --- | --- |
-| `:638-639` | 两个标志 `ref_needs_coregraphics_gate=0`、`ref_needs_coregraphics_spi_allowlist=0` |
-| `:942-983` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
-| `:1196-1197` | 两行回显，与其余 `ref_*` 标志放在一起 |
-| `:1392` 与 `:1406` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
-| `:1727-1741` | 应用之后的效果复检。两个宏补丁名命中时跑普通模式的 `--platform-have`，白名单补丁名命中时跑普通模式的两个 `--*-toml`，失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
+| `:640-641` | 两个标志 `ref_needs_coregraphics_gate=0`、`ref_needs_coregraphics_spi_allowlist=0` |
+| `:944-987` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
+| `:1253-1254` | 两行回显，与其余 `ref_*` 标志放在一起 |
+| `:1449` 与 `:1463` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
+| `:1821-1869` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
 
 两个独立步骤：
 
 | 行号 | 标题 | 步骤下标（1 起算） |
 | --- | --- | --- |
-| `:2115` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 27 |
-| `:2137` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 28 |
+| `:2288` | `Check the CoreGraphics macros are off at an iOS 16 deployment target` | 30 |
+| `:2310` | `Check the CoreGraphics SPI names are gated in the legacy allowlists` | 31 |
 
-两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释。整个文件现在 43 个步骤、38 个 `run:` 块，改动前是 41 个步骤、36 个 `run:` 块。
+两个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里生效；两个都不带解释「这一步按 apply_patch 说的做」的注释。整个文件现在 45 个步骤、40 个 `run:` 块；本文档的两个步骤各带一个 `run:` 块，合入前 main 是 43 个步骤、38 个 `run:` 块。
 
 ## 12. 没有执行的部分
 
