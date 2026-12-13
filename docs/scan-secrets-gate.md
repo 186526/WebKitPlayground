@@ -1,6 +1,6 @@
 # 脱敏门禁拒绝什么，以及一次零文件的检查为什么算失败
 
-`packaging/scan-secrets.py` 是出包前的脱敏检查：它按五条规则读一遍给定的根路径，读到内网地址或口令字面量就停下构建。`packaging/build-override-deb.sh` 的第 10 步在包已经打出、路径与权限读回之后调用它，CI 的 `Refuse a package that names a private address or a credential` 步骤在构建开始前用同一组根路径再跑一次。第 10 步失败时构建以非零退出，已经打出的 deb 留在输出目录里，失败信息写明它的路径；它没有通过检查，不能当作可发布的产物。本文记录门禁现在把哪些调用判定为失败，以及为什么「一个文件也没有扫到」不能算通过。
+`packaging/scan-secrets.py` 是打包流程最后一道脱敏检查：它按五条规则读一遍给定的根路径，读到内网地址或口令字面量就停下构建。`packaging/build-override-deb.sh` 的第 10 步在包已经打出、路径与权限读回之后调用它，CI 的 `Refuse a package that names a private address or a credential` 步骤在构建开始前用同一组根路径再跑一次。第 10 步失败时构建以非零退出，已经打出的 deb 留在输出目录里，失败信息写明它的路径；它没有通过检查，不能当作可发布的产物。本文记录门禁现在把哪些调用判定为失败，以及为什么「一个文件也没有扫到」不能算通过。
 
 ## 五条规则
 
@@ -10,7 +10,7 @@
 | `热点地址 172.20.10.x` | iPhone 热点网段的地址 |
 | `私有地址 10.x.x.x` | `10.` 开头的四段地址 |
 | `疑似口令赋值` | `pass`、`password`、`passwd`（可带 `sudo_` 前缀）后跟 `=` 与六位以上的非空白内容 |
-| `内联口令` | 把口令从 `sudo` 的 `-S` 标准输入直接喂给命令，同一行里出现 `<<<` 的写法 |
+| `内联口令` | 同一行里同时出现 `sudo` 的 `-S` 与 `<<<` 的写法；只有 `sudo` 的 `-S` 而同行没有 `<<<` 时不匹配 |
 
 规则写在脚本里而不是命令行上，脚本自身在扫描时被豁免，避免规则字面量把自己扫出来。
 
@@ -44,7 +44,9 @@
 
 ## 门禁现在覆盖的两份文档
 
-`packaging/build-override-deb.sh` 的第 10 步把 `docs/webkit-override.md` 与 `docs/webkit-override-agent.md` 作为单独的根路径传入。这两份文件是普通文件，旧版 `isdir` 判定把它们丢掉，从未被扫过一次。两份文档今天都没有命中：`docs/webkit-override-agent.md` 是操作手册，大量出现 `echo "$IPAD_SUDO_PASSWORD" | ... sudo -S ...` 这类写法，它描述的正是门禁要检查的口令传递流程，所以它必须在扫描范围内，而不是因为「今天干净」就留在外面。
+`packaging/build-override-deb.sh` 的第 10 步把 `docs/webkit-override.md` 与 `docs/webkit-override-agent.md` 作为单独的根路径传入。这两份文件是普通文件，旧版 `isdir` 判定把它们丢掉，从未被扫过一次。它们的覆盖面来自调用方写下的根路径，不来自某条规则恰好能在里面命中：`docs/webkit-override-agent.md` 是操作手册，`echo "$IPAD_SUDO_PASSWORD" | ... sudo -S -p "" ...` 这类写法出现十次，五条规则今天对它和 `docs/webkit-override.md` 都不报一处。
+
+唯一沾得上这份手册的规则是 here-string 形态：一行里除了 `<<<` 还要同时出现 `sudo` 的 `-S` 标志。两份文档都不写 here-string，所以今天不命中。单独把口令从标准输入喂给 `sudo` 不算命中——`-S` 本来就是 Apple 让 `sudo` 从标准输入读口令的标志，仓库里的操作手册全是这个写法。所以「今天干净」不是把这两份文档留在范围外的理由：门禁的覆盖面由调用方写下的根路径决定，改动这两份文档不该绕过检查。
 
 ## 测试
 
