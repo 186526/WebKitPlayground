@@ -328,6 +328,17 @@ dynamic library, and reject symlinks among the required files and their parent d
 
 Gates worth knowing before changing a patch, in the order a run meets them:
 
+- `Run every checker test suite before the build starts` — runs every `scripts/test-*.py` suite
+  discovered from the tree, so a suite a later mission adds is picked up without editing the step,
+  before anything is cloned or built, so a checker that has stopped noticing its defect stops the run
+  in its first minute rather than at its end. The step fails when no suite ran, either because the
+  tree holds none or because every match is on the skip list, and when a name on that skip list is no
+  longer on disk. `scripts/test-check-translation-switch.py` is the one
+  entry on that list: it stays where it was, inside the translation-switch step, because it takes
+  about ten minutes. The two packaging suites run the maintainer scripts
+  `scripts/package-webkit-device-deb.sh` generates, and those call the GNU `realpath -m` and
+  `stat -c`, so the step installs `dpkg` and Homebrew `coreutils` and puts the GNU binaries ahead of
+  the BSD ones on `PATH`; `llvm-nm` comes from the selected Xcode's toolchain.
 - `Refuse a build that would ship XPC services iOS never selects` — the service bundle identifiers of
   a ref whose `PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]` carries a `.Service` suffix.
 - `Link the additions SDK the deployment target derives` and `Provide the macOS SDK the additions tree
@@ -342,12 +353,10 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `Encoder.cpp`, that both ASC guard checkers, the SPI allowlist split checker and the content swipe
   gesture recognizer gate exit 0 on the patched files, and that every include the patches add resolves
   under `WebKit/Source` or `DerivedSources-output.xcfilelist`.
-- `Refuse a build that ships 18.3 without the message number translation` — carries no `apply_patch`
-  condition, so on such a ref `apply_patch=false` fails instead of quietly shipping a deb that leaves
-  every page blank under 16.1.
 - One checker per runtime gate: `Check that the translation switch sits on one guarded connection and
-  nowhere else`, `Refuse a build that ships a WebCore which cannot dlopen`, `Check the PAL Swift
-  include paths expand at the shipped deployment target`, `Check the ExtensionKit exclusion follows
+  nowhere else`, `Refuse a build that ships a WebCore which cannot dlopen`, `Refuse a build that ships
+  18.3 without the message number translation`, `Check the PAL Swift include paths expand at the
+  shipped deployment target`, `Check the ExtensionKit exclusion follows
   the deployment-target switch`, `Check every corecrypto curve25519 symbol resolves at 16.1`, `Check
   every WebKitSwift text-extraction type is gated for the types it references`, `Check the iOS 17
   trait API is unreachable from the 16.1 build`, `Check the iOS 17 proxy configuration write is behind
@@ -356,6 +365,7 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   window scene geometry reads are unreachable from the 16.1 build`, `Check the scroll indicator color
   sends are behind a capability test`, `Check the Liquid Glass scroll-pocket API is behind a 26.0
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
+  ImageIO HDR surface is compiled out below its deployment target`, `Check the
   UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the NSURL encoding
   initializer is unreachable from the 16.1 build`, `Check the UI glass effect macro is off below an
   iOS 26 deployment target`, `Check the AVAudioApplication API is behind a 17.0 iOS deployment target`,
@@ -364,8 +374,10 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
   CoreText and IOSurface switches are behind their deployment targets`,
   `Check the isInteractivelyResizing read keeps its capability test and polarity`.
-  The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
-  run that most needs to know the allowlist is still ungated.
+  `Refuse a build that ships 18.3 without the message number translation` carries no `apply_patch`
+  condition, so on such a ref `apply_patch=false` fails instead of quietly shipping a deb that leaves
+  every page blank under 16.1. The SPI audit one carries no `apply_patch` condition either, because
+  the run that skips the patch is the run that most needs to know the allowlist is still ungated.
 - `Refuse a document that cites a file this repository does not hold` — resolves every `docs/`,
   `scripts/` and `tools/` path cited by `docs/*.md` and this file, from the repository root first
   and from the citing document's own directory second, and stops the run on one that does not

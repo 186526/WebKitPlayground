@@ -106,6 +106,96 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Run every checker test suite before the build starts
+        run: |
+          set -euo pipefail
+          # Every scripts/test-*.py suite runs here, discovered from the tree rather than named, so a
+          # suite a later mission adds is picked up without editing this step. Each of the suites
+          # present today pins a checker that this job calls; before this step most of them ran in
+          # "Verify the packaged deb and its source", which is reached only after the deb is built,
+          # so a checker that had stopped noticing its defect showed up in the last minutes of a
+          # 62-143 minute run. The glob is test-*.py and not test-check-*.py, because
+          # test-asc-guards.py, test-inspect-process-env.py and the two test-package-* suites are
+          # suites this job's checkers depend on too.
+          #
+          # skipped names the suites this step must not run, and each one has to exist on disk: a
+          # skip that outlives its file would otherwise stop guarding anything.
+          # scripts/test-check-translation-switch.py already runs inside "Check that the translation
+          # switch sits on one guarded connection and nowhere else" and takes about ten minutes, so
+          # running it here would double that cost and still cover nothing new.
+          skipped=scripts/test-check-translation-switch.py
+          for name in $skipped; do
+            if [ ! -f "$name" ]; then
+              echo "::error::skipped suite ${name} is not on disk, so the skip list has rotted"
+              exit 1
+            fi
+          done
+          # Sorted, because glob order is the directory's and a stable log makes a failing suite
+          # easy to find. nullglob is what keeps that sort from receiving the literal
+          # scripts/test-*.py as if it were a suite name when nothing matches. The guard that
+          # actually fires is the ran -eq 0 test after the loop, which catches a tree whose every
+          # match is on the skip list.
+          shopt -s nullglob
+          suites=(scripts/test-*.py)
+          shopt -u nullglob
+          ordered=()
+          while IFS= read -r suite; do
+            ordered+=("$suite")
+          done < <(printf '%s\n' "${suites[@]}" | LC_ALL=C sort)
+          suites=("${ordered[@]}")
+          # The two packaging suites execute the maintainer scripts
+          # scripts/package-webkit-device-deb.sh generates, and those call `realpath -m`,
+          # `stat -c`, `ln -T`, `mv -nT` and `mktemp --`: the GNU userland the device's dpkg
+          # installs with. macOS ships the BSD spellings, which reject every one of those options,
+          # so the suite fails at init_owner with "realpath: illegal option -- m" unless the GNU
+          # copies come first on PATH. dpkg-deb packages and unpacks the fixtures, and the job
+          # installs it only in "Install packaging tools", after the build.
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            brew install dpkg
+          fi
+          if ! brew list --versions coreutils >/dev/null 2>&1; then
+            brew install coreutils
+          fi
+          coreutils_gnubin="$(brew --prefix coreutils)/libexec/gnubin"
+          # llvm-nm and clang come from the selected Xcode's toolchain. clang is on PATH already
+          # and llvm-nm is not, and both corecrypto suites exit 2 rather than skip without it.
+          # The lookup is bound on its own line: inside `toolchain_bin="$(dirname "$(xcrun ...)")"`
+          # the assignment takes dirname's status, which is 0 even when xcrun failed, so the step
+          # would prepend "." to PATH and carry on. Bound first, a failed xcrun stops the step.
+          llvm_nm="$(xcrun --find llvm-nm)"
+          toolchain_bin="$(dirname "$llvm_nm")"
+          export PATH="${toolchain_bin}:${coreutils_gnubin}:${PATH}"
+          # scripts/check-workflow-anchors.py imports yaml at module level, and neither macos-15
+          # nor xcode-27 is documented to ship PyYAML, so the suite would fail on a bare image.
+          # Probe first, so a runner that carries it pays nothing; otherwise install into a
+          # throwaway venv, which needs no sudo and leaves the image's python3 untouched.
+          # `pip install --user` is not an option: Homebrew Python is externally managed.
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            suite_venv="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/suite-venv"
+            python3 -m venv "${suite_venv}"
+            "${suite_venv}/bin/python3" -m pip install --quiet --disable-pip-version-check PyYAML
+            export PATH="${suite_venv}/bin:${PATH}"
+          fi
+          python3 -c "import yaml; print('PyYAML', yaml.__version__, 'from', yaml.__file__)"
+          ran=0
+          for suite in "${suites[@]}"; do
+            case " $skipped " in
+              *" $suite "*) echo "== ${suite} (skipped: see the comment above)"; continue;;
+            esac
+            echo "== ${suite}"
+            python3 "${suite}"
+            ran=$((ran + 1))
+          done
+          echo "ran ${ran} of ${#suites[@]} scripts/test-*.py suites, skipped: ${skipped}"
+          # The counter, not the glob, is the guard: the skip-list check above already requires
+          # scripts/test-check-translation-switch.py to exist, and that path matches the glob, so
+          # a matched-zero test can never fire. A tree holding only that file would otherwise
+          # report success having tested nothing.
+          if [ "${ran}" -eq 0 ]; then
+            echo "::error::no scripts/test-*.py suite ran, so this step would pass without testing anything"
+            exit 1
+          fi
+
       - name: Measure disk before clone
         continue-on-error: true
         run: df -h /
