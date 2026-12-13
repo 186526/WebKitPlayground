@@ -121,7 +121,7 @@ def main() -> int:
         decoy.mkdir()
         lookalike = decoy / "test-scan-secrets.py"
         lookalike.write_text(OFFENDING_LINE, encoding="utf-8")
-        result = run(str(lookalike))
+        result = run(str(decoy))
         check("a file named like the scanner's own test is not exempt from the scan",
               covers_tree(result, lookalike),
               f"exit {result.returncode}\n{result.stdout}{result.stderr}")
