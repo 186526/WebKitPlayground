@@ -1,0 +1,307 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..4c552d6 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1846,13 +1846,44 @@
+ #define HAVE_WK_SECURE_CODING_NSURLCREDENTIAL 1
+ #endif
+ 
++/* The macOS arm already carried the 26.0 test; the iOS arm had none, so every PLATFORM(IOS) build
++   defined the macro and a 16.1 target compiled the whole HDR display surface. The iOS arm gains the
++   same test. The visionOS arm keeps the answer upstream gave it: the block never tested a version
++   there, and narrowing it is not part of this change. */
+ #if !defined(HAVE_SUPPORT_HDR_DISPLAY_APIS) \
+     && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \
+-    || PLATFORM(IOS) \
++    || (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000) \
+     || PLATFORM(VISION))
+ #define HAVE_SUPPORT_HDR_DISPLAY_APIS 1
+ #endif
+ 
++/* IMAGEIO_EXTERN comes from the SDK's ImageIOBase.h and expands to a plain extern with default
++   visibility, so a name it declares is a dyld import and a missing one stops the load. The two
++   CGImageSource entry points arrive in iOS 17.0 and the macOS 14.0 equivalent, which is the
++   condition 18.3.1 carries for them in this same header. */
++#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MAX_ALLOWED >= 170000) \
++    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 100000) \
++    || PLATFORM(VISION)
++#define HAVE_CGIMAGESOURCE_DISABLE_HARDWARE_DECODING 1
++#define HAVE_CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING 1
++#endif
++
++/* CGImageGetContentHeadroom arrives in iOS 18.0. CoreGraphics.partial.sdkdb records it, and
++   CGImageCreateWithContentHeadroom, CGContextGetEDRTargetHeadroom and CGContextSetEDRTargetHeadroom, at
++   introduced 18, and the iPhoneOS16.2.sdk CoreGraphics.tbd exports none of the four. The condition is
++   written out rather than keyed on HAVE(SUPPORT_HDR_DISPLAY_APIS), so the block reads the same way as
++   its neighbours and does not depend on which of the two comes first in this header: macOS keeps the
++   26.0 answer, iOS and macCatalyst answer 18.0, and visionOS keeps the answer its own block gives it.
++   NativeImage::computeHeadroom(), at platform/graphics/cg/NativeImageCG.cpp:289, is the only reader. */
++#if !defined(HAVE_CGIMAGE_GET_CONTENT_HEADROOM) \
++    && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000) \
++    || PLATFORM(VISION))
++#define HAVE_CGIMAGE_GET_CONTENT_HEADROOM 1
++#endif
++
+ #if !defined(HAVE_DIGITAL_CREDENTIALS_UI) \
+     && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \
+     || PLATFORM(IOS))
+diff --git a/Source/WebCore/Configurations/AllowedSPI.toml b/Source/WebCore/Configurations/AllowedSPI.toml
+index 2ec059e..98334d0 100644
+--- a/Source/WebCore/Configurations/AllowedSPI.toml
++++ b/Source/WebCore/Configurations/AllowedSPI.toml
+@@ -128,6 +128,16 @@ symbols = [
+ ]
+ 
+ [[temporary-usage]]
++# Every one of these twelve is an ImageIO HDR-gain-map entry point or constant that 16.1 does not
++# export and that only #if HAVE(SUPPORT_HDR_DISPLAY_APIS) blocks reference: the declarations in
++# PAL/pal/spi/cg/ImageIOSPI.h, the reads in platform/graphics/cocoa/ShareableGainMap.cpp and the
++# callers in platform/graphics/cg/ImageDecoderCG.cpp. platforms/ios16-imageio-hdr-surface-gate.patch
++# lowers that switch to a 26.0 deployment-target test, so a 16.1 build imports none of the twelve and
++# PhaseScriptExecution "Audit SPI use" reports each as "is not used" unless the entry says when it
++# applies. The gate is the switch itself rather than requires-os: generate-platform-args writes every
++# truthy HAVE_ macro into platform-enabled-swift-args.<arch>.resp, which audit-spi reads back through
++# an @file, so the audit sees the same value the compiler saw.
++requires = [ "HAVE_SUPPORT_HDR_DISPLAY_APIS" ]
+ request = "rdar://175714562"
+ cleanup = "rdar://175714562"
+ symbols = [
+diff --git a/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h b/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h
+index 4d7fe3d..1465b4c 100644
+--- a/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h
++++ b/Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h
+@@ -50,30 +50,83 @@ typedef CF_CLOSED_ENUM(uint32_t, CGImageHDRTarget)
+ 
+ typedef struct CF_BRIDGED_TYPE(id) __CVBuffer* CVPixelBufferRef;
+ 
++/* IMAGEIO_EXTERN expands to a plain extern with default visibility, so each name it declares is a
++   dyld import and a missing one stops the image from loading instead of reading as null. The 16.1
++   ImageIO, measured on iPad14,4 / iPadOS 16.1 (20B82) and cross-checked against the
++   iPhoneOS16.2.sdk ImageIO.tbd export list, exports none of the sixteen names below:
++
++     kCGImageAuxiliaryDataInfoColorSpace   ImageDecoderCG.cpp:659, ShareableGainMap.cpp:157
++     kCGImageAuxiliaryDataTypeISOGainMap   ImageDecoderCG.cpp:414, :446, :650
++     kCGImageAuxiliaryDataInfoPixelBuffer  ImageDecoderCG.cpp:658
++     kCGImageAuxiliaryDataRepresentation   ImageDecoderCG.cpp:648
++     kCGImageAuxiliaryDataRepresentationPixelBuffer  ImageDecoderCG.cpp:648
++     kCGTargetPixelFormat                  ShareableGainMap.cpp:122
++     kCGTargetHeadroom                     ShareableGainMap.cpp:123
++     kCGTargetColorSpace                   ShareableGainMap.cpp:125
++     kCGFlexRangeAlternateColorSpace       ShareableGainMap.cpp:124
++     CGImageGetContentAverageLightLevelNits        GraphicsContextCG.cpp:332
++     CGImageSourceCopyAuxiliaryDataInfoAtIndexWithOptions  ImageDecoderCG.cpp:650, :652
++     CGImageApplyHDRGainMap                ShareableGainMap.cpp:159, :161
++     CGImageGetHDRGainMapHeadroom          ShareableGainMap.cpp:105
++     CGImageCreatePixelBufferAttributesForHDRTarget  ShareableGainMap.cpp:128, :132
++     CGImageSourceDisableHardwareDecoding  Source/WebKit/WebProcess/WebPage/WebPage.cpp:796
++     CGImageSourceEnableRestrictedDecoding Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm:464
++
++   Fourteen of the sixteen follow the HDR display surface and carry HAVE(SUPPORT_HDR_DISPLAY_APIS).
++   The last two arrive in iOS 17.0 and the macOS 14.0 equivalent, so they carry the macro
++   PlatformHave.h gains for each of them, which is the condition 18.3.1 uses for the same two names.
++
++   The HDR display surface reads seven more names that the same system lacks, all declared by the SDK
++   headers rather than here: CGImageGetContentHeadroom (NativeImageCG.cpp:289,
++   Source/WebKit/UIProcess/API/Cocoa/_WKThumbnailView.mm:248), CGImageCreateWithContentHeadroom
++   (ShareableBitmapCG.mm:249), CGContextSetContentToneMappingInfo (GraphicsContextCG.cpp:344, :449),
++   CGContextGetEDRTargetHeadroom (GraphicsContextCG.cpp:402), CGContextSetEDRTargetHeadroom
++   (GraphicsContextCG.cpp:413, :450), kCGImageSourceDecodeRequest and kCGImageSourceDecodeToHDR
++   (ImageDecoderCG.cpp:131). Twenty-three names in all.
++
++   kCGImageAuxiliaryDataInfoMetadata, kCGImageSourceShould*, kCGImageSourceSkipMetadata,
++   kCGImageSourceSubsampleFactor, kCGImageSourceUseHardwareAcceleration, CGImageSourceGetTypeWithData,
++   CGImageSourceSetAllowableTypes and CGImageCreateFromIOSurface are exported by 16.1 and stay bare.
++   All the line numbers above are those of the unpatched 626 tree. */
++#if HAVE(SUPPORT_HDR_DISPLAY_APIS)
+ IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataInfoColorSpace;
+-IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataInfoMetadata;
+ IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataTypeISOGainMap;
+ IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataInfoPixelBuffer;
+ IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataRepresentation;
+ IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataRepresentationPixelBuffer;
++#endif
++
++IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataInfoMetadata;
++
+ IMAGEIO_EXTERN const CFStringRef kCGImageSourceShouldCacheImmediately;
+ IMAGEIO_EXTERN const CFStringRef kCGImageSourceShouldPreferRGB32;
+ IMAGEIO_EXTERN const CFStringRef kCGImageSourceSkipMetadata;
+ IMAGEIO_EXTERN const CFStringRef kCGImageSourceSubsampleFactor;
+ IMAGEIO_EXTERN const CFStringRef kCGImageSourceUseHardwareAcceleration;
++
++#if HAVE(SUPPORT_HDR_DISPLAY_APIS)
+ IMAGEIO_EXTERN const CFStringRef kCGTargetPixelFormat;
+ IMAGEIO_EXTERN const CFStringRef kCGTargetHeadroom;
+ IMAGEIO_EXTERN const CFStringRef kCGTargetColorSpace;
+ IMAGEIO_EXTERN const CFStringRef kCGFlexRangeAlternateColorSpace;
++#endif
+ 
+ WTF_EXTERN_C_BEGIN
+ 
+ CFStringRef CGImageSourceGetTypeWithData(CFDataRef, CFStringRef, bool*);
+ OSStatus CGImageSourceSetAllowableTypes(CFArrayRef allowableTypes);
+ 
++/* These two arrive in iOS 17.0 and macOS 14.0. 18.3.1 gates them one by one in this same header,
++   and the conditions below are the ones it uses. */
++#if HAVE(CGIMAGESOURCE_DISABLE_HARDWARE_DECODING)
+ IMAGEIO_EXTERN OSStatus CGImageSourceDisableHardwareDecoding();
++#endif
++
++#if HAVE(CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING)
+ IMAGEIO_EXTERN OSStatus CGImageSourceEnableRestrictedDecoding();
++#endif
+ 
++#if HAVE(SUPPORT_HDR_DISPLAY_APIS)
+ IMAGEIO_EXTERN uint16_t CGImageGetContentAverageLightLevelNits(CGImageRef);
+ 
+ IMAGEIO_EXTERN CFDictionaryRef CGImageSourceCopyAuxiliaryDataInfoAtIndexWithOptions(CGImageSourceRef, size_t index, CFStringRef auxiliaryDataType, CFDictionaryRef options);
+@@ -82,9 +135,10 @@ IMAGEIO_EXTERN OSStatus CGImageApplyHDRGainMap(CVPixelBufferRef inputImage, CVPi
+ 
+ IMAGEIO_EXTERN CGFloat CGImageGetHDRGainMapHeadroom(CGImageMetadataRef gainMapMetadata, CFDictionaryRef options);
+ 
+-IMAGEIO_EXTERN CGImageRef CGImageCreateFromIOSurface(IOSurfaceRef, CFDictionaryRef options);
+-
+ IMAGEIO_EXTERN OSStatus CGImageCreatePixelBufferAttributesForHDRTarget(CGImageHDRTarget hdrType, CFDictionaryRef attributes, CFDictionaryRef options, CFDictionaryRef* attributesOut);
++#endif
++
++IMAGEIO_EXTERN CGImageRef CGImageCreateFromIOSurface(IOSurfaceRef, CFDictionaryRef options);
+ 
+ WTF_EXTERN_C_END
+ 
+diff --git a/Source/WebCore/platform/graphics/cg/ImageDecoderCG.cpp b/Source/WebCore/platform/graphics/cg/ImageDecoderCG.cpp
+index 15c8b43..50d5132 100644
+--- a/Source/WebCore/platform/graphics/cg/ImageDecoderCG.cpp
++++ b/Source/WebCore/platform/graphics/cg/ImageDecoderCG.cpp
+@@ -400,7 +400,7 @@ EncodedDataStatus ImageDecoderCG::encodedDataStatus() const
+ 
+ bool ImageDecoderCG::hasHDRGainMap() const
+ {
+-#if HAVE(SUPPORT_HDR_DISPLAY)
++#if HAVE(SUPPORT_HDR_DISPLAY_APIS)
+     auto properties = adoptCF(CGImageSourceCopyProperties(m_nativeDecoder.get(), imageSourceMetadataOptions().get()));
+     if (!properties)
+         return false;
+diff --git a/Source/WebCore/platform/graphics/cg/NativeImageCG.cpp b/Source/WebCore/platform/graphics/cg/NativeImageCG.cpp
+index 3aca4cd..0fa67a8 100644
+--- a/Source/WebCore/platform/graphics/cg/NativeImageCG.cpp
++++ b/Source/WebCore/platform/graphics/cg/NativeImageCG.cpp
+@@ -285,7 +285,7 @@ void NativeImage::computeHeadroom() const
+     constexpr float peakLevel = 1000.0; // Default to 1000 nits
+     constexpr auto gainMapImageHeadroom = Headroom(peakLevel / whiteLevel);
+ 
+-#if HAVE(SUPPORT_HDR_DISPLAY)
++#if HAVE(CGIMAGE_GET_CONTENT_HEADROOM)
+     float headroom = CGImageGetContentHeadroom(m_platformImage.get());
+     m_baseImageHeadroom = Headroom(std::max<float>(headroom, Headroom::None));
+ #else
+diff --git a/Source/WebCore/platform/graphics/cg/ShareableBitmapCG.mm b/Source/WebCore/platform/graphics/cg/ShareableBitmapCG.mm
+index a8930d4..d6f55b4 100644
+--- a/Source/WebCore/platform/graphics/cg/ShareableBitmapCG.mm
++++ b/Source/WebCore/platform/graphics/cg/ShareableBitmapCG.mm
+@@ -261,6 +261,7 @@ PlatformImagePtr ShareableBitmap::createPlatformImage(BackingStoreCopy copyBehav
+     if (!shareableGainMap)
+         return basePlatformImage;
+ 
++#if HAVE(SUPPORT_HDR_DISPLAY_APIS)
+     RetainPtr outputPlatformImage = shareableGainMap->applyGainMapToBaseImage(basePlatformImage);
+     if (!outputPlatformImage)
+         return basePlatformImage;
+@@ -271,6 +272,10 @@ PlatformImagePtr ShareableBitmap::createPlatformImage(BackingStoreCopy copyBehav
+ #endif
+ 
+     return outputPlatformImage;
++#else
++    UNUSED_PARAM(shareableGainMap);
++    return basePlatformImage;
++#endif
+ }
+ 
+ void ShareableBitmap::releaseBitmapContextData(void* typelessBitmap, void* typelessData)
+diff --git a/Source/WebCore/platform/graphics/cocoa/ShareableGainMap.cpp b/Source/WebCore/platform/graphics/cocoa/ShareableGainMap.cpp
+index 1983aa1..47f4856 100644
+--- a/Source/WebCore/platform/graphics/cocoa/ShareableGainMap.cpp
++++ b/Source/WebCore/platform/graphics/cocoa/ShareableGainMap.cpp
+@@ -78,6 +78,7 @@ static void setDictionaryValue(CFMutableDictionaryRef theDict, const void *key,
+     CFDictionarySetValue(theDict, key, number);
+ }
+ 
++#if HAVE(SUPPORT_HDR_DISPLAY_APIS)
+ PlatformImagePtr ShareableGainMap::applyGainMapToBaseImage(PlatformImagePtr basePlatformImage) const
+ {
+     if (!basePlatformImage)
+@@ -183,6 +184,7 @@ PlatformImagePtr ShareableGainMap::applyGainMapToBaseImage(PlatformImagePtr base
+ 
+     return targetPlatformImage;
+ }
++#endif // HAVE(SUPPORT_HDR_DISPLAY_APIS)
+ 
+ } // namespace WebCore
+ 
+diff --git a/Source/WebKit/Configurations/AllowedSPI-legacy.toml b/Source/WebKit/Configurations/AllowedSPI-legacy.toml
+index 5e987c8..2804d1a 100644
+--- a/Source/WebKit/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebKit/Configurations/AllowedSPI-legacy.toml
+@@ -737,8 +737,6 @@ symbols = [
+     "CFHTTPCookieStorageGetCookieAcceptPolicy",
+     "CFHTTPCookieStorageScheduleWithRunLoop",
+     "CGEnterLockdownModeForPDF",
+-    "CGImageSourceDisableHardwareDecoding",
+-    "CGImageSourceEnableRestrictedDecoding",
+     "CGPDFDocumentIsTaggedPDF",
+     "CGPDFPageLayoutGetAreaOfInterestAtPoint",
+     "CGSVGDocumentCreateFromData",
+@@ -1112,3 +1110,20 @@ symbols = [
+     "CGImageSetCachingFlags",
+ ]
+ requires = ["ENABLE_GPU_PROCESS_MODEL"]
++
++# The two ImageIO entry points arrive in iOS 17.0 and the macOS 14.0 equivalent. platforms/
++# ios16-imageio-hdr-surface-gate.patch gates each at its call site with the macro PlatformHave.h
++# gains for it, so a 16.1 build imports neither and "Audit SPI use" reports both as "is not used".
++# The gate is the macro rather than requires-os: generate-platform-args writes every truthy HAVE_
++# macro into platform-enabled-swift-args.<arch>.resp, which audit-spi reads back through an @file.
++[[legacy]]
++symbols = [
++    "CGImageSourceDisableHardwareDecoding",
++]
++requires = ["HAVE_CGIMAGESOURCE_DISABLE_HARDWARE_DECODING"]
++
++[[legacy]]
++symbols = [
++    "CGImageSourceEnableRestrictedDecoding",
++]
++requires = ["HAVE_CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING"]
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 671da0a..a7b8a9e 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -791,11 +791,13 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
+ #endif
+         ProcessCapabilities::setHardwareAcceleratedDecodingDisabled(true);
+         ProcessCapabilities::setCanUseAcceleratedBuffers(false);
++#if HAVE(CGIMAGESOURCE_DISABLE_HARDWARE_DECODING)
+         static bool disabled { false };
+         if (!std::exchange(disabled, true)) {
+             OSStatus ok = CGImageSourceDisableHardwareDecoding();
+             ASSERT_UNUSED(ok, ok == noErr);
+         }
++#endif
+     }
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm b/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm
+index e66b90e..04fd08e 100644
+--- a/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm
++++ b/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm
+@@ -457,7 +457,7 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
+         videoDecoderBehavior.add(VideoDecoderBehavior::EnableAVIF);
+     }
+ 
+-#if USE(CG)
++#if HAVE(CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING)
+     if (parameters.enableDecodingHEIC || parameters.enableDecodingAVIF) {
+         static bool restricted { false };
+         if (!std::exchange(restricted, true)) {

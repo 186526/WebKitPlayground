@@ -368,11 +368,11 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 ## Patches
 
-`patches/` holds 60 files: 58 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 61 files: 59 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 36 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 37 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -392,6 +392,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-coregraphics-pdf-area-of-interest-gate` | 626 defines `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT` for every `PLATFORM(COCOA)`, so `UnifiedPDFPlugin.mm:2086` calls `CGPDFPageLayoutGetAreaOfInterestAtPoint` for every tagged PDF; 16.1 lacks that function while it has `CGPDFPageGetBoxRect`. The patch restores the 18.3.1 clause and keeps the `!defined` guard |
 | `ios16-ctfontmanager-memory-safe-gate` | conditions `HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA` on a 26.0 deployment target so the two calls at `FontCustomPlatformDataCoreText.cpp:112` and `:141` preprocess out; the 16.1 `CoreText` framework exports neither the public descriptor initializer nor the private `FPFontCreateMemorySafeFontsFromData` it calls, the `AllowedSPI-legacy.toml` name and the `AllowedSPI.toml` private-pair name each gain a `requires` clause |
 | `ios16-extensionkit-termination-compile-fix` | widens the `terminateWithReason` declaration to `#if !USE(EXTENSIONKIT)` so the watchdog compiles when the flag is 0; 626 only, skipped on 18.3.1 |
+| `ios16-imageio-hdr-surface-gate` | conditions `HAVE_SUPPORT_HDR_DISPLAY_APIS` and `HAVE_SUPPORT_HDR_DISPLAY` on a 26.0 iOS deployment target, gives the two `CGImageSource` entry points a 17.0 macro and `CGImageGetContentHeadroom` an 18.0 one, and puts both SPI allowlist entries under `requires`; 626 opens the two display macros for every iOS build, so a 16.1 target compiles 23 names the 16.1 system does not export -- sixteen `IMAGEIO_EXTERN` names from `ImageIOSPI.h` plus seven CoreGraphics and ImageIO names the SDK headers declare, the four content-headroom entry points and the two `kCGImageSourceDecode*` constants among them -- and each of the 23 is a strong dyld import, so a missing one stops the load |
 | `ios16-iosurface-alpha-channel-mode-gate` | conditions `HAVE_IOSURFACE_ALPHA_CHANNEL_MODE` on a 26.0 deployment target on every platform but watchOS, where the macro already stays off; the 16.1 `IOSurface` framework exports none of the three `kIOSurfaceAlphaChannelMode` constants, and the block that lists them in `AllowedSPI.toml` gains `requires` in place |
 | `ios16-ipc-message-number-translation` | the cross-generation message renumbering described above; the bare name serves the 18.3.1 tree and `-626` the 626 tree, since the hunks are anchored on each tree's own lines |
 | `ios16-liquid-glass-deployment-gate` | conditions `HAVE_LIQUID_GLASS` on a 26.0 deployment target on all five platforms, fences the twelve scroll-pocket sends behind it, and wraps the four unguarded `isLiquidGlassEnabled()` callers in `WKFormAccessoryView.mm` and `WebPreferencesDefaultValuesCocoa.mm` so the macro-off build compiles; 626 opens the macro for every iOS build, so a 16.1 target compiles `topEdgeEffect`, `_setPocketColor:forEdge:` and `_setPrefersSolidColorHardPocket:forEdge:`, each of which raises `doesNotRecognizeSelector:` on a 16.1 device |
@@ -471,7 +472,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 45 records, grouped by what they answer.
+`docs/` holds 46 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -545,7 +546,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (16):
+Building (17):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -589,6 +590,9 @@ Building (16):
 - [`ios16-content-swipe-gesture-recognizer-gate.md`](docs/ios16-content-swipe-gesture-recognizer-gate.md)
   — the two `contentSwipeGestureRecognizer` sends a 16.1 build compiles, and why
   `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` belongs at a 26.0 deployment target.
+- [`ios16-imageio-hdr-surface-gate.md`](docs/ios16-imageio-hdr-surface-gate.md) — the 23 ImageIO and
+  CoreGraphics names a 16.1 build imports, the two `PlatformHave.h` macros that let them in, and the
+  three narrower macros the patch adds for the names that arrive before 26.0.
 - [`ios16-ui-glass-effect-gate.md`](docs/ios16-ui-glass-effect-gate.md) — `+[UIButtonConfiguration
   glassButtonConfiguration]` is iOS 26, the PDF page number indicator sends it on every iOS device,
   and the patch gates `HAVE_UI_GLASS_EFFECT` on the deployment target.
