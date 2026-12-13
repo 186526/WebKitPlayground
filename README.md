@@ -339,6 +339,10 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `scripts/package-webkit-device-deb.sh` generates, and those call the GNU `realpath -m` and
   `stat -c`, so the step installs `dpkg` and Homebrew `coreutils` and puts the GNU binaries ahead of
   the BSD ones on `PATH`; `llvm-nm` comes from the selected Xcode's toolchain.
+- `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
+  over `packaging`, `pages`, `docs/webkit-override.md` and `docs/webkit-override-agent.md` on the
+  checkout, before the source is fetched. The scanner exits 2 on a missing or unscannable root and on
+  a run that read zero files, so a renamed document stops the job instead of shrinking the scan.
 - `Refuse a build that would ship XPC services iOS never selects` — the service bundle identifiers of
   a ref whose `PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]` carries a `.Service` suffix.
 - `Link the additions SDK the deployment target derives` and `Provide the macOS SDK the additions tree
@@ -511,9 +515,9 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 49 records, grouped by what they answer.
+`docs/` holds 50 records, grouped by what they answer.
 
-Using and installing the override (5):
+Using and installing the override (6):
 
 - [`webkit-override.md`](docs/webkit-override.md) — what the package does, the settings pane, and the
   keys it writes.
@@ -524,6 +528,8 @@ Using and installing the override (5):
   literals that must all resolve to `/var/jb/Library/WebKitOverride`.
 - [`device-deb-helper-spawn-check.md`](docs/device-deb-helper-spawn-check.md) — scanning a packaged
   binary for the helper-spawn markers before installing it.
+- [`scan-secrets-gate.md`](docs/scan-secrets-gate.md) — what `packaging/scan-secrets.py` rejects, the
+  three exit codes, and why a run that scanned zero files fails instead of passing.
 
 The whole-18.3 route (5):
 
