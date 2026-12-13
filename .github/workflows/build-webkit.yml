@@ -646,6 +646,7 @@ jobs:
           ref_needs_nsurl_encoding_gate=0
           ref_needs_cgalphagate_gates=0
           ref_needs_imageio_hdr_gate=0
+          ref_needs_avaudioapplication_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1419,6 +1420,27 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-avaudioapplication-deployment-gate.patch adds the deployment-target term
+          # HAVE_AVAUDIOAPPLICATION never had. The 626 tree defines the macro for every iOS build,
+          # and three references sit behind it in CoreAudioCaptureUnit.mm: the class soft-link's
+          # +sharedInstance at :85, the notification name at :117 and the userInfo key at :73.
+          # All three are iOS 17.0 API, and the 16.1 device exports neither the class nor either
+          # constant while it does export the AVAudioSession siblings (readings in
+          # docs/ios16-avaudioapplication-deployment-gate.md, with four positive controls). A ref
+          # that never defines the macro (18.3.1) has nothing to gate and the checker answers 3.
+          # Exit 1 means the block could not be read, which must stop the run here instead of
+          # being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            avaudioapplication_gate_status=0
+            python3 scripts/check-avaudioapplication-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || avaudioapplication_gate_status=$?
+            if [ "$avaudioapplication_gate_status" = 0 ]; then
+              ref_needs_avaudioapplication_gate=1
+            elif [ "$avaudioapplication_gate_status" != 3 ]; then
+              echo "::error::check-avaudioapplication-gate.py cannot read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-avaudioapplication-deployment-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-ipc-message-number-translation.patch is keyed by the job environment, and
           # the full explanation of that gate lives with the decision in the step above. Here the
           # value is only consumed: the loop has to stop when the patch stops applying to a ref the
@@ -1450,6 +1472,7 @@ jobs:
           echo "the UIScrollView scroll indicator color guard patch is required in ${WEBKIT_REF}: ${ref_needs_scrollbar_color_guard}"
           echo "the Liquid Glass deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_liquid_glass_gate}"
           echo "the UIScrollView scrollbar colour SPI deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_uikit_scrollbar_color_gate}"
+          echo "the AVAudioApplication deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_avaudioapplication_gate}"
           echo "the content swipe gesture recognizer gate patch is required in ${WEBKIT_REF}: ${ref_needs_content_swipe_gesture_recognizer_gate}"
           echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
           echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
@@ -1918,6 +1941,20 @@ jobs:
                   fi
                   echo "${WEBKIT_REF} has no ungated UITouch rollAngle read: $p"
                   ;;
+                ios16-avaudioapplication-deployment-gate.patch)
+                  # A ref whose HAVE_AVAUDIOAPPLICATION block carries no deployment-target term
+                  # needs this patch: the macro guards three iOS 17.0 AVFAudio references in
+                  # CoreAudioCaptureUnit.mm, and a 16.1 build that compiles them names a class and
+                  # two constants the 16.1 AVFAudio does not export. 18.3.1 has no such macro at
+                  # all, so it answers 3 and a skip there is correct. A ref whose block is already
+                  # gated also answers 3; the post-apply check below is what proves the edit landed.
+                  if [ "$ref_needs_avaudioapplication_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} has no unversioned HAVE_AVAUDIOAPPLICATION block: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
@@ -2277,6 +2314,19 @@ jobs:
               if ! python3 scripts/check-imageio-hdr-surface-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The AVAudioApplication gate has the same failure shape, and --needs-gate cannot rule
+            # it out: a tree whose block was rewritten around the macro reads as "already gated",
+            # so the flag stays 0, the loop skips the patch, and the build keeps the open macro.
+            # When the patch does apply, the plain run over the patched header is the proof it
+            # landed: it requires 16.1 and 16.6 to answer 0, 17.0 and later to answer 1, and every
+            # platform the original block left out to still answer 0.
+            if [ "$(basename "$p")" = ios16-avaudioapplication-deployment-gate.patch ]; then
+              if ! python3 scripts/check-avaudioapplication-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -2826,6 +2876,24 @@ jobs:
           python3 scripts/check-ui-glass-effect-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
+      - name: Check the AVAudioApplication API is behind a 17.0 iOS deployment target
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-avaudioapplication-deployment-gate.patch is what keeps a 16.1 build off
+          # the three iOS 17.0 AVFAudio references CoreAudioCaptureUnit.mm makes. The 626 tree
+          # defines HAVE_AVAUDIOAPPLICATION for every iOS build with no deployment-target test, so
+          # the class soft-link's +sharedInstance at :85, the notification name at :117 and the
+          # userInfo key at :73 all compile against a framework that exports none of them on 16.1
+          # (device readings in docs/ios16-avaudioapplication-deployment-gate.md, with four
+          # positive controls).
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's post-apply check too, and that is the run that needs the answer most. A ref
+          # with no HAVE_AVAUDIOAPPLICATION at all (18.3.1) has nothing to gate and the checker
+          # prints SKIP.
+          python3 scripts/check-avaudioapplication-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
 
       - name: Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5
         if: inputs.apply_patch == 'true'

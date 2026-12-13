@@ -358,21 +358,22 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
   UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the NSURL encoding
   initializer is unreachable from the 16.1 build`, `Check the UI glass effect macro is off below an
-  iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the
-  CoreGraphics macros are off at an iOS 16 deployment target`, `Check the CoreGraphics SPI names are
-  gated in the legacy allowlists`, `Check both secure coding macros follow their deployment-target
-  clauses`, `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment
-  targets`, then `Assert iOS 16.1 deployment gates` over the built images.
+  iOS 26 deployment target`, `Check the AVAudioApplication API is behind a 17.0 iOS deployment target`,
+  `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the CoreGraphics macros are off at an
+  iOS 16 deployment target`, `Check the CoreGraphics SPI names are gated in the legacy allowlists`,
+  `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
+  CoreText and IOSurface switches are behind their deployment targets`, then `Assert iOS 16.1
+  deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 61 files: 59 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 62 files: 60 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 38 patches for the runtime differences a 16.1 UI process causes. The two message-number
+`ios16-*` — 39 patches for the runtime differences a 16.1 UI process causes. The two message-number
 translation files share one row because one file serves each tree shape:
 
 | Patch | Fault it prevents |
@@ -380,6 +381,7 @@ translation files share one row because one file serves each tree shape:
 | `ios16-advanced-privacy-protections-deployment-gate` | 626 leaves `HAVE_SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS` on for every `PLATFORM(COCOA)` with no deployment-target test, so four sends compile in that reach `-[NSMutableURLRequest _useEnhancedPrivacyMode]` and `-_blockTrackers`; the 16.1 CFNetwork implements neither selector, and `ResourceRequestCocoa.mm:55` runs for every request built from a platform request. The patch restores the 18.3.1 five-platform version clause, keeping the `!defined` guard |
 | `ios16-asc-presenter-login-choice-guards` | 16.x `AuthenticationServicesCore` implements the `identifier:` login-choice initializers only; the unguarded `userHandle:` send raises `doesNotRecognizeSelector:` in the UI process |
 | `ios16-asc-publickeycredential-selector-guards` | same for `setClientDataJSON:`, the six-argument `clientDataJSON:` assertion initializer and `setWindowSceneIdentifier:`, where 16.x has the `clientDataHash:` forms |
+| `ios16-avaudioapplication-deployment-gate` | puts an `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000` clause on `HAVE_AVAUDIOAPPLICATION`, which 626 opens for every `PLATFORM(MAC) || PLATFORM(IOS)` build with no version test; `AVAudioApplication` and both mute constants (`_AVAudioApplicationInputMuteStateChangeNotification`, `_AVAudioApplicationMuteStateKey`) are iOS 17.0 per `WebKitLibraries/SDKDBs/iphoneos/AVFAudio.partial.sdkdb`, so at 16.1 the class reference at `CoreAudioCaptureUnit.mm:85` survives as a warning alone (61a836f appends `-Wno-error=unguarded-availability` at `Source/WebCore/Configurations/Base.xcconfig:90`) while the two constants, soft-linked without the optional flag, abort at their `RELEASE_ASSERT_WITH_MESSAGE` on first read, which is the hazard the gate removes; the macOS arm gains the same 14.0 floor and no macOS build here targets below 15.0 |
 | `ios16-avfoundation-softlink-availability` | annotates `allocAVSampleBufferVideoRendererInstance` (iOS 17.0) and `allocAVVideoPerformanceMetricsInstance` (iOS 17.4) in both `AVFoundationSoftLink` files; bare, clang rejects their iOS 17 return types with `-Wunguarded-availability-new` while compiling PAL at 16.1 |
 | `ios16-avsamplebuffer-layer-arm-conversion` | fences the `AcceleratedVideoMode::Layer` arm of `AudioVideoRendererAVFObjC.mm` behind `HAVE(AVSAMPLEBUFFERVIDEORENDERER)`: once `ios16-avsamplebuffer-video-renderer-gate` sets the macro to 0 at 16.1, the category that makes the `RetainPtr<AVSampleBufferVideoRenderer>` to `RetainPtr<WebSampleBufferVideoRendering>` assignment viable is not declared, so the conversion at `:1648` has no candidate constructor and the compile stops there as run 48982199805 recorded |
 | `ios16-avsamplebuffer-video-renderer-gate` | turns the 626 tree's unconditional `HAVE_AVSAMPLEBUFFERVIDEORENDERER` into a deployment-target condition, so a 16.1 build stops naming `AVSampleBufferVideoRenderer` (iOS 17.0), `AVVideoPerformanceMetrics` (iOS 17.4) and `-isReadyForDisplay` (iOS 17.4) under `-Werror,-Wunguarded-availability-new`; the remaining references sit inside `ALLOW_NEW_API_WITHOUT_GUARDS` or an `@available(iOS 17.4, *)` check |
@@ -473,7 +475,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 46 records, grouped by what they answer.
+`docs/` holds 47 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -547,7 +549,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (17):
+Building (18):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -588,6 +590,10 @@ Building (17):
   `UIScrollView` indicator-colour selectors 16.1 does not implement, the fourteen lines across five
   files that use them, and why the fix has both the restored 26.0 macro gate and the capability
   tests at the two send sites.
+- [`ios16-avaudioapplication-deployment-gate.md`](docs/ios16-avaudioapplication-deployment-gate.md) —
+  the three iOS 17.0 AVFAudio references `HAVE_AVAUDIOAPPLICATION` pulls into a 16.1 build, the
+  `RELEASE_ASSERT` that the two non-optional constant links hit once a constant is read, and why
+  the warnings the class references now compile into leave that runtime abort as the real hazard.
 - [`ios16-content-swipe-gesture-recognizer-gate.md`](docs/ios16-content-swipe-gesture-recognizer-gate.md)
   — the two `contentSwipeGestureRecognizer` sends a 16.1 build compiles, and why
   `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` belongs at a 26.0 deployment target.
