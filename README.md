@@ -408,7 +408,12 @@ stops citing a construct the manifest lists, or when a section quotes a workflow
 position or an absolute step or `run:` block total. Comments do not count, whether the whole line is
 commented out or the text sits after a command's `#`. None of those numbers is stored: a line and a
 step position both move with every step added above them, so the sections name the construct and the
-checker resolves it at run time. Run it after any edit to `build-webkit.yml`.
+checker resolves it at run time. Outside those sections a number is still allowed, but a full-path
+citation of `.github/workflows/build-webkit.yml` with `:N` or `:N-M` in `docs/*.md` must stay inside
+the file and clear of blank lines, and the clause carrying it, split at `。！？；`, must hold a
+backticked span that appears in the code of those lines; a citation onto a comment-only line cannot
+pass. A bare `:NNN`, and a citation outside `docs/`, are out of scope. Run it after an edit to the
+workflow or to a document that cites it.
 
 ## Patches
 
