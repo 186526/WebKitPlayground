@@ -240,6 +240,39 @@ jobs:
             echo "::error::no scripts/test-*.sh suite ran, so the deployment gate checker would go untested"
             exit 1
           fi
+          # The two basebin suites are named for the same reason the shell suite is, plus a second
+          # one: they live under tools/, which the python glob above never reads, so its loop would
+          # not reach them at all. Widening the glob to tools/*/test*.py would instead sweep in
+          # whatever a later mission drops under tools/, including files that are helpers rather
+          # than suites. They belong in this step and not in basebin-build.yml, which is the other
+          # workflow that runs these tools: that job clones Dopamine and installs theos with the
+          # iPhoneOS 16.5 SDK because it has to build basebin.tar, while these two suites build
+          # their own synthetic Mach-O and tar images under a temporary directory and need nothing
+          # but python3, so this step can fail on them in its first minute. Their output stays on
+          # stdout, unfiltered, so a failing case is in the log without re-running anything.
+          basebin_suites=(
+            tools/basebin-restore/test-rebuild-gen-dyld.py
+            tools/basebin-persist/test_restore_basebin.py
+          )
+          for suite in "${basebin_suites[@]}"; do
+            if [ ! -f "${suite}" ]; then
+              echo "::error::basebin suite ${suite} is not on disk, so this step no longer covers it"
+              exit 1
+            fi
+          done
+          basebin_ran=0
+          for suite in "${basebin_suites[@]}"; do
+            echo "== ${suite}"
+            python3 "${suite}"
+            basebin_ran=$((basebin_ran + 1))
+          done
+          echo "ran ${basebin_ran} of ${#basebin_suites[@]} basebin suites"
+          # Its own guard, like the shell list above: an emptied array would otherwise pass this
+          # step while the restore and rebuild tools went untested.
+          if [ "${basebin_ran}" -eq 0 ]; then
+            echo "::error::no basebin suite ran, so this step would pass without testing those tools"
+            exit 1
+          fi
 
       - name: Measure disk before clone
         continue-on-error: true
