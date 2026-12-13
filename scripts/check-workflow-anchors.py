@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""Require every construct a registration section cites to exist in the workflow.
+
+The eleven documents that register their checker in .github/workflows/build-webkit.yml name the flag
+initialisation, the precheck call, the echo line, the case arm, the post-apply recheck and the
+standalone gate step. They name them by text: a flag assignment, a script invocation, a message, a
+patch name or a step title. No section quotes a workflow line number or a step position.
+
+A line number cannot hold. Every gate added to the workflow shifts the lines below it, so a number
+measured on one tip is stale on the next, and a merge that adds a step moves every anchor below the
+edit. A step position moves the same way. The text of a construct does not move with the edit, so the
+manifest is keyed on it and the checker resolves each entry against the file at run time.
+
+For each entry it checks three things:
+
+  * the construct appears in exactly one workflow line, counted on the code before any trailing
+    ``#``, so a construct deleted by an edit or duplicated by a careless merge fails here instead of
+    after a 90-minute build, and a gate disabled by a comment no longer resolves;
+  * the section still carries the text that cites the construct, so a document edited to describe
+    something else cannot pass against a stale manifest;
+  * the section carries no workflow line number, no step position and no absolute step or run-block
+    total, because each of those is wrong after the next merge. These three scans read the
+    registration section only, not the rest of the document.
+
+The workflow size is measured from the parsed YAML and only reported; nothing is asserted against it.
+
+Usage:
+  scripts/check-workflow-anchors.py
+  scripts/check-workflow-anchors.py --workflow .github/workflows/build-webkit.yml
+
+  # exit 0: every cited construct resolves and every section is free of moving numbers
+  # exit 1: a construct is gone or ambiguous, a section stopped citing it, or a section quotes a
+  #         line number, a step position or a total
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+COREGRAPHICS = "docs/ios16-coregraphics-deployment-gates.md"
+LIQUID_GLASS = "docs/ios16-liquid-glass-deployment-gate.md"
+SPI_AUDIT_SPLIT = "docs/ios16-spi-audit-legacy-allowlist-split.md"
+SECURE_CODING = "docs/ios16-secure-coding-deployment-gates.md"
+ADVANCED_PRIVACY = "docs/ios16-advanced-privacy-protections-deployment-gate.md"
+VECTOR_DATA = "docs/ios16-vector-data-private-data.md"
+UITOUCH_ROLLANGLE = "docs/ios16-uitouch-rollangle-gate.md"
+UI_GLASS_EFFECT = "docs/ios16-ui-glass-effect-gate.md"
+CONTENT_SWIPE = "docs/ios16-content-swipe-gesture-recognizer-gate.md"
+CM_TAGGED = "docs/ios16-cm-tagged-buffer-group-gates.md"
+IPC_TRANSLATION = "docs/ios16-ipc-message-number-translation.md"
+
+# The heading each section carries. A renamed or renumbered section fails here, because the manifest
+# is filed under that title.
+SECTIONS: tuple[tuple[str, str], ...] = (
+    (COREGRAPHICS, "11. 工作流里的注册"),
+    (LIQUID_GLASS, "8. 工作流里的注册"),
+    (SPI_AUDIT_SPLIT, "9. 工作流里的注册"),
+    (SECURE_CODING, "8. 工作流的注册位置与跳过条件"),
+    (ADVANCED_PRIVACY, "8. 工作流的注册位置与跳过条件"),
+    (VECTOR_DATA, "7. 工作流的两个判定条件与各树的答案"),
+    (UITOUCH_ROLLANGLE, "6. 工作流在四个点注册"),
+    (UI_GLASS_EFFECT, "9. 工作流中的四个注册点"),
+    (CONTENT_SWIPE, "8. 工作流接入点"),
+    (CM_TAGGED, "8. 工作流的注册方式"),
+    (IPC_TRANSLATION, "4.2.1 工作流对补丁落盘结果的三条断言"),
+)
+
+
+@dataclass(frozen=True)
+class Registration:
+    doc: str
+    section: str
+    # The text the section must carry. It is the construct's name, never a line number or a step
+    # position, so it survives any edit that leaves the construct in place.
+    cite: str
+    # The regular expression that must match exactly one line of the workflow.
+    pattern: str
+
+
+REGISTRATIONS: tuple[Registration, ...] = (
+    # CoreGraphics: two flags, two prechecks, two echoes, two case arms, three rechecks, two steps.
+    Registration(COREGRAPHICS, "11. 工作流里的注册", "ref_needs_coregraphics_gate=0", r"^\s*ref_needs_coregraphics_gate=0$"),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        "ref_needs_coregraphics_spi_allowlist=0",
+        r"^\s*ref_needs_coregraphics_spi_allowlist=0$",
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        "check-coregraphics-deployment-gates.py --needs-gate",
+        r"check-coregraphics-deployment-gates\.py --needs-gate",
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        "check-coregraphics-deployment-gates.py --needs-allowlist",
+        r"check-coregraphics-deployment-gates\.py --needs-allowlist",
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        "the CoreGraphics colour-matrix and PDF area-of-interest gate patches are required",
+        r"the CoreGraphics colour-matrix and PDF area-of-interest gate patches are required",
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        "the CoreGraphics SPI allowlist patch is required",
+        r"the CoreGraphics SPI allowlist patch is required",
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        "ios16-cgstyle-colormatrix-blur-gate.patch|ios16-coregraphics-pdf-area-of-interest-gate.patch)",
+        r"^\s*ios16-cgstyle-colormatrix-blur-gate\.patch\|ios16-coregraphics-pdf-area-of-interest-gate\.patch\)$",
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        "ios16-spi-audit-legacy-coregraphics-symbols.patch)",
+        r"^\s*ios16-spi-audit-legacy-coregraphics-symbols\.patch\)$",
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        'basename "$p")" = ios16-cgstyle-colormatrix-blur-gate.patch',
+        r'basename "\$p"\)" = ios16-cgstyle-colormatrix-blur-gate\.patch',
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        'basename "$p")" = ios16-coregraphics-pdf-area-of-interest-gate.patch',
+        r'basename "\$p"\)" = ios16-coregraphics-pdf-area-of-interest-gate\.patch',
+    ),
+    Registration(
+        COREGRAPHICS,
+        "11. 工作流里的注册",
+        'basename "$p")" = ios16-spi-audit-legacy-coregraphics-symbols.patch',
+        r'basename "\$p"\)" = ios16-spi-audit-legacy-coregraphics-symbols\.patch',
+    ),
+    # Liquid Glass: flag, precheck, echo, case arm, recheck, step.
+    Registration(LIQUID_GLASS, "8. 工作流里的注册", "ref_needs_liquid_glass_gate=0", r"^\s*ref_needs_liquid_glass_gate=0$"),
+    Registration(
+        LIQUID_GLASS,
+        "8. 工作流里的注册",
+        "check-liquid-glass-gate.py --needs-gate",
+        r"check-liquid-glass-gate\.py --needs-gate",
+    ),
+    Registration(
+        LIQUID_GLASS,
+        "8. 工作流里的注册",
+        "the Liquid Glass deployment-target gate is required",
+        r"the Liquid Glass deployment-target gate is required",
+    ),
+    Registration(
+        LIQUID_GLASS,
+        "8. 工作流里的注册",
+        "ios16-liquid-glass-deployment-gate.patch)",
+        r"^\s*ios16-liquid-glass-deployment-gate\.patch\)$",
+    ),
+    Registration(
+        LIQUID_GLASS,
+        "8. 工作流里的注册",
+        'basename "$p")" = ios16-liquid-glass-deployment-gate.patch',
+        r'basename "\$p"\)" = ios16-liquid-glass-deployment-gate\.patch',
+    ),
+    # SPI audit split: flag, precheck, echo, case arm, recheck, four steps.
+    Registration(
+        SPI_AUDIT_SPLIT,
+        "9. 工作流里的注册",
+        "ref_needs_spi_audit_legacy_split=0",
+        r"^\s*ref_needs_spi_audit_legacy_split=0$",
+    ),
+    Registration(
+        SPI_AUDIT_SPLIT,
+        "9. 工作流里的注册",
+        "check-allowedspi-legacy-split.py --needs-patch",
+        r"check-allowedspi-legacy-split\.py --needs-patch",
+    ),
+    Registration(
+        SPI_AUDIT_SPLIT,
+        "9. 工作流里的注册",
+        "the WebCore SPI audit allowlist split is required",
+        r"the WebCore SPI audit allowlist split is required",
+    ),
+    Registration(
+        SPI_AUDIT_SPLIT,
+        "9. 工作流里的注册",
+        "ios16-spi-audit-legacy-allowlist-split.patch)",
+        r"^\s*ios16-spi-audit-legacy-allowlist-split\.patch\)$",
+    ),
+    Registration(
+        SPI_AUDIT_SPLIT,
+        "9. 工作流里的注册",
+        'basename "$p")" = ios16-spi-audit-legacy-allowlist-split.patch',
+        r'basename "\$p"\)" = ios16-spi-audit-legacy-allowlist-split\.patch',
+    ),
+    # Secure coding: flag, precheck, echo, two case arms, two rechecks, one step.
+    Registration(
+        SECURE_CODING,
+        "8. 工作流的注册位置与跳过条件",
+        "ref_needs_secure_coding_gates=0",
+        r"^\s*ref_needs_secure_coding_gates=0$",
+    ),
+    Registration(
+        SECURE_CODING,
+        "8. 工作流的注册位置与跳过条件",
+        "check-secure-coding-deployment-gates.py --needs-gate",
+        r"check-secure-coding-deployment-gates\.py --needs-gate",
+    ),
+    Registration(
+        SECURE_CODING,
+        "8. 工作流的注册位置与跳过条件",
+        "the secure coding deployment gate patches are required",
+        r"the secure coding deployment gate patches are required",
+    ),
+    Registration(
+        SECURE_CODING,
+        "8. 工作流的注册位置与跳过条件",
+        "ios16-secure-coding-nsurlrequest-gate.patch)",
+        r"^\s*ios16-secure-coding-nsurlrequest-gate\.patch\)$",
+    ),
+    Registration(
+        SECURE_CODING,
+        "8. 工作流的注册位置与跳过条件",
+        "ios16-secure-coding-protectionspace-gate.patch)",
+        r"^\s*ios16-secure-coding-protectionspace-gate\.patch\)$",
+    ),
+    Registration(
+        SECURE_CODING,
+        "8. 工作流的注册位置与跳过条件",
+        'basename "$p")" = ios16-secure-coding-nsurlrequest-gate.patch',
+        r'basename "\$p"\)" = ios16-secure-coding-nsurlrequest-gate\.patch',
+    ),
+    Registration(
+        SECURE_CODING,
+        "8. 工作流的注册位置与跳过条件",
+        'basename "$p")" = ios16-secure-coding-protectionspace-gate.patch',
+        r'basename "\$p"\)" = ios16-secure-coding-protectionspace-gate\.patch',
+    ),
+    # Advanced privacy: four prechecks, four rechecks, four steps. It shares the allowlist split's
+    # precheck and recheck lines with the split document, which cites the same constructs.
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        "check-advanced-privacy-protections-gate.py --needs-gate",
+        r"check-advanced-privacy-protections-gate\.py --needs-gate",
+    ),
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        "check-ui-window-scene-geometry-coordinate-space.py --needs-gate",
+        r"check-ui-window-scene-geometry-coordinate-space\.py --needs-gate",
+    ),
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        "check-uikit-scrollbar-color-guard.py --needs-guard",
+        r"check-uikit-scrollbar-color-guard\.py --needs-guard",
+    ),
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        "check-allowedspi-legacy-split.py --needs-patch",
+        r"check-allowedspi-legacy-split\.py --needs-patch",
+    ),
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        'basename "$p")" = ios16-advanced-privacy-protections-deployment-gate.patch',
+        r'basename "\$p"\)" = ios16-advanced-privacy-protections-deployment-gate\.patch',
+    ),
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        'basename "$p")" = ios16-ui-window-scene-geometry-coordinate-space-gate.patch',
+        r'basename "\$p"\)" = ios16-ui-window-scene-geometry-coordinate-space-gate\.patch',
+    ),
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        'basename "$p")" = ios16-uiscrollview-scroll-indicator-color-guard.patch',
+        r'basename "\$p"\)" = ios16-uiscrollview-scroll-indicator-color-guard\.patch',
+    ),
+    Registration(
+        ADVANCED_PRIVACY,
+        "8. 工作流的注册位置与跳过条件",
+        'basename "$p")" = ios16-spi-audit-legacy-allowlist-split.patch',
+        r'basename "\$p"\)" = ios16-spi-audit-legacy-allowlist-split\.patch',
+    ),
+    # Vector data: the apply command, the two-condition test, the case arm and its skip message.
+    # Vector data section 6 is a source-tree section: its line numbers name WebKit files, so it is
+    # checked for the construct it cites but not scanned for stray workflow numbers, which is why it
+    # is absent from SECTIONS.
+    Registration(
+        VECTOR_DATA,
+        "6. 补丁的 hunk 上下文跨过了两棵树的分歧点",
+        'git -C WebKit apply --unidiff-zero -v "$PWD/$p"',
+        r"git -C WebKit apply --unidiff-zero -v \"\$PWD/\$p\"",
+    ),
+    Registration(
+        VECTOR_DATA,
+        "7. 工作流的两个判定条件与各树的答案",
+        "if grep -qF 'magicCookie.data()'",
+        r"if grep -qF 'magicCookie\.data\(\)'",
+    ),
+    Registration(
+        VECTOR_DATA,
+        "7. 工作流的两个判定条件与各树的答案",
+        "ref_needs_vector_data_gates=1",
+        r"ref_needs_vector_data_gates=1",
+    ),
+    Registration(
+        VECTOR_DATA,
+        "7. 工作流的两个判定条件与各树的答案",
+        "ios16-vector-data-private-callers.patch)",
+        r"^\s*ios16-vector-data-private-callers\.patch\)$",
+    ),
+    Registration(
+        VECTOR_DATA,
+        "7. 工作流的两个判定条件与各树的答案",
+        "does not write a Vector through the private data()",
+        r"does not write a Vector through the private data\(\)",
+    ),
+    # UITouch rollAngle: flag, case arm, step.
+    Registration(
+        UITOUCH_ROLLANGLE,
+        "6. 工作流在四个点注册",
+        "ref_needs_uitouch_rollangle_gate=0",
+        r"^\s*ref_needs_uitouch_rollangle_gate=0$",
+    ),
+    Registration(
+        UITOUCH_ROLLANGLE,
+        "6. 工作流在四个点注册",
+        "ios16-uitouch-rollangle-deployment-gate.patch",
+        r"^\s*ios16-uitouch-rollangle-deployment-gate\.patch\)$",
+    ),
+    # UI glass effect: flag, echo, case arm, step.
+    Registration(
+        UI_GLASS_EFFECT,
+        "9. 工作流中的四个注册点",
+        "ref_needs_ui_glass_effect_gate=0",
+        r"^\s*ref_needs_ui_glass_effect_gate=0$",
+    ),
+    Registration(
+        UI_GLASS_EFFECT,
+        "9. 工作流中的四个注册点",
+        "the UI glass effect gate patch is required",
+        r"the UI glass effect gate patch is required",
+    ),
+    Registration(
+        UI_GLASS_EFFECT,
+        "9. 工作流中的四个注册点",
+        "ios16-ui-glass-effect-deployment-gate.patch)",
+        r"^\s*ios16-ui-glass-effect-deployment-gate\.patch\)$",
+    ),
+    # Content swipe: flag, case arm, step.
+    Registration(
+        CONTENT_SWIPE,
+        "8. 工作流接入点",
+        "ref_needs_content_swipe_gesture_recognizer_gate",
+        r"^\s*ref_needs_content_swipe_gesture_recognizer_gate=0$",
+    ),
+    Registration(
+        CONTENT_SWIPE,
+        "8. 工作流接入点",
+        "ios16-content-swipe-gesture-recognizer-deployment-gate.patch",
+        r"^\s*ios16-content-swipe-gesture-recognizer-deployment-gate\.patch\)$",
+    ),
+    # CM tagged buffer group: the flag, and the two greps of its predicate. The first grep must find
+    # the symbol, the second must not find the switch; both are pinned with their operator so the
+    # comment above the predicate, which names the same strings, is not counted.
+    Registration(
+        CM_TAGGED,
+        "8. 工作流的注册方式",
+        "ref_needs_cmtag_decode_gates",
+        r"^\s*ref_needs_cmtag_decode_gates=1$",
+    ),
+    Registration(
+        CM_TAGGED,
+        "8. 工作流的注册方式",
+        "CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup",
+        r"^\s*(?:if )?grep -qF 'CMTaggedBufferGroupFormatDescriptionCreateForTaggedBufferGroup'",
+    ),
+    Registration(
+        CM_TAGGED,
+        "8. 工作流的注册方式",
+        "CM_TAGGED_BUFFER_GROUP",
+        r"^\s*! grep -qF 'CM_TAGGED_BUFFER_GROUP'",
+    ),
+    # IPC translation: the three assertions on what the patch wrote.
+    Registration(
+        IPC_TRANSLATION,
+        "4.2.1 工作流对补丁落盘结果的三条断言",
+        "PATCH NEW FILE MISSING:",
+        r"PATCH NEW FILE MISSING:",
+    ),
+    Registration(
+        IPC_TRANSLATION,
+        "4.2.1 工作流对补丁落盘结果的三条断言",
+        "PATCH INCLUDE UNRESOLVED:",
+        r"PATCH INCLUDE UNRESOLVED:",
+    ),
+    Registration(
+        IPC_TRANSLATION,
+        "4.2.1 工作流对补丁落盘结果的三条断言",
+        "translateOutgoingMessageName",
+        r"git -C WebKit grep -q translateOutgoingMessageName",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class StepRegistration:
+    doc: str
+    section: str
+    # The title the workflow gives the step. The section cites it and nothing else: the position is
+    # measured on every run and printed, never stored.
+    title: str
+
+
+STEP_REGISTRATIONS: tuple[StepRegistration, ...] = (
+    StepRegistration(COREGRAPHICS, "11. 工作流里的注册", "Check the CoreGraphics macros are off at an iOS 16 deployment target"),
+    StepRegistration(COREGRAPHICS, "11. 工作流里的注册", "Check the CoreGraphics SPI names are gated in the legacy allowlists"),
+    StepRegistration(LIQUID_GLASS, "8. 工作流里的注册", "Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target"),
+    StepRegistration(SPI_AUDIT_SPLIT, "9. 工作流里的注册", "Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0"),
+    StepRegistration(SPI_AUDIT_SPLIT, "9. 工作流里的注册", "Check the advanced privacy protections macro is off at an iOS 16 deployment target"),
+    StepRegistration(SPI_AUDIT_SPLIT, "9. 工作流里的注册", "Check the window scene geometry reads are unreachable from the 16.1 build"),
+    StepRegistration(SPI_AUDIT_SPLIT, "9. 工作流里的注册", "Check the scroll indicator color sends are behind a capability test"),
+    StepRegistration(SECURE_CODING, "8. 工作流的注册位置与跳过条件", "Check both secure coding macros follow their deployment-target clauses"),
+    StepRegistration(ADVANCED_PRIVACY, "8. 工作流的注册位置与跳过条件", "Check the advanced privacy protections macro is off at an iOS 16 deployment target"),
+    StepRegistration(ADVANCED_PRIVACY, "8. 工作流的注册位置与跳过条件", "Check the window scene geometry reads are unreachable from the 16.1 build"),
+    StepRegistration(ADVANCED_PRIVACY, "8. 工作流的注册位置与跳过条件", "Check the scroll indicator color sends are behind a capability test"),
+    StepRegistration(ADVANCED_PRIVACY, "8. 工作流的注册位置与跳过条件", "Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0"),
+    StepRegistration(UITOUCH_ROLLANGLE, "6. 工作流在四个点注册", "Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5"),
+    StepRegistration(UI_GLASS_EFFECT, "9. 工作流中的四个注册点", "Check the UI glass effect macro is off below an iOS 26 deployment target"),
+    StepRegistration(CONTENT_SWIPE, "8. 工作流接入点", "Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0"),
+)
+
+# Tokens in these sections that cite a line in another file, not the workflow. They stay out of the
+# line-token scan; every other line token is a workflow anchor that would move with the next edit.
+FOREIGN_ANCHORS: dict[tuple[str, str], frozenset[str]] = {
+    (VECTOR_DATA, "7. 工作流的两个判定条件与各树的答案"): frozenset({":397", ":85", ":356"}),
+}
+
+COUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\d+\s*个步骤"),
+    re.compile(r"\d+\s*个\s*`run:`\s*块"),
+    re.compile(r"\d+\s*个带\s*`run:`\s*块"),
+)
+
+# A step position moves whenever a step is added above it, exactly like a line number.
+POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"第\s*\d+\s*个步骤"),
+    re.compile(r"下标\s*\d+"),
+)
+
+LINE_TOKEN = re.compile(r":\d+(?:-\d+)?(?![\d])")
+
+# The title the line scanner gives a step that opens with neither ``name`` nor ``uses``. It cannot
+# collide with a registered title, because ``check_step`` compares titles exactly.
+UNNAMED_STEP = "(unnamed step)"
+
+
+def read_documents(repo_root: Path) -> dict[str, list[str]]:
+    texts: dict[str, list[str]] = {}
+    for doc, _ in SECTIONS:
+        path = repo_root / doc
+        if not path.is_file():
+            raise SystemExit(f"Error: {path} not found")
+        texts[doc] = path.read_text(encoding="utf-8").splitlines()
+    return texts
+
+
+def section_bounds(lines: list[str], heading: str) -> tuple[int, int] | None:
+    start = None
+    level = 0
+    for index, line in enumerate(lines):
+        match = re.match(r"^(#{2,4})\s+(.*)$", line)
+        if not match:
+            continue
+        if start is None:
+            if match.group(2).strip() == heading:
+                start = index
+                level = len(match.group(1))
+            continue
+        if len(match.group(1)) <= level:
+            return start, index
+    if start is None:
+        return None
+    return start, len(lines)
+
+
+def section_text(lines: list[str], heading: str) -> str | None:
+    bounds = section_bounds(lines, heading)
+    if bounds is None:
+        return None
+    return "\n".join(lines[bounds[0] : bounds[1]])
+
+
+def section_lines(lines: list[str], heading: str) -> list[tuple[int, str]] | None:
+    """The section's lines with their one-based document numbers, so a finding can point at one."""
+    bounds = section_bounds(lines, heading)
+    if bounds is None:
+        return None
+    start, end = bounds
+    return [(index + 1, lines[index]) for index in range(start, end)]
+
+
+def flatten(text: str) -> str:
+    """Collapse the line breaks a wrapped paragraph introduces, so a citation can be searched."""
+    return re.sub(r"\s+", " ", text)
+
+
+def code_of(line: str) -> str:
+    """The part of a shell line before its trailing comment, or "" for a comment-only line.
+
+    A `#` inside a quoted argument would truncate the code portion too, but no registered construct
+    takes an argument containing one, so the split is exact for every pattern in the manifest.
+    """
+    if line.lstrip().startswith("#"):
+        return ""
+    return line.split("#", 1)[0]
+
+
+def workflow_steps(lines: list[str]) -> list[tuple[int, str]]:
+    """The steps the line scanner sees, keyed by their title.
+
+    A step may open without a ``name`` or ``uses`` key — ``- run: echo ...`` is a legal step — so the
+    scanner takes every list item at the step indentation. ``main`` compares its length against the
+    parsed YAML, and an unnamed step must not shorten the list.
+    """
+    steps: list[tuple[int, str]] = []
+    for number, line in enumerate(lines, 1):
+        match = re.match(r"^      - (.*)$", line)
+        if not match:
+            continue
+        title = re.match(r"^(?:name|uses):\s*(.*)$", match.group(1))
+        steps.append((number, title.group(1).strip() if title else UNNAMED_STEP))
+    return steps
+
+
+def workflow_size(workflow_path: Path) -> tuple[int, int]:
+    """Count the step elements and those carrying a ``run`` key, from the parsed YAML.
+
+    Reported, never asserted: the workflow grows with every gate, so a fixed expected value would
+    fail on an edit that has nothing to do with the registration sections.
+    """
+    try:
+        document = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise SystemExit(f"Error: {workflow_path} is not valid YAML: {error}") from error
+    jobs = document.get("jobs") if isinstance(document, dict) else None
+    if not isinstance(jobs, dict):
+        raise SystemExit(f"Error: {workflow_path} has no jobs mapping")
+    elements = 0
+    with_run = 0
+    for job in jobs.values():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            continue
+        elements += len(steps)
+        with_run += sum(1 for step in steps if isinstance(step, dict) and "run" in step)
+    return elements, with_run
+
+
+def registered_sections() -> list[tuple[str, str]]:
+    """Every (document, section) the manifest refers to, once, in manifest order.
+
+    ``SECTIONS`` names the eleven registration sections; an entry may cite a section outside that
+    list, so a missing section is looked up from both or that one would go unreported.
+    """
+    pairs = list(SECTIONS)
+    for entry in (*REGISTRATIONS, *STEP_REGISTRATIONS):
+        pair = (entry.doc, entry.section)
+        if pair not in pairs:
+            pairs.append(pair)
+    return pairs
+
+
+def check_registration(entry: Registration, workflow: list[str], texts: dict[str, list[str]]) -> list[str]:
+    text = section_text(texts[entry.doc], entry.section)
+    if text is None:
+        # main reports a missing section once per (document, section); repeating it per entry would
+        # bury that finding under one identical line for every entry filed under the section.
+        return []
+
+    failures: list[str] = []
+    if entry.cite not in flatten(text):
+        failures.append(
+            f"{entry.doc} §{entry.section}: the section no longer cites 「{entry.cite}」"
+        )
+
+    # A commented-out construct is not a registration, whether the whole line is a comment or the
+    # text sits after a command's `#`. The workflow carries comments that quote the same text as the
+    # gate they explain, so scanning them would report an ambiguity that is not there, and a gate
+    # disabled by a leading `#` or hidden behind a trailing one would still resolve.
+    hits = [
+        number
+        for number, line in enumerate(workflow, 1)
+        if re.search(entry.pattern, code_of(line))
+    ]
+    if not hits:
+        failures.append(
+            f"{entry.doc} §{entry.section}: 「{entry.cite}」 matches no line of the workflow, so the "
+            f"construct is gone (/{entry.pattern}/)"
+        )
+    elif len(hits) > 1:
+        failures.append(
+            f"{entry.doc} §{entry.section}: 「{entry.cite}」 matches {len(hits)} workflow lines "
+            f"({', '.join(str(number) for number in hits)}), so the construct cannot be identified by "
+            f"text alone (/{entry.pattern}/)"
+        )
+    else:
+        print(f"ok   {entry.doc} §{entry.section} {entry.cite} -> workflow:{hits[0]}")
+    return failures
+
+
+def check_step(entry: StepRegistration, steps: list[tuple[int, str]], texts: dict[str, list[str]]) -> list[str]:
+    text = section_text(texts[entry.doc], entry.section)
+    if text is None:
+        # Reported once by main, like check_registration.
+        return []
+
+    failures: list[str] = []
+    if entry.title not in flatten(text):
+        failures.append(f"{entry.doc} §{entry.section}: the section no longer cites the step 「{entry.title}」")
+
+    matches = [(number, position) for position, (number, title) in enumerate(steps, 1) if title == entry.title]
+    if not matches:
+        failures.append(f"workflow has no step named 「{entry.title}」")
+    elif len(matches) > 1:
+        failures.append(
+            f"workflow has {len(matches)} steps named 「{entry.title}」, so the step cannot be identified "
+            f"by title alone"
+        )
+    else:
+        number, position = matches[0]
+        print(f"ok   {entry.doc} §{entry.section} step {entry.title} -> workflow:{number}, step {position}")
+    return failures
+
+
+def check_counts(texts: dict[str, list[str]]) -> list[str]:
+    """Reject an absolute step or run-block total in these sections.
+
+    The workflow grows whenever a gate lands, so a section that says "now 52 steps" is wrong after the
+    next merge. The checker measures the real size at run time for its report; the sections carry no
+    number, so nothing has to be edited when the workflow grows.
+
+    The scan is limited to the registration section, as ``check_line_tokens`` is: a total quoted
+    elsewhere in the document is not this checker's subject.
+    """
+    failures: list[str] = []
+    # An ordinal such as 「第 28 个步骤」 names a position, not a total; strip it before scanning so
+    # it is reported once, by check_positions, rather than twice.
+    strip_ordinal = re.compile(r"第\s*\d+\s*个步骤")
+    for doc, heading in SECTIONS:
+        lines = section_lines(texts[doc], heading)
+        if lines is None:
+            # A missing section was reported once by main; the number scans skip it rather than
+            # repeat that finding.
+            continue
+        for number, line in lines:
+            line = strip_ordinal.sub("", line)
+            for pattern in COUNT_PATTERNS:
+                for match in pattern.finditer(line):
+                    failures.append(
+                        f"{doc}:{number}: §{heading} states an absolute count 「{match.group(0)}」; a "
+                        f"section must not quote a total that the next workflow addition invalidates"
+                    )
+    return failures
+
+
+def check_positions(texts: dict[str, list[str]]) -> list[str]:
+    """Reject a step position, which moves whenever a step is added above it.
+
+    Limited to the registration section, like ``check_counts``.
+    """
+    failures: list[str] = []
+    for doc, heading in SECTIONS:
+        lines = section_lines(texts[doc], heading)
+        if lines is None:
+            continue
+        for number, line in lines:
+            for pattern in POSITION_PATTERNS:
+                for match in pattern.finditer(line):
+                    failures.append(
+                        f"{doc}:{number}: §{heading} states a step position 「{match.group(0)}」; adding a "
+                        f"step above it moves the number, so a section cites the step title instead"
+                    )
+    return failures
+
+
+def check_line_tokens(texts: dict[str, list[str]]) -> list[str]:
+    """Reject a workflow line token in these sections, unless it names another file."""
+    failures: list[str] = []
+    for doc, heading in SECTIONS:
+        text = section_text(texts[doc], heading)
+        if text is None:
+            continue
+        ignored = FOREIGN_ANCHORS.get((doc, heading), frozenset())
+        for token in LINE_TOKEN.findall(text):
+            if token in ignored:
+                continue
+            failures.append(
+                f"{doc} §{heading}: quotes {token}; a workflow line number is wrong after the next edit, "
+                f"so the section names the construct instead"
+            )
+    return failures
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Check that the workflow constructs the registration documents cite still exist."
+    )
+    parser.add_argument(
+        "--workflow",
+        type=Path,
+        default=Path(".github/workflows/build-webkit.yml"),
+        help="the workflow file the sections describe",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="the checkout the documents are read from",
+    )
+    args = parser.parse_args()
+
+    workflow_path = args.workflow if args.workflow.is_file() else args.repo_root / args.workflow
+    if not workflow_path.is_file():
+        raise SystemExit(f"Error: {workflow_path} not found")
+    workflow = workflow_path.read_text(encoding="utf-8").splitlines()
+    texts = read_documents(args.repo_root)
+
+    step_elements, run_steps = workflow_size(workflow_path)
+    print(f"== {workflow_path} ({len(workflow)} lines, {step_elements} step elements, {run_steps} with a run key)")
+    steps = workflow_steps(workflow)
+    failures: list[str] = []
+    if len(steps) != step_elements:
+        failures.append(
+            f"the YAML holds {step_elements} step elements, the line scanner found {len(steps)}; the "
+            f"step titles are resolved over the line scanner"
+        )
+
+    for doc, heading in registered_sections():
+        if section_bounds(texts[doc], heading) is None:
+            failures.append(f"{doc}: section 「{heading}」 not found")
+
+    for entry in REGISTRATIONS:
+        failures.extend(check_registration(entry, workflow, texts))
+    for entry in STEP_REGISTRATIONS:
+        failures.extend(check_step(entry, steps, texts))
+
+    for label, found in (
+        ("in doc", check_line_tokens(texts)),
+        ("count", check_counts(texts)),
+        ("position", check_positions(texts)),
+    ):
+        failures.extend(found)
+        if not found:
+            print(
+                {
+                    "in doc": "ok   no registration section quotes a workflow line number",
+                    "count": "ok   no registration section quotes an absolute step or run-block total",
+                    "position": "ok   no registration section quotes a step position",
+                }[label]
+            )
+
+    if failures:
+        print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)
+        for failure in failures:
+            print(f"  {failure}", file=sys.stderr)
+        return 1
+    print("\nResult: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

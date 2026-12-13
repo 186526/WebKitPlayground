@@ -162,7 +162,7 @@ macOS 一行恒为 0，因为该宏的分支里没有 `PLATFORM(MAC)`，这与 6
 `.github/workflows/build-webkit.yml` 在四个位置接入，与已合并的 `ios16-spi-audit-legacy-allowlist-split` 相同：
 
 1. `Apply worktree patch` 上方的决策步骤里，用 `--needs-gate` 算出 `ref_needs_content_swipe_gesture_recognizer_gate`，并打印一行到运行日志。
-2. `Apply worktree patch` 的 `case` 里新增该补丁名的分支：需要补丁却打不上时报 `REQUIRED PATCH DOES NOT APPLY`，不需要时报跳过原因。
+2. `Apply worktree patch` 的 `case` 里新增该补丁 `ios16-content-swipe-gesture-recognizer-deployment-gate.patch)` 的分支：需要补丁却打不上时报 `REQUIRED PATCH DOES NOT APPLY`，不需要时报跳过原因。
 3. 同一个循环里，补丁成功应用后立刻跑一次普通模式，失败报 `PATCH APPLIED BUT HAS NO EFFECT`。
 4. 独立的 `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0` 步骤，条件为 `success()`，不随 `apply_patch` 跳过，所以在 `apply_patch=false` 的运行里仍然回答这个问题。
 

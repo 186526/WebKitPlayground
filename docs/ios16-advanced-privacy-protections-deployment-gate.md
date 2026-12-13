@@ -315,7 +315,7 @@ legacy 白名单的 checker 在前两棵树上的读数是 `1 / 0` 与 `0 / 3`�
 
 ## 8. 工作流的注册位置与跳过条件
 
-四个 checker 各自在 `.github/workflows/build-webkit.yml` 里出现三次：一次在 `Apply worktree patch` 步骤的 `--needs-*` 预检里（`:889`、`:911`、`:931`、`:1094`），一次在同一步骤的应用循环里、补丁应用成功后复检（`:1625`、`:1632`、`:1640`、`:1613`），一次在独立的 gate 步骤里（`:1985`、`:2000`、`:2015`、`:1964`）。
+四个 checker 各自在 `.github/workflows/build-webkit.yml` 里出现三次：一次在 `Apply worktree patch` 步骤的 `--needs-*` 预检里（`check-advanced-privacy-protections-gate.py --needs-gate`、`check-ui-window-scene-geometry-coordinate-space.py --needs-gate`、`check-uikit-scrollbar-color-guard.py --needs-guard`、`check-allowedspi-legacy-split.py --needs-patch`），一次在同一步骤的应用循环里、补丁应用成功后复检（`basename "$p")" = ios16-advanced-privacy-protections-deployment-gate.patch`、`basename "$p")" = ios16-ui-window-scene-geometry-coordinate-space-gate.patch`、`basename "$p")" = ios16-uiscrollview-scroll-indicator-color-guard.patch`、`basename "$p")" = ios16-spi-audit-legacy-allowlist-split.patch` 四段 `if`），一次在独立的 gate 步骤里（标题 `Check the advanced privacy protections macro is off at an iOS 16 deployment target`、`Check the window scene geometry reads are unreachable from the 16.1 build`、`Check the scroll indicator color sends are behind a capability test`、`Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0`）。
 
 预检把 `--needs-*` 的 0 记成对应 flag，3 视为跳过，其余退出码打出 `::error::` 并终止作业，避免把「读不出文件」当成「不需要补丁」。
 
@@ -337,4 +337,4 @@ legacy 白名单的 checker 在前两棵树上的读数是 `1 / 0` 与 `0 / 3`�
 
 三个补丁的套用只在 626 树上验证过：`patch -p1 --dry-run` 与 `git apply --check --unidiff-zero` 都返回 0。18.3.1 树上三个补丁都套不上，按设计走跳过分支。
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 41 个步骤，其中 36 个带 `run:` 块，36 个全部通过 `bash -n`；三个 flag 的默认值、预检、echo、`case` 分支与 gate 步骤各就位。没有触发真实的 GitHub Actions 运行。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，每个 `run:` 块都通过 `bash -n`；三个 flag 的默认值、预检、echo、`case` 分支与 gate 步骤各就位。没有触发真实的 GitHub Actions 运行。
