@@ -4,6 +4,8 @@
 /samples
 /packages
 /worktrees
+# 本地实验用的嵌套仓库，忽略后 tower 快照不再把它记录成 gitlink。
+/ct/
 
 # Created by https://www.toptal.com/developers/gitignore/api/macos,python
 # Edit at https://www.toptal.com/developers/gitignore?templates=macos,python
