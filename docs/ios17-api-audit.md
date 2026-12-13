@@ -466,7 +466,7 @@ if (RefPtr pageClient = webPageProxy->pageClient())
 
 ### CI 对 18.3.1 的应答
 
-`.github/workflows/build-webkit.yml:736-750` 用 `scripts/check-asc-selector-guards.py --needs-guard` 决定是否需要补丁。实测两棵树的四个文件都返回 0，即 `ref_needs_asc_selector_guards=1` 与 `ref_needs_presenter_login_choice_guards=1`。`:779` 的 `git apply --check` 失败后进入 `:892` 与 `:901` 的分支，两个分支都会打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`（`:897` 分支虽有一句 skip 提示，但只在该标志为 0 时到达）。所以在 18.3.1 上跳过补丁不是 CI 接受的结果。
+工作流用 `scripts/check-asc-selector-guards.py --needs-guard` 决定是否需要补丁（`.github/workflows/build-webkit.yml` 里两次调用，分别读 `WebAuthenticatorCoordinatorProxy.mm` 与 `AuthenticatorPresenterCoordinator.mm`，成功时把 `ref_needs_asc_selector_guards` 与 `ref_needs_presenter_login_choice_guards` 置 1）。实测两棵树的四个文件都返回 0，即 `ref_needs_asc_selector_guards=1` 与 `ref_needs_presenter_login_choice_guards=1`。`git apply --check --unidiff-zero -v` 失败后进入 `case` 臂 `ios16-asc-publickeycredential-selector-guards.patch)` 与 `ios16-asc-presenter-login-choice-guards.patch)`，两个分支在各自的标志为 1 时都会打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`（后者在标志为 0 时打印 `skipping $p: ref has none of the unguarded login-choice sends` 并跳过）。所以在 18.3.1 上跳过补丁不是 CI 接受的结果。
 
 ### 拆分建议
 

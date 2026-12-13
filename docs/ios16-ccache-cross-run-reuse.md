@@ -1,10 +1,10 @@
 # ccache 的跨运行复用为什么看起来是零命中，以及分层缓存该怎么切
 
-> **落地说明。** 本文第一至第八节与附录 A、B 是 M82 只读调查的落地副本，逐字节相同。调查时它只存在于 `.tower/worktrees/wt-82/WebKitPlayground/docs/ios16-ccache-cross-run-reuse.md`，那个检出里内层子模组目录未初始化，所以文件从未进入任何提交，源文件 sha256 为 `19a2f07412022cd4a8d347fb85d7ea537216d818b5177103d14937c10d4b6986`。第九节不属于那次调查，是 M53 在 626 树上核对源码与 run 47853899900 之后补写的。
+> **落地说明。** 本文第一至第八节与附录 A、B 是 M82 只读调查的落地副本。调查时它只存在于 `.tower/worktrees/wt-82/WebKitPlayground/docs/ios16-ccache-cross-run-reuse.md`，那个检出里内层子模组目录未初始化，所以文件从未进入任何提交，源文件 sha256 为 `19a2f07412022cd4a8d347fb85d7ea537216d818b5177103d14937c10d4b6986`。落地后第四、第五两节按本文自己的文本锚点重写过引用，改动只在引用形式：工作流引用不再写行号，第五节的 Save ccache 条件按当前 workflow 的原文重述。第九节不属于那次调查，是 M53 在 626 树上核对源码与 run 47853899900 之后补写的。
 >
-> 正文引用的 `.github/workflows/build-webkit.yml` 与 `scripts/report-ccache-capacity.py` 两处行号已在内层 `fe0a830` 上逐条核对；这两个路径在 `41825369` 与 `fe0a830` 上内容相同，行号在两处都成立。`Tools/ccache/` 的行号不属于内层仓库：那四个文件在上游 `WebKit/WebKit` 的 `releases/Apple/Safari-18.3.1-iOS-18.3.2` tag 里，内层仓库的任何提交都没有跟踪过该目录，所以它的行号是按那个 tag 核对的。第八节里的 `5b5099e` 与 `501c8bd` 是两次运行的 headSha，不是内层 tip。
+> 正文引用的 `.github/workflows/build-webkit.yml` 与 `scripts/report-ccache-capacity.py` 两处行号已在内层 `fe0a830` 上逐条核对；这两个路径在 `41825369` 与 `fe0a830` 上内容相同，行号在两处都成立。工作流里随门禁新增而移动的构造按文本引用，不按行号：`ref_needs_*` 标志、脚本调用、`case` 臂的补丁名与步骤标题。`Tools/ccache/` 的行号不属于内层仓库：那四个文件在上游 `WebKit/WebKit` 的 `releases/Apple/Safari-18.3.1-iOS-18.3.2` tag 里，内层仓库的任何提交都没有跟踪过该目录，所以它的行号是按那个 tag 核对的。第八节里的 `5b5099e` 与 `501c8bd` 是两次运行的 headSha，不是内层 tip。
 >
-> 调查另立了两个超出本文范围、尚未处理的 finding：计数器随归档恢复，使每次「构建前命中率」都是上一轮的（medium，证据见第三节）；`if: always()` 让从未编译的运行存下近重复缓存，挤掉真实世代（high，证据见第五节末）。
+> 调查另立了两个超出本文范围、尚未处理的 finding：计数器随归档恢复，使每次「构建前命中率」都是上一轮的（medium，证据见第三节）；Save ccache 的 `if:` 仍让编译开始后失败、未产出缓存的运行存下近重复缓存，挤掉真实世代（high，证据见第五节末）。
 
 本文回答三件事：恢复出来的 ccache 在 run 45462772613 里为什么记录成 `Hits: 0 / 3911`；这个读数是否说明跨运行复用失效；如果要把 ccache 切成多个 `actions/cache` 条目，切分边界该按什么量。
 
@@ -260,7 +260,7 @@ ccache-capacity: RESIDENT | cacheable=9683/18941 (51.1%) | hits=3173 (32.8%) | m
 
 ## 四、`CCACHE_SLOPPINESS` 在 wrapper 里被覆盖，workflow 的两处设置对这个编译器无效
 
-`ccache-wrapper:48` 用内联环境变量写死 `CCACHE_SLOPPINESS="pch_defines,time_macros"`。环境变量优先于配置文件，所以 `.github/workflows/build-webkit.yml:86` 与 `:112` 设的 `include_file_mtime,include_file_ctime,time_macros` 对经过 wrapper 的每一次编译都不生效。
+`ccache-wrapper:48` 用内联环境变量写死 `CCACHE_SLOPPINESS="pch_defines,time_macros"`。环境变量优先于配置文件，所以工作流 Install ccache 步骤里 `echo "CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros" >> "$GITHUB_ENV"` 写进环境的那组值、以及 Configure ccache 步骤里 `ccache --set-config=sloppiness=include_file_mtime,include_file_ctime,time_macros` 写进配置文件的那组值，对经过 wrapper 的每一次编译都不生效。
 
 **实测（优先级）：**
 
@@ -271,7 +271,7 @@ ccache-capacity: RESIDENT | cacheable=9683/18941 (51.1%) | hits=3173 (32.8%) | m
 (environment) sloppiness = pch_defines, time_macros
 ```
 
-`.github/workflows/build-webkit.yml:109` 的注释写「A native ccache binary reads neither CCACHE_NOHASHDIR nor CCACHE_SLOPPINESS」。**实测表明这两个变量在 4.14.3 上都生效**，两句都不成立：
+工作流 Configure ccache 步骤里有一句注释「A native ccache binary reads neither CCACHE_NOHASHDIR nor CCACHE_SLOPPINESS」（`.github/workflows/build-webkit.yml` 里搜该句）。**实测表明这两个变量在 4.14.3 上都生效**，两句都不成立：
 
 ```
 -- config --       (default) hash_dir = true
@@ -279,7 +279,7 @@ ccache-capacity: RESIDENT | cacheable=9683/18941 (51.1%) | hits=3173 (32.8%) | m
 -- sloppiness --   (environment) sloppiness = pch_defines
 ```
 
-所以 workflow 的三处设置（`:82` 的 `CCACHE_COMPILERCHECK`、`:85` 的 `CCACHE_NOHASHDIR`、`:86` 的 `CCACHE_SLOPPINESS`）都能到达 ccache，其中 `sloppiness` 被 wrapper 的内联值覆盖成 `pch_defines,time_macros`。
+所以 workflow 的三处设置（Install ccache 步骤里 `echo "CCACHE_COMPILERCHECK=content"`、`echo "CCACHE_NOHASHDIR=true"`、`echo "CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros"` 三行 `>> "$GITHUB_ENV"`）都能到达 ccache，其中 `sloppiness` 被 wrapper 的内联值覆盖成 `pch_defines,time_macros`。
 
 这条覆盖的实际影响：`include_file_mtime` 与 `include_file_ctime` 缺失，意味着头文件的 mtime/ctime 参与判断。**实测表明这不会造成跨运行失配**：只改 mtime 与 ctime、不改内容，仍然命中，用两套 sloppiness 都命中。
 
@@ -346,7 +346,7 @@ repos/186526/WebKitPlayground/actions/cache/usage
 
 ### 一次没有编译的运行也照样占了一份预算
 
-run 45512551448 在打补丁阶段就失败（`build.log` 里 `##[error]Process completed with exit code 1`，`ccache statistics before build` 与 `build-webkit exited` 两个模式都查不到），但 `.github/workflows/build-webkit.yml:1151-1152` 的 Save 步骤带 `if: always()`，所以它把恢复回来的缓存原样又存了一份：
+run 45512551448 在打补丁阶段就失败（`build.log` 里 `##[error]Process completed with exit code 1`，`ccache statistics before build` 与 `build-webkit exited` 两个模式都查不到），而当时 Save ccache 步骤的 `if:` 是 `always()`，所以它把恢复回来的缓存原样又存了一份：
 
 ```
 失败运行存下的缓存 : 6420186754
@@ -355,6 +355,8 @@ run 45512551448 在打补丁阶段就失败（`build.log` 里 `##[error]Process 
 ```
 
 这一份与上一份只差 55 KB，等于用一份几乎相同的副本挤掉了两个真正的世代。
+
+该步骤现在的 `if:` 是 `!cancelled() && steps.build.outcome != 'skipped' && steps.ccache.outputs.cache-hit != 'true'`（`.github/workflows/build-webkit.yml` 的 `Save ccache` 步骤）。按这个条件，上面那种在 Apply worktree patch 阶段就失败的运行不再保存：Build 步骤没有自己的 `if:`，前序步骤失败时它的 outcome 是 `skipped`，`steps.build.outcome != 'skipped'` 这一项不成立。同形的浪费在另一种运行上仍然成立：Build 步骤已经开始、并在编译出任何缓存条目前失败时，它的 outcome 是 `failure` 而不是 `skipped`，三项全部成立，恢复回来的归档照样几乎原样再存一份。上面那 55 KB 的差值是 `always()` 时期的实测，不是这个条件下的读数。
 
 ---
 
@@ -586,7 +588,7 @@ COMPILATION_CACHE_ENABLE_CACHING=NO
 CLANG_ENABLE_COMPILE_CACHE=NO
 ```
 
-两者成对传，因为 Xcode 的编译缓存由同一个开关同时控制这两项；`Tools/Scripts/build-and-analyze:191-192` 对 `--enable-compile-cache` 也是成对赋值，`.github/workflows/build-jsc-27-probe.yml:251-252` 已经按这个写法跑通了只建 JavaScriptCore 的探针。`.github/workflows/build-webkit.yml` 的 Build 步骤原先只传 `WK_USE_CCACHE=YES`，xcconfig 的默认值因此在 626 上赢了；现在这两行与其它构建设置放在一起，位于 `DEBUG_INFORMATION_FORMAT=dwarf` 与 `WK_ROOTLESS_FRAMEWORKS=YES` 之间。`README.md` 的复制命令同步加上这两行。
+两者成对传，因为 Xcode 的编译缓存由同一个开关同时控制这两项；`Tools/Scripts/build-and-analyze:191-192` 对 `--enable-compile-cache` 也是成对赋值，`.github/workflows/build-jsc-27-probe.yml` 的 `build-webkit --only=JavaScriptCore` 调用里已经按这个写法跑通了只建 JavaScriptCore 的探针。`.github/workflows/build-webkit.yml` 的 Build 步骤原先只传 `WK_USE_CCACHE=YES`，xcconfig 的默认值因此在 626 上赢了；现在这两行与其它构建设置放在一起，位于 `DEBUG_INFORMATION_FORMAT=dwarf` 与 `WK_ROOTLESS_FRAMEWORKS=YES` 之间（中间只隔 `COMPILATION_CACHE_ENABLE_CACHING=NO` 与 `CLANG_ENABLE_COMPILE_CACHE=NO` 两行）。`README.md` 的复制命令同步加上这两行。
 
 不选另一条路，是因为检查脚本自己的错误文本给出的替代做法是删掉 `WK_USE_CCACHE=YES`。那个删法会让每次运行都从空缓存开始编译，而跨运行复用正是本文第一到第六节讨论的对象：run 45462772613 的 `in-run-hit=55.0%` 里，约 3049 次命中来自恢复的归档。
 

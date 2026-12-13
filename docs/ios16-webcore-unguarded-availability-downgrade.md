@@ -86,7 +86,7 @@ WebGPU 与 ANGLE 的组级 `-Wno-error` 来自 `patches/ios27-webgpu-unguarded-a
 
 ## 5. 降级必须写组名，写裸 `-Wno-error` 无效
 
-工作流的构建步骤给 `OTHER_CFLAGS` 与 `OTHER_CPLUSPLUSFLAGS` 传了裸 `-Wno-error`（`.github/workflows/build-webkit.yml:1847`、`:1848`），626 的 WebCore 编译行也带着两个裸 `-Wno-error`（162、169），诊断照样是错误。原因是 clang 的两条规则：`-Werror=<group>` 只被同组的 `-Wno-error=<group>` 撤销；裸 `-Wno-error` 清除的是全局 `-Werror` 状态，撤不掉按组设定的错误。
+工作流的构建步骤给 `OTHER_CFLAGS` 与 `OTHER_CPLUSPLUSFLAGS` 传了裸 `-Wno-error`（`.github/workflows/build-webkit.yml` 里这两个变量的赋值行），626 的 WebCore 编译行也带着两个裸 `-Wno-error`（162、169），诊断照样是错误。原因是 clang 的两条规则：`-Werror=<group>` 只被同组的 `-Wno-error=<group>` 撤销；裸 `-Wno-error` 清除的是全局 `-Werror` 状态，撤不掉按组设定的错误。
 
 本机用 clang 23.1.7（`/usr/lib/llvm-23/bin/clang`）在 `.tmp/m74-clang/t.m` 上实测，源文件只有两行：
 
@@ -234,7 +234,7 @@ $CC -x objective-c++ -target arm64e-apple-ios16.1 -fmodules -fno-cxx-modules -fs
 
 ## 8. 判据：从树读两个文件，626 答 1，18.3.1 答 0
 
-工作流在 `.github/workflows/build-webkit.yml:632` 初始化 `ref_needs_webcore_unguarded_availability_downgrade=0`，在 `:932-937` 计算它。判据三条同时成立才置 1：
+工作流用 `ref_needs_webcore_unguarded_availability_downgrade=0` 初始化该标志（`.github/workflows/build-webkit.yml` 里搜该初始化行），随后在 `if [ -f WebKit/Configurations/CommonBase.xcconfig ]` 起的判断里把 `ref_needs_webcore_unguarded_availability_downgrade` 置 1。判据三条同时成立才置 1：
 
 1. `Configurations/CommonBase.xcconfig` 含 `-Werror=unguarded-availability`；
 2. `Source/WebCore/Configurations/Base.xcconfig` 第 90 行含 `-Wunsafe-buffer-usage`；
@@ -269,9 +269,9 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 读数是 `626 rc=0`、`183 rc=1`；18.3.1 树的失败点是 `Source/WebCore/Configurations/Base.xcconfig:90` 与 hunk 内容不符。两棵树执行后 `git status --porcelain | wc -l` 都是 0，`--check` 不落盘。
 
-工作流的 `case` 臂在 `.github/workflows/build-webkit.yml:1183-1199`，位置紧接 `ios16-avsamplebuffer-video-renderer-gate.patch` 的臂（`:1167-1182`）之后、`ios16-network-session-proxy-configurations-guard.patch` 的臂（`:1200`）之前，因此也早于兜底的 `*`。语义是：`git apply --check` 失败才进入该臂；标志为 1 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`，标志为 0 时打印 `<ref> does not promote -Wunguarded-availability to an error in WebCore: $p` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。
+工作流的 `case` 臂是 `ios16-webcore-unguarded-availability-downgrade.patch)`（`.github/workflows/build-webkit.yml` 的应用循环里），位置紧接 `ios16-avsamplebuffer-video-renderer-gate.patch)` 的臂之后、`ios16-network-session-proxy-configurations-guard.patch)` 的臂之前，因此也早于兜底的 `*`。语义是：`git apply --check` 失败才进入该臂；标志为 1 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`，标志为 0 时打印 `<ref> does not promote -Wunguarded-availability to an error in WebCore: $p` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。
 
-回显在 `:984`，与其余 `ref_*` 标志的回显放在一起，运行日志里能读到该 ref 的答案。
+回显是 `echo "the WebCore unguarded-availability downgrade patch is required in ${WEBKIT_REF}: ${ref_needs_webcore_unguarded_availability_downgrade}"`，与其余 `ref_*` 标志的回显放在一起，运行日志里能读到该 ref 的答案。
 
 ## 10. README 与索引
 
