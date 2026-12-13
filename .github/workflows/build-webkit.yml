@@ -106,6 +106,58 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Run every checker test suite before the build starts
+        run: |
+          set -euo pipefail
+          # The eleven suites below pin the checkers that this job's static steps and its packaging
+          # tail call. Before this step eight of them ran nowhere in CI, and
+          # test-inspect-process-env.py, test-package-webkit-device-deb.py and
+          # test-package-webkit-helper-spawn.py ran nowhere at all. The suites that did run sat in
+          # "Verify the packaged deb and its source", which is reached only after the deb is built,
+          # so a checker that had stopped noticing its defect showed up in the last minutes of a
+          # 62-143 minute run. Measured on main f3092cc the eleven take about 53 s together (the
+          # slowest, test-package-webkit-device-deb.py, 26.7 s), which the 360-minute job limit
+          # carries without moving its headroom.
+          #
+          # test-check-translation-switch.py is deliberately absent. It already runs inside "Check
+          # that the translation switch sits on one guarded connection and nowhere else" and takes
+          # about ten minutes, which is not affordable here and would run it twice.
+          #
+          # The two packaging suites execute the maintainer scripts
+          # scripts/package-webkit-device-deb.sh generates, and those call `realpath -m`,
+          # `stat -c`, `ln -T`, `mv -nT` and `mktemp --`: the GNU userland the device's dpkg
+          # installs with. macOS ships the BSD spellings, which reject every one of those options,
+          # so the suite fails at init_owner with "realpath: illegal option -- m" unless the GNU
+          # copies come first on PATH. dpkg-deb packages and unpacks the fixtures, and the job
+          # installs it only in "Install packaging tools", after the build.
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            brew install dpkg
+          fi
+          if ! brew list --versions coreutils >/dev/null 2>&1; then
+            brew install coreutils
+          fi
+          coreutils_gnubin="$(brew --prefix coreutils)/libexec/gnubin"
+          # llvm-nm and clang come from the selected Xcode's toolchain. clang is on PATH already
+          # and llvm-nm is not, and both corecrypto suites exit 2 rather than skip without it.
+          toolchain_bin="$(dirname "$(xcrun --find llvm-nm)")"
+          export PATH="${toolchain_bin}:${coreutils_gnubin}:${PATH}"
+          for suite in \
+            scripts/test-check-corecrypto-curve25519-availability.py \
+            scripts/test-check-corecrypto-curve25519-imports.py \
+            scripts/test-check-extensionkit-exclusion.py \
+            scripts/test-check-liquid-glass-gate.py \
+            scripts/test-check-local-current-trait-collection.py \
+            scripts/test-check-pal-swift-include-paths.py \
+            scripts/test-check-text-extraction-availability.py \
+            scripts/test-check-ui-glass-effect-gate.py \
+            scripts/test-inspect-process-env.py \
+            scripts/test-package-webkit-device-deb.py \
+            scripts/test-package-webkit-helper-spawn.py
+          do
+            echo "== ${suite}"
+            python3 "${suite}"
+          done
+
       - name: Measure disk before clone
         continue-on-error: true
         run: df -h /
