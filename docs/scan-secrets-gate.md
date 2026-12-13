@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `packaging/` | deb 的载荷、`DEBIAN/control`、构建与测试脚本 | 直接打进包里 |
 | `pages/` | gh-pages 探测站 | 发布到公网 |
-| `scripts/` | 主机侧探测、打包与门禁脚本 | 发布在仓库里，且大量记录设备地址与操作步骤 |
+| `scripts/` | 主机侧探测、打包与门禁脚本 | 发布在仓库里，且大量记录设备地址与操作步骤；扩展前这一棵含 7 行设备地址，已改为占位符 |
 | `docs/` | 全部记录文档 | 同上；这一棵树记录最多，扩展前是命中最多的一棵 |
 
 `docs/` 按整个目录传，所以 `docs/webkit-override.md` 与 `docs/webkit-override-agent.md` 不再单独列为根路径。早期版本只传两个目录（`packaging/` 与 `pages/`）加两份文档，而当时的扫描器对既不是目录的根路径直接跳过，所以那两份文档从未被读过；`scripts/` 与 `docs/` 也从来没有被扫过。扫描器的模块说明当时写的是「扫描 packaging/ 与 pages/」，与实际范围同样不一致。命中的内容不是凭据，是测试设备的局域网地址；真正的问题是门禁声明的范围与实际范围不一致。
@@ -21,7 +21,14 @@
 - `patches/`——上游源码的补丁，62 个文件，内容随上游走。
 - 仓库根文件——`README.md`、`AGENTS.md` 等，没有门禁读它们，所以扩展范围时也没把它们算进来；若要覆盖，需要在第 10 步的命令行上单独列出每个文件，因为目录遍历只从给出的根路径往下走。
 
-扩展范围只需改一处：`packaging/build-override-deb.sh` 第 10 步的命令行。CI 那一步与它重复同一组根路径，`scripts/test-scan-secrets.py` 对两处清单都做断言，任一处掉一棵树都会让测试失败。
+四处都要改，但测试只钉得住其中两处：
+
+- `packaging/build-override-deb.sh` 第 10 步的命令行；
+- `.github/workflows/build-webkit.yml` 里 `Refuse a package that names a private address or a credential` 那一步的 `python3 packaging/scan-secrets.py` 行，它是同一组根路径的第二份副本；
+- `scripts/test-scan-secrets.py` 的 `COVERED_ROOTS`，测试按它逐棵树断言；
+- 同一文件的 `4 个文件` 字面量，它断言干净副本的通过行读数。
+
+只改构建脚本时测试仍然通过，CI 那一步却继续扫窄清单，所以那两行命令行得一起改。`COVERED_ROOTS` 不动则套件失败，因为 workflow 那条检查要求清单与它全等；`4 个文件` 不动则干净副本那条用例失败。删掉一棵树同样会让测试失败。
 
 ## 五条规则
 
