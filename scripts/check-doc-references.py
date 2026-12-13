@@ -4,7 +4,7 @@
 The documents in docs/ are the record of what was measured on the device, and a citation is the
 only thread from a claim back to its evidence. When that thread names a file the repository does
 not hold, the claim cannot be checked: docs/webkit-ios16-viability.md and, on a different tree,
-docs/safari-injection-plan.md:888-898 were cited by sixteen sentences whose evidence lives nowhere
+docs/safari-injection-plan.md:888-898 were cited by four sentences whose evidence lives nowhere
 in this repository's history. `git log --all` on each of them returns no commit.
 
 This script reads every docs/*.md and the root README.md, extracts each repository path citation,
@@ -66,7 +66,9 @@ HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 # A glob is not a citation either, and the character class alone does not settle it: it starts a
 # match after any letter prefix, so `scripts/test-*.py` would be read as the truncated path
 # `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. A match is dropped when a glob
-# metacharacter sits immediately after it or inside it.
+# metacharacter sits immediately after it. The tail must be non-empty: at end of file it is "",
+# and "" is a substring of every string, so a citation that ends the file with no trailing
+# newline would be dropped instead of checked.
 GLOB = "*?["
 CITATION = re.compile(
     r"(?<![\w/.:$-])"
@@ -99,7 +101,7 @@ def citations_in(text: str, source: str) -> list[Citation]:
     found = []
     for match in CITATION.finditer(text):
         tail = text[match.end():match.end() + 1]
-        if tail in GLOB or any(character in match.group(1) for character in GLOB):
+        if tail and tail in GLOB:
             continue
         line, marked = document_and_line(text, match.start())
         found.append(Citation(match.group(1), source, line, marked))

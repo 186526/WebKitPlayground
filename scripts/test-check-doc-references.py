@@ -147,6 +147,21 @@ def case_missing_path_next_to_glob() -> None:
          0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
 
 
+def case_citation_ends_file_without_newline() -> None:
+    """A citation at end of file has an empty tail, and "" is a substring of every string.
+
+    Without the non-empty guard the glob skip would drop this citation and the run would pass,
+    so this case goes red when the guard is reverted.
+    """
+    case("a missing citation that ends the file with no newline still fails",
+         {"docs/citing.md": "See docs/gone.md"},
+         1, "FAIL: docs/citing.md:1 cites docs/gone.md, which does not exist")
+    case("a real citation that ends the file with no newline still resolves",
+         {"docs/present.md": "# present\n",
+          "docs/citing.md": "See docs/present.md"},
+         0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
+
+
 def case_range_on_missing() -> None:
     """Stripping the range must not turn a missing file into a passing citation."""
     case("a line range does not hide a missing document",
@@ -253,6 +268,7 @@ def main() -> int:
     case_range_and_glob()
     case_glob_after_literal_prefix()
     case_missing_path_next_to_glob()
+    case_citation_ends_file_without_newline()
     case_range_on_missing()
     case_parent_relative()
     case_full_tools_path_in_docs()
