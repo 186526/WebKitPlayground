@@ -201,8 +201,19 @@ PY
 
 say "== 7. 出包 =="
 rm -f "$DEB"
+# 第 7 步到第 9 步的临时路径都登记在这里，由唯一的一个 EXIT trap 删除。bash 只保留
+# 最后安装的那个 EXIT trap，所以第二个 trap 语句会悄悄丢掉第一个的清理，出包阶段的
+# 暂存目录就会留在 /tmp 里。清理函数在 trap 安装时就已定义，后面再新增临时文件只需
+# 往变量里赋值；未赋值的变量在这里展开成空串，rm -f 对空参数无动作。
+STAGE=
+expected=
+actual_list=
+cleanup() {
+  rm -rf "${STAGE:-}"
+  rm -f "${expected:-}" "${actual_list:-}"
+}
+trap cleanup EXIT
 STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
 cp -a "$HERE/override/DEBIAN" "$STAGE/DEBIAN"
 # 设备是 rootless 布局：包内路径带 var/jb 前缀。payload 里不写 var/，因为内层
 # .gitignore 的 var/ 会吞掉它，所以在这里组装。
@@ -222,7 +233,6 @@ say "$(basename "$DEB") $(stat -c %s "$DEB") 字节"
 say "== 8. 读回路径集合 =="
 expected=$(mktemp)
 actual_list=$(mktemp)
-trap 'rm -f "$expected" "$actual_list"' EXIT
 cat > "$expected" <<'LIST'
 ./var/jb/Library/LaunchDaemons/net.sunoaki.webkit-override-sync.plist
 ./var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/Info.plist
