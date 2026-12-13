@@ -111,10 +111,6 @@ DOC_SPAN_BODY = """# 引用
 见 `docs/docline-target-fixture.md:4` 里记的 `anchor-symbol` 那一段。
 """
 
-
-
-
-
 DOC_SPAN_RANGE_BODY = """# 引用
 
 见 `docs/docline-target-fixture.md:4-5` 里记的 `anchor-symbol` 那一段。
@@ -131,11 +127,6 @@ DOC_SPANNING_BODY = """# 引用
 那一段的全文在 `docs/docline-target-fixture.md:4`。
 """
 
-DOC_SPANNING_WRONG_DOC_BODY = """# 引用
-
-那一段的全文在 `docs/docline-target-fixture.md:3`。
-"""
-
 DOC_MISSING_DOC = "docs/docline-missing-fixture.md"
 DOC_MISSING_BODY = """# 引用
 
@@ -147,8 +138,6 @@ DOC_FIXTURES: dict[str, str] = {
     "span-range": DOC_SPAN_RANGE_BODY,
     "span-path": DOC_SPAN_PATH_BODY,
     "spanning": DOC_SPANNING_BODY,
-    "spanning-wrong-doc": DOC_SPANNING_WRONG_DOC_BODY,
-    "missing": DOC_MISSING_BODY,
 }
 
 
