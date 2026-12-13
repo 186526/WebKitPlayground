@@ -109,7 +109,7 @@ not decided by that answer alone, and the plain run after the patch is applied i
 landed.
 
 --macro narrows a plain run to the one MACROS entry it names, because the two macro patches sit at
-sorted positions 7 and 12: when the first lands, the second block still carries the 626 clause, and
+sorted positions 7 and 13: when the first lands, the second block still carries the 626 clause, and
 a run over both blocks would fail on the block that patch has not written yet. A named block the
 header does not define is an error rather than a skip, since the run only happens after that patch
 applied.
