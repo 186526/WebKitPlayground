@@ -2409,8 +2409,8 @@ jobs:
           # PlatformHave.h directly, the workflow passes no -DHAVE_UITOUCH_ROLLANGLE, and nothing
           # outside the preprocessor interprets the value. So the block is the only switch, and the
           # exit code of the apply loop's --needs-gate cannot say the patch had an effect. This step
-          # runs whatever apply_patch says, because a run that skips the patch skips the post-apply
-          # check too.
+          # runs whenever apply_patch is true, including a run whose apply loop skipped the patch,
+          # because that run skips the post-apply check too.
           python3 scripts/check-uitouch-rollangle-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
 

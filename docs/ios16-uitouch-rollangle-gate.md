@@ -57,7 +57,7 @@ touchPoint.twist = rollAngleOrDefault(touch, [contentView _shouldExposeRollAngle
 
 引入版本有三条互相独立的读数：
 
-1. `WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb` 的 `UITouch` 记录里有 16 个属性，最后一个是 `{"access": "public", "attr": [ "readonly" ], "getter": "rollAngle", "introduced": "17.5", "name": "rollAngle"}`。同一记录里 `force` 与 `maximumPossibleForce` 是 `9`、`altitudeAngle` 与它后面四个 `estimatedProperties` 系列是 `9.1`，`timestamp`、`phase`、`tapCount`、`window`、`view` 五个更早的成员没有 `introduced` 字段（与类本身的 `"introduced": "2"` 相同）。`rollAngle` 是这 16 个属性里唯一一个带 `17.5` 的，说明它是这批属性之后单独增补的一次。
+1. `WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb` 的 `UITouch` 记录里有 16 个属性，最后一个是 `{"access": "public", "attr": [ "readonly" ], "getter": "rollAngle", "introduced": "17.5", "name": "rollAngle"}`。同一记录里 `force` 与 `maximumPossibleForce` 是 `9`，`altitudeAngle` 本身是 `9.1`，紧跟其后的 `estimationUpdateIndex`、`estimatedProperties`、`estimatedPropertiesExpectingUpdates` 三个成员也是 `9.1`，合计四个 `9.1` 成员，`timestamp`、`phase`、`tapCount`、`window`、`view` 五个更早的成员没有 `introduced` 字段（与类本身的 `"introduced": "2"` 相同）。`rollAngle` 是这 16 个属性里唯一一个带 `17.5` 的，说明它是这批属性之后单独增补的一次。
 2. `UITouchProperties` 枚举同样带一个 `introduced 17.5` 的成员 `UITouchPropertyRoll`，与属性记录互相印证是同一次 API 增补。
 3. 16.1 设备的类方法表：`UITouch` 有 89 个实例方法，`rollAngle` 与 `setRollAngle:` 都不在其中。
 
