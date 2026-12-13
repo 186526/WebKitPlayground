@@ -374,10 +374,10 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
   CoreText and IOSurface switches are behind their deployment targets`,
   `Check the isInteractivelyResizing read keeps its capability test and polarity`.
-  The 18.3 message-number refusal carries no `apply_patch` condition, so on such a ref
-  `apply_patch=false` fails instead of quietly shipping a deb that leaves every page blank under
-  16.1. The SPI audit one carries no `apply_patch` condition either, because the run that skips the
-  patch is the run that most needs to know the allowlist is still ungated.
+  `Refuse a build that ships 18.3 without the message number translation` carries no `apply_patch`
+  condition, so on such a ref `apply_patch=false` fails instead of quietly shipping a deb that leaves
+  every page blank under 16.1. The SPI audit one carries no `apply_patch` condition either, because
+  the run that skips the patch is the run that most needs to know the allowlist is still ungated.
 - `Refuse a document that cites a file this repository does not hold` — resolves every `docs/`,
   `scripts/` and `tools/` path cited by `docs/*.md` and this file, from the repository root first
   and from the citing document's own directory second, and stops the run on one that does not
