@@ -41,7 +41,7 @@
 
 ## 3. `test-detectors-platform.mjs` 钉住什么
 
-这一套钉住「容器不存在时记 `false`，不是 `null`」以及没有 `globalThis` 的宿主里的回答，共 43 项检查：
+这一套钉住「容器不存在时记 `false`，不是 `null`」、没有 `globalThis` 的宿主里的回答，以及 `pages/catalog.json` 的 `detector` 与 `pages/detectors.js` 注册名是否一致，共 44 项检查：
 
 | 检查 | 钉住的行为 |
 | --- | --- |
@@ -52,6 +52,7 @@
 | `weakRef` 两条 | 容器不存在时答 `false`，能力齐全时答 `true`；`WeakRef` 是构造器而不是容器，没有「存在但缺成员」这条路径 |
 | `setup()` 的 key 数量，两条 | 空宿主与删掉 `globalThis` 的宿主上都返回 64 个键；键集合缩水或多出键都失败 |
 | 19 个按 `typeof` 判能力的项（`findLast`、`at`、`objectHasOwn`、`objectGroupBy`、`fromAsync`、`toWellFormed`、`setUnion`、`arrayBufferTransfer`、`withResolvers`、`promiseTry`、`regExpEscape`、`uint8arrayBase64`、`jsonRaw`、`mapGetOrInsert`、`mathSumPrecise`、`symbolDispose` 等） | 在删掉 `globalThis` 且逐项移除被测能力的宿主里全部答 `false`；`Symbol.dispose` 是只读属性，这一条把整个 `Symbol` 换掉 |
+| `pages/catalog.json` 与 `pages/detectors.js` 的注册名，一条 | 从 `pages/detectors.js` 的 `ok`、`guarded`、`guardedFeature` 三种调用里解析出 63 个注册名，要求每个 probe 的 `detector` 与 `id` 都在其中，反向要求每个注册名都有 probe 的 `detector` 指向它；`detector` 写错、`id` 没有同名注册、注册名无人引用三种情况都记失败 |
 
 `64` 这个数字与 `pages/catalog.json` 的探针数、`pages/index.html` 里的 63 项不是同一个量：`setup()` 返回 64 个键，其中 63 项是探针，另一个是 `__engine`。两处数字由 `setup()` 自身的 key 数量检查与实际返回内容对账，改探针集合时这条会先失败。
 
@@ -80,7 +81,7 @@
 ## 6. 复跑与静态校验
 
 ```bash
-node scripts/test-detectors-platform.mjs   # 43 项 ok，结尾「全部通过」，rc 0
+node scripts/test-detectors-platform.mjs   # 44 项 ok，结尾「全部通过」，rc 0
 node scripts/test-detectors-wasm.mjs       # 9 项 ok、1 项 skip，结尾「全部通过（9 项检查，1 项跳过）」，rc 0
 ```
 

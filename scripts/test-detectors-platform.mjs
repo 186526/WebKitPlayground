@@ -6,7 +6,8 @@
    或者在 sentinel 里直接判被测能力本身，能力缺失时也记 null。这里覆盖它们的三条路径。
    还有 19 项曾用 hasGlobal 探 globalThis 再判能力，在没有 globalThis 的宿主里一律记 null；
    最后一组用例删掉 globalThis 并移除这 19 项能力，断言它们全部为 false。
-   只依赖 node 内置模块，运行方式：node scripts/test-detectors-platform.mjs
+   最后一项读 pages/catalog.json，核对每个 probe 的 detector 是不是 detectors.js
+   实际注册的名字（ok、guarded、guardedFeature 三种调用都算），两个方向都查。
    只依赖 node 内置模块，运行方式：node scripts/test-detectors-platform.mjs
 
    detectors.js 是给 <script src> 用的普通脚本，没有 export。
@@ -134,6 +135,43 @@ const withoutGlobalThis = runSetup(
 );
 for (const [probe] of typeofProbes) check(`${probe} (没有 globalThis)`, withoutGlobalThis[probe], false);
 check("setup() 自身的 key 数量（没有 globalThis）", Object.keys(withoutGlobalThis).length, 64);
+
+// pages/catalog.json 的 probe.detector 必须是 detectors.js 实际注册的名字。
+// 页面按 probe.id 取观测值，detector 只是说明字段，写错了页面也不会报错，
+// 所以这里直接读两个真实文件对一遍，两个方向都查：detector 指向未注册的名字、
+// 注册了名字却没有任何探针的 detector 指向它。失败时逐条打印 offending 的配对。
+const registeredPattern = /^[ \t]*(?:ok|guarded|guardedFeature)\("([^"]+)"/gm;
+const registered = new Set();
+for (const match of source.matchAll(registeredPattern)) registered.add(match[1]);
+const catalog = JSON.parse(readFileSync(join(here, "..", "pages", "catalog.json"), "utf8"));
+const claimedDetectors = new Set(catalog.probes.map((probe) => probe.detector));
+
+const catalogMismatches = [];
+for (const probe of catalog.probes) {
+  if (!registered.has(probe.id)) {
+    catalogMismatches.push(`catalog.json 的 probe "${probe.id}" 在 detectors.js 里没有同名注册`);
+  }
+  if (!registered.has(probe.detector)) {
+    catalogMismatches.push(`catalog.json 的 probe "${probe.id}" 的 detector 是 "${probe.detector}"，detectors.js 没有注册这个名字`);
+  }
+}
+for (const name of registered) {
+  if (!claimedDetectors.has(name)) {
+    catalogMismatches.push(`detectors.js 注册了 "${name}"，catalog.json 里没有 probe 的 detector 指向它`);
+  }
+}
+
+const catalogGate = catalogMismatches.length === 0;
+console.log(
+  `${catalogGate ? "ok  " : "FAIL"}  catalog.json 的 detector 与 detectors.js 的注册名一致` +
+    `（${catalog.probes.length} 个 probe / ${registered.size} 个注册名）`
+);
+if (!catalogGate) {
+  for (const mismatch of catalogMismatches) {
+    console.log(`      ${mismatch}`);
+    failures.push(mismatch);
+  }
+}
 
 if (failures.length) {
   console.error(`\n${failures.length} 项失败：`);
