@@ -375,10 +375,10 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   CoreText and IOSurface switches are behind their deployment targets`,
   `Check the isInteractivelyResizing read keeps its capability test and polarity`, then `Assert iOS 16.1
   deployment gates` over the built images.
-  The 18.3 message-number refusal carries no `apply_patch` condition, so on such a ref
-  `apply_patch=false` fails instead of quietly shipping a deb that leaves every page blank under
-  16.1. The SPI audit one carries no `apply_patch` condition either, because the run that skips the
-  patch is the run that most needs to know the allowlist is still ungated.
+  `Refuse a build that ships 18.3 without the message number translation` carries no `apply_patch`
+  condition, so on such a ref `apply_patch=false` fails instead of quietly shipping a deb that leaves
+  every page blank under 16.1. The SPI audit one carries no `apply_patch` condition either, because
+  the run that skips the patch is the run that most needs to know the allowlist is still ungated.
 
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` rather than a WebKit
 tree. It holds the constructs the eleven registration sections of `docs/` cite — flag assignments,
