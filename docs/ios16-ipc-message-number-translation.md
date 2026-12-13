@@ -949,10 +949,13 @@ gen-ipc-message-number-tables: 2911 shared, 274 only older, 1175 only newer, 708
 python3 scripts/gen-ipc-message-number-tables.py \
   --names-old /tmp/t4gen/regen/Names16.h \
   --names-new /tmp/t4gen/regen/Names18.h \
+  --newer-label 18.3 \
   --output /tmp/t4gen/tables_v3.h
 ```
 
-四个计数就是这条输出：共享 2911、仅 16.1 有 274、仅 18.3 有 1175、入方向未映射 708（出方向未映射 1175）。这四个数属于 18.3.1 那份翻译补丁；626 那份的结果不同，把 `--names-old` 换成 `releases/Apple/Safari-16.1-iOS-16.1` 的头文件、`--names-new` 换成 626 树自己生成的 `MessageNames.h` 即可复算，输出为 `2616 shared, 569 only older, 2377 only newer, 943 unmapped incoming, 2377 unmapped outgoing`。
+四个计数就是这条输出：共享 2911、仅 16.1 有 274、仅 18.3 有 1175、入方向未映射 708（出方向未映射 1175）。这四个数属于 18.3.1 那份翻译补丁；626 那份的结果不同，把 `--names-old` 换成 `releases/Apple/Safari-16.1-iOS-16.1` 的头文件、`--names-new` 换成 626 树自己生成的 `MessageNames.h`、去掉 `--newer-label` 即可复算，输出为 `2616 shared, 569 only older, 2377 only newer, 943 unmapped incoming, 2377 unmapped outgoing`。
+
+`--newer-label 18.3` 决定的是注释里怎么称呼较新一侧，不影响任何表项与编号：带这个参数时生成器把注释写成「18.3 enumerator」「18.3 Last」这类措辞，与 18.3.1 那份补丁逐字节一致；不带时写成「newer / this build」，与 626 那份逐字节一致。所以第一条命令复现 18.3.1 那份的 `Encoder.cpp` 表区；按上句替换两份头文件并去掉该参数后，同一条命令复现 626 那份的表区。`scripts/test-check-translation-switch.py` 里有一条用例对两份补丁各做一次这样的重渲染并逐字节比对：它把行数据从补丁自身的表区读回，再用生成器的渲染函数重排一遍，所以注释模板、标签用法、行序与换行的任何漂移都会让它失败。行数据本身写错它抓不到，因为两份枚举头是构建产物、不在检出里；那一层由 `scripts/check-translation-switch.py` 的九个锚点与「按上面两条命令重跑后与补丁逐字节比对」共同把关。
 
 `/tmp/t4gen/regen/Names16.h` 与 `scripts/gen-ipc-message-number-tables.py` 生成 18.3.1 那份补丁里两张表时用的输入逐字节相同（sha256 `d3ec9d5f…`），`/tmp/t4gen/regen/Names18.h` 同理（`eaddfb01…`）。所以本文 18.3.1 侧的读数与 18.3.1 那份补丁里的表来自同一份数据。626 那份的两张表来自同一份发货 16.1 头文件与 626 树自己生成的 `MessageNames.h`。
 

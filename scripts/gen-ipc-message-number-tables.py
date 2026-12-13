@@ -150,7 +150,12 @@ a header left over from a different tag, which is exactly the defect that put a
 
 Usage:
     gen-ipc-message-number-tables.py --names-old PATH --names-new PATH
-                                     [--output PATH]
+                                     [--output PATH] [--newer-label LABEL]
+
+`--newer-label` names the newer tree in the emitted comments. Omitted, they say
+"newer" / "this build", which is what the 626 patch carries. `--newer-label 18.3`
+reproduces the 18.3.1 patch's comment text verbatim, so both shipped patches can
+be regenerated from this script and compared against the committed file.
 """
 
 from __future__ import annotations
@@ -688,7 +693,18 @@ def unmapped_outgoing_names(table: Table) -> list[Entry]:
     return sorted(table.new_only, key=lambda entry: entry.name)
 
 
-def render_unmapped_incoming(table: Table) -> str:
+def newer_side_phrase(newer_label: str | None) -> str:
+    """How the emitted comments name the newer tree.
+
+    With no label the comments say "newer" / "this build" and name neither tree,
+    which is what the 626 patch carries. With a label the comments name that
+    version instead, so `--newer-label 18.3` reproduces the 18.3.1 patch's
+    comment text, which was written before the 626 pair existed.
+    """
+    return newer_label or 'newer'
+
+
+def render_unmapped_incoming(table: Table, newer_label: str | None) -> str:
     """The incoming predicate names no symbol, so it needs no `#if`."""
     rows = [('    case %d:' % number, ()) for number in unmapped_incoming_numbers(table)]
     body: list[str] = []
@@ -696,7 +712,8 @@ def render_unmapped_incoming(table: Table) -> str:
         body.append(' '.join(label.strip() for label, _ in rows[index:index + 8]))
     return '\n'.join([
         '// True for a 16.1 number that this build cannot map in any configuration:',
-        '// a message only 16.1 has, or a shared message whose newer enumerator a',
+        '// a message only 16.1 has, or a shared message whose %s enumerator a'
+        % newer_side_phrase(newer_label),
         '// build may compile out. A caller that reaches `default` can use this to',
         '// tell an expected gap between the two trees from a defect in these tables.',
         'bool isKnownUnmappedIncomingNumber(uint16_t number)',
@@ -711,7 +728,7 @@ def render_unmapped_incoming(table: Table) -> str:
     ])
 
 
-def render_unmapped_outgoing(table: Table) -> str:
+def render_unmapped_outgoing(table: Table, newer_label: str | None) -> str:
     rows = [
         ('    case MessageName::%s:' % entry.name, effective_guards(entry))
         for entry in unmapped_outgoing_names(table)
@@ -722,10 +739,21 @@ def render_unmapped_outgoing(table: Table) -> str:
             grouped[-1] = (grouped[-1][0] + ' ' + label.strip(), guards)
         else:
             grouped.append((label, guards))
+    if newer_label:
+        heading = [
+            '// True for an %s message with no 16.1 counterpart. Every case carries the'
+            % newer_label,
+            '// guard that keeps its enumerator present, so this compiles in exactly the',
+            '// configurations that have the message.',
+        ]
+    else:
+        heading = [
+            '// True for a message this build has and the older enumeration does not.',
+            '// Every case carries the guard that keeps its enumerator present, so this',
+            '// compiles in exactly the configurations that have the message.',
+        ]
     return '\n'.join([
-        '// True for a message this build has and the older enumeration does not.',
-        '// Every case carries the guard that keeps its enumerator present, so this',
-        '// compiles in exactly the configurations that have the message.',
+        *heading,
         'bool isKnownUnmappedOutgoingName(MessageName name)',
         '{',
         '    switch (name) {',
@@ -737,7 +765,7 @@ def render_unmapped_outgoing(table: Table) -> str:
     ])
 
 
-def render_outgoing(table: Table) -> str:
+def render_outgoing(table: Table, newer_label: str | None) -> str:
     """Newer build sending to an older process: message name -> old number."""
     # The switch is over `MessageName` itself, not its underlying integer: a
     # scoped enumeration's case labels must be enumerators of the switched type,
@@ -748,14 +776,24 @@ def render_outgoing(table: Table) -> str:
          % (message.name, message.old.value), effective_guards(message.new))
         for message in table.shared
     ]
+    if newer_label:
+        passthrough = [
+            '        // Not an unchanged pass-through: the 16.1 number space starts over at',
+            '        // zero, so an %s number sent unchanged would read as a different 16.1'
+            % newer_label,
+        ]
+    else:
+        passthrough = [
+            '        // Not an unchanged pass-through: the 16.1 number space starts over at',
+            '        // zero, so a newer number sent unchanged would read as a different 16.1',
+        ]
     return '\n'.join([
         'MessageName translateOutgoingMessageName(MessageName name)',
         '{',
         '    switch (name) {',
         *render_cases(rows),
         '    default:',
-        '        // Not an unchanged pass-through: the 16.1 number space starts over at',
-        '        // zero, so a newer number sent unchanged would read as a different 16.1',
+        *passthrough,
         '        // message. The caller checks isKnownUnmappedOutgoingName first, which',
         '        // separates the expected gaps from a table that has fallen out of sync.',
         '        return MessageName::Invalid;',
@@ -764,7 +802,7 @@ def render_outgoing(table: Table) -> str:
     ])
 
 
-def render_incoming(table: Table) -> str:
+def render_incoming(table: Table, newer_label: str | None) -> str:
     """Receiving from an older process: old number -> message name."""
     # The incoming switch is over the integer, because its labels are the older
     # tree's numbers. Those are unwrapped from the parameter once, here.
@@ -773,6 +811,18 @@ def render_incoming(table: Table) -> str:
          effective_guards(message.new))
         for message in sorted(table.shared, key=lambda message: message.old.value)
     ]
+    if newer_label:
+        below_last = [
+            '        // is below %s Last, so returning it unchanged would deliver it to'
+            % newer_label,
+            '        // whichever %s receiver owns that number instead of failing.'
+            % newer_label,
+        ]
+    else:
+        below_last = [
+            '        // is below this build\'s Last, so returning it unchanged would deliver',
+            '        // it to whichever receiver this build owns that number for, not failing.',
+        ]
     return '\n'.join([
         'MessageName translateIncomingMessageName(MessageName name)',
         '{',
@@ -783,8 +833,7 @@ def render_incoming(table: Table) -> str:
         '        // does not map is either a message only 16.1 has or a shared message',
         '        // this configuration compiles out, and %d - the largest 16.1 number -'
         % table.old_last,
-        '        // is below this build\'s Last, so returning it unchanged would deliver',
-        '        // it to whichever receiver this build owns that number for, not failing.',
+        *below_last,
         '        return MessageName::Invalid;',
         '    }',
         '}',
@@ -805,13 +854,13 @@ def render_constant(table: Table) -> str:
     ])
 
 
-def render(table: Table) -> str:
+def render(table: Table, newer_label: str | None) -> str:
     return '\n\n'.join([
         render_constant(table),
-        render_unmapped_incoming(table),
-        render_unmapped_outgoing(table),
-        render_outgoing(table),
-        render_incoming(table),
+        render_unmapped_incoming(table, newer_label),
+        render_unmapped_outgoing(table, newer_label),
+        render_outgoing(table, newer_label),
+        render_incoming(table, newer_label),
     ])
 
 
@@ -845,6 +894,15 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
         type=Path,
         help='write the functions to this file instead of stdout',
     )
+    parser.add_argument(
+        '--newer-label',
+        metavar='LABEL',
+        help=(
+            'name the newer tree in the emitted comments, so the 18.3.1 patch '
+            'still reproduces verbatim with `--newer-label 18.3`; omit it for the '
+            'generic "newer" / "this build" wording the 626 patch carries'
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -859,7 +917,7 @@ def main(argv: list[str]) -> int:
         assert_numbers_unique(table)
         assert_guards_are_one_level(table)
         assert_old_numbers_fit_new_enum(table)
-        document = render(table)
+        document = render(table, arguments.newer_label)
         assert_round_trip(table, document)
         assert_guarded_cases_are_wrapped(table, document)
     except TableError as error:

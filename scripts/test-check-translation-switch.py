@@ -82,6 +82,15 @@ here rather than in the build. Two further passes read the real patch too: every
 must occur exactly once in its prose, and deleting any one needle must fail the checker. Together
 those make "the needle is unique and necessary" an executable invariant instead of a reading.
 
+One case regenerates each shipped patch's translation block from the data that patch itself carries,
+using the generator in this tree and the member's own newer-side label, and requires the result to
+equal the committed text line for line. Each member is also rendered with the other label, and the
+two renders must differ, so a template that stopped depending on the label fails here. The case needs
+no MessageNames.h: the enumerators are read back out of the block being checked, so it runs in CI. It
+therefore catches drift in the comment templates, the label's use, the row order and the wrapping,
+and not a wrong row value: the headers those values come from are build products the checkout does
+not carry.
+
 The Open boundary text above is pinned, not parsed. `CLAIM` lists each direction sentence, the
 direction it states, and whether the call is refused; the text has to contain each sentence verbatim,
 the sentence's own direction word has to be the one its row declares, and that declaration has to be
@@ -133,6 +142,27 @@ REAL_PATCH = REAL_PATCHES[0]
 # The patch that defines the predicate the call is guarded by. The checker reads it too, so this file
 # exercises the rule that ties the call to its definition rather than only the call itself.
 REAL_BOOTSTRAP_PATCH = SCRIPTS.parent / "patches" / "ios16-xpc-bootstrap-compat.patch"
+
+# The generator that produced each member's translation block, and the label that member's comments
+# were written with. The bare 18.3.1 file predates the 626 pair and names 18.3 in its comments; the
+# 626 file was generated with no label, which renders "newer" / "this build". Kept beside the family
+# so the reproducibility case below can regenerate a member from its own data and its own label.
+GENERATOR = SCRIPTS / "gen-ipc-message-number-tables.py"
+MEMBER_LABELS = {
+    REAL_PATCHES[0].name: "18.3",
+    REAL_PATCHES[1].name: None,
+}
+
+# The markers the generator wraps its block in, and the shapes its `switch` arms take. The
+# reproducibility case below reads a committed block back through these, so they are the generator's
+# output grammar written once here rather than five ad-hoc patterns inside the reader.
+TRANSLATION_MARK_OPEN = "#if IOS_16_MESSAGE_NUMBER_TRANSLATION"
+TRANSLATION_MARK_CLOSE = "#endif // IOS_16_MESSAGE_NUMBER_TRANSLATION"
+CASE_TO_OLD_NUMBER = re.compile(r"case MessageName::(\w+): return static_cast<MessageName>\((\d+)\);")
+CASE_FROM_OLD_NUMBER = re.compile(r"case (\d+): return MessageName::(\w+);")
+CASE_NUMBER = re.compile(r"case (\d+):")
+CASE_MESSAGE_NAME = re.compile(r"case MessageName::(\w+):")
+FIRST_SYNCHRONOUS_CONSTANT = re.compile(r"firstSynchronousOldMessageNumber = (\d+);")
 
 # Passed on a child run's command line to make it skip the rewrites that spawn children of their own.
 # See `run_full_self_test` for why the recursion has to be cut here and what the child still checks. A
@@ -2253,8 +2283,9 @@ def check_open_boundary_tables_account_for_every_direction_word() -> int:
 def run_full_self_test(module_doc: str) -> subprocess.CompletedProcess:
     """Run this test file, with `module_doc` in its place, and return the completed process.
 
-    A temporary tree holds the mutated copy and the real checker, so the run exercises the whole file
-    — the direction comparison and the vacuity check that guards it — rather than one function.
+    A temporary tree holds the mutated copy, the real checker and the real generator, so the run
+    exercises the whole file — the direction comparison and the vacuity check that guards it — rather
+    than one function, and the reproducibility case still finds the generator it loads.
 
     The child is told to skip `check_open_boundary_extra_claims_are_caught` by `REWRITE_FLAG` on its
     command line. Without that, every child would run these same rewrites against its own rewritten
@@ -2269,7 +2300,9 @@ def run_full_self_test(module_doc: str) -> subprocess.CompletedProcess:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "scripts").mkdir()
-        for name in (SCRIPT.name, "test-check-translation-switch.py"):
+        # The generator is copied too, and under its own name: the reproducibility case loads it
+        # from `SCRIPTS`, which in the child is this temporary directory.
+        for name in (SCRIPT.name, GENERATOR.name, "test-check-translation-switch.py"):
             source = SCRIPTS / name
             (root / "scripts" / name).write_text(
                 module_doc if name == "test-check-translation-switch.py"
@@ -2279,6 +2312,224 @@ def run_full_self_test(module_doc: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(root / "scripts" / "test-check-translation-switch.py"), REWRITE_FLAG],
             capture_output=True, text=True)
+
+
+class RegenerationError(Exception):
+    """Raised when a committed block cannot be read back into the table it came from."""
+
+
+def load_generator():
+    """The generator module, loaded from this checkout so the case tests the shipped copy."""
+    specification = importlib.util.spec_from_file_location(
+        "gen_ipc_message_number_tables", GENERATOR)
+    module = importlib.util.module_from_spec(specification)
+    sys.modules["gen_ipc_message_number_tables"] = module
+    specification.loader.exec_module(module)
+    return module
+
+
+def check_each_member_regenerates_from_its_own_block() -> int:
+    """Regenerate each member's translation block from the data that block carries.
+
+    The generator is the source of the block, so a committed block this script cannot rebuild with
+    the label that member uses has drifted from the command the doc documents. The enumerators are
+    read back out of the block under test rather than from a MessageNames.h, which is a build product
+    the checkout does not carry: the case therefore runs in CI and stays bounded.
+
+    Two directions are asserted. The member's own label must reproduce the block line for line, and
+    the other label must not, so a template that stopped depending on `--newer-label` fails here
+    instead of silently rendering the same text for both members. Each render is a string build, not
+    a subprocess, which keeps the added runtime to milliseconds.
+    """
+    if not GENERATOR.exists():
+        print("FAIL: the generator is missing: %s" % GENERATOR)
+        return 1
+    generator = load_generator()
+    failures = 0
+    for path in REAL_PATCHES:
+        failures += check_member_regeneration(path, generator)
+    return failures
+
+
+def check_member_regeneration(path: Path, generator) -> int:
+    """The one case for `path`: its own label matches, the other label does not."""
+    if not path.exists():
+        print("FAIL: a real patch is missing: %s" % path)
+        return 1
+    label = MEMBER_LABELS[path.name]
+    try:
+        block = translation_block(path.read_text(encoding="utf-8"))
+        table = table_from_block(block, generator)
+    except RegenerationError as error:
+        print("FAIL: %s: %s" % (path.name, error))
+        return 1
+
+    failures = 0
+    for member_label, must_match in ((label, True), (other_label(label), False)):
+        if (generator.render(table, member_label).split("\n") == block) == must_match:
+            continue
+        failures += 1
+        print_regeneration_failure(path, block, generator.render(table, member_label).split("\n"),
+                                   member_label, must_match)
+    if not failures:
+        print("ok: %s regenerates with label %r and not with %r"
+              % (path.name, label, other_label(label)))
+    return failures
+
+
+def print_regeneration_failure(path: Path, block: list[str], rendered: list[str],
+                               label: str | None, must_match: bool) -> None:
+    if not must_match:
+        print("FAIL: %s regenerates identically with label %r, so --newer-label is not read"
+              % (path.name, label))
+        return
+    print("FAIL: %s does not regenerate with its own label %r" % (path.name, label))
+    first = next((index for index, (left, right) in enumerate(zip(rendered, block))
+                  if left != right), min(len(rendered), len(block)))
+    print("  first difference at line %d of the block:" % first)
+    print("    regenerated: %r" % (rendered[first] if first < len(rendered) else None))
+    print("    committed:   %r" % (block[first] if first < len(block) else None))
+
+
+def other_label(label: str | None) -> str | None:
+    """The label the other family member uses, for the render that must not match."""
+    return None if label == "18.3" else "18.3"
+
+
+def translation_block(patch_text: str) -> list[str]:
+    """The comment-and-code block `patch` adds between the translation markers, as written.
+
+    The block is the unit the generator renders: everything the `Encoder.cpp` section adds from the
+    line after `#if IOS_16_MESSAGE_NUMBER_TRANSLATION` to the line before its `#endif`. Reading it
+    from the added lines keeps this a view of the shipped text rather than a reconstruction.
+    """
+    lines = patch_text.split("\n")
+    starts = [index for index, line in enumerate(lines) if line.startswith("diff --git")]
+    section = next((start for start in starts if "IPC/Encoder.cpp" in lines[start]), None)
+    if section is None:
+        raise RegenerationError("no Encoder.cpp section")
+    end = next((start for start in starts if start > section), len(lines))
+    added = [line[1:] for line in lines[section:end] if line.startswith("+")]
+    if TRANSLATION_MARK_OPEN not in added or TRANSLATION_MARK_CLOSE not in added:
+        raise RegenerationError("no translation markers inside the Encoder.cpp section")
+    start = added.index(TRANSLATION_MARK_OPEN) + 2
+    stop = len(added) - 1 - added[::-1].index(TRANSLATION_MARK_CLOSE) - 1
+    return added[start:stop]
+
+
+def table_from_block(block: list[str], generator):
+    """Rebuild the `Table` the block was rendered from, read off the block itself.
+
+    Each `switch` arm carries what the generator needs: the outgoing table gives each shared name its
+    older number and its guards, the incoming table confirms that number from the other direction, and
+    the two predicates give the one-sided names. The synchronous boundary is read from the block's own
+    constant, so nothing here consults a header.
+    """
+    parts = split_block(block)
+    constant, incoming_predicate, outgoing_predicate, outgoing, incoming = parts
+    shared = read_shared_messages(outgoing, incoming, generator)
+    old_only = read_old_only(incoming_predicate, shared, generator)
+    new_only = read_new_only(outgoing_predicate, generator)
+    return generator.Table(
+        shared=tuple(shared),
+        old_only=tuple(old_only),
+        new_only=tuple(new_only),
+        first_synchronous_old=read_first_synchronous(constant),
+        old_last=max(entry.value for entry in [message.old for message in shared] + old_only),
+        new_last=0,
+        old_count=0,
+        new_count=0,
+        guard_blocks=0,
+    )
+
+
+def split_block(block: list[str]) -> list[list[str]]:
+    """The block's five top-level parts, separated by its blank lines."""
+    parts: list[list[str]] = []
+    current: list[str] = []
+    for line in block:
+        if line:
+            current.append(line)
+        elif current:
+            parts.append(current)
+            current = []
+    if current:
+        parts.append(current)
+    if len(parts) != 5:
+        raise RegenerationError("the block has %d top-level parts, expected 5" % len(parts))
+    return parts
+
+
+def guarded_lines(lines: list[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """Each line with the `#if` conditions open at it, the directives themselves dropped."""
+    open_guards: list[str] = []
+    out = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("#if "):
+            open_guards.append(stripped[4:])
+            continue
+        if stripped.startswith("#endif"):
+            if not open_guards:
+                raise RegenerationError("the block closes a conditional it never opened")
+            open_guards.pop()
+            continue
+        out.append((line, tuple(open_guards)))
+    if open_guards:
+        raise RegenerationError("the block leaves a conditional open")
+    return out
+
+
+def read_shared_messages(outgoing: list[str], incoming: list[str], generator) -> list:
+    """Join the two table directions on name, asserting they agree on the older number."""
+    numbers = {}
+    for line, _guards in guarded_lines(outgoing):
+        for match in CASE_TO_OLD_NUMBER.finditer(line):
+            numbers[match.group(1)] = (int(match.group(2)), _guards)
+
+    back = {}
+    for line, _guards in guarded_lines(incoming):
+        for match in CASE_FROM_OLD_NUMBER.finditer(line):
+            back[match.group(2)] = int(match.group(1))
+
+    shared = []
+    for name in sorted(numbers):
+        old_number, guards = numbers[name]
+        if back.get(name) != old_number:
+            raise RegenerationError("%s maps back to %r, not %d"
+                                    % (name, back.get(name), old_number))
+        shared.append(generator.SharedMessage(
+            old=generator.Entry(name, old_number, (), None),
+            new=generator.Entry(name, 0, guards, None)))
+    return shared
+
+
+def read_old_only(incoming_predicate: list[str], shared: list, generator) -> list:
+    """The 16.1-only numbers: the predicate's list minus the guarded shared names.
+
+    The generator lists a guarded shared name's older number in that predicate too, so subtracting
+    them is what separates the two contributions the predicate is built from.
+    """
+    guarded_shared = {message.old.value for message in shared if message.new.guards}
+    listed = {int(match.group(1))
+              for line, _guards in guarded_lines(incoming_predicate)
+              for match in CASE_NUMBER.finditer(line)}
+    return [generator.Entry("older %d" % number, number, (), None)
+            for number in sorted(listed - guarded_shared)]
+
+
+def read_new_only(outgoing_predicate: list[str], generator) -> list:
+    """The newer-only names, each under the guards the predicate emitted for it."""
+    return [generator.Entry(match.group(1), 0, guards, None)
+            for line, guards in guarded_lines(outgoing_predicate)
+            for match in CASE_MESSAGE_NAME.finditer(line)]
+
+
+def read_first_synchronous(constant: list[str]) -> int:
+    match = FIRST_SYNCHRONOUS_CONSTANT.search("\n".join(constant))
+    if not match:
+        raise RegenerationError("the block's constant does not state the synchronous boundary")
+    return int(match.group(1))
 
 
 def check_needles_are_unique_and_necessary() -> int:
@@ -2546,6 +2797,7 @@ def main() -> int:
         return 1
 
     failures += check_needles_are_unique_and_necessary()
+    failures += check_each_member_regenerates_from_its_own_block()
 
     # The lexical view itself, so a change in the sentinel or in where a region ends is reported as
     # such rather than through a judgement it happens to shift.
