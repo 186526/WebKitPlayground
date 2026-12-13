@@ -640,6 +640,8 @@ jobs:
           ref_needs_content_swipe_gesture_recognizer_gate=0
           ref_needs_ui_glass_effect_gate=0
           ref_needs_uitouch_rollangle_gate=0
+          ref_needs_coregraphics_gate=0
+          ref_needs_coregraphics_spi_allowlist=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -939,6 +941,50 @@ jobs:
               ref_needs_scrollbar_color_guard=1
             elif [ "$guard_status" != 3 ]; then
               echo "::error::the scrollbar color guard check could not read WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm, so whether ${WEBKIT_REF} needs patches/ios16-uiscrollview-scroll-indicator-color-guard.patch cannot be decided."
+              exit 1
+            fi
+          fi
+          # patches/ios16-cgstyle-colormatrix-blur-gate.patch and
+          # patches/ios16-coregraphics-pdf-area-of-interest-gate.patch restore the two version
+          # clauses 18.3.1 puts on HAVE_CGSTYLE_COLORMATRIX_BLUR and
+          # HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT and 626 dropped for
+          # PLATFORM(COCOA). With both macros unconditional, a 16.1 build calls
+          # CGStyleCreateColorMatrix from GraphicsContextCG.cpp:1175 for every page that uses
+          # filter: saturate() or filter: hue-rotate(), and CGPDFPageLayoutGetAreaOfInterestAtPoint
+          # from UnifiedPDFPlugin.mm:2086 for every tagged PDF, and the 16.1 device implements
+          # neither function. The decision is the checker's, not a grep for either macro name: it
+          # evaluates both blocks for each deployment target, so a ref that already keys them on a
+          # version answers 3 and is skipped, and a ref that defines neither answers 3 as well.
+          # Exit 1 means a block could not be read, which must stop the run here instead of being
+          # read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            coregraphics_status=0
+            python3 scripts/check-coregraphics-deployment-gates.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || coregraphics_status=$?
+            if [ "$coregraphics_status" = 0 ]; then
+              ref_needs_coregraphics_gate=1
+            elif [ "$coregraphics_status" != 3 ]; then
+              echo "::error::the CoreGraphics deployment gate check could not read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-cgstyle-colormatrix-blur-gate.patch and patches/ios16-coregraphics-pdf-area-of-interest-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
+          # patches/ios16-spi-audit-legacy-coregraphics-symbols.patch moves the three names those two
+          # gates stop importing at 16.1 (CGStyleCreateColorMatrix, CGStyleCreateGaussianBlur in the
+          # WebCore allowlist, CGPDFPageLayoutGetAreaOfInterestAtPoint in the WebKit one) into
+          # requires-os blocks. Without it the audit reports each name as "allowed symbol ... is not
+          # used" and stops PhaseScriptExecution "Audit SPI use", the shape run 49002233461 recorded.
+          # Its hunks are computed against the file ios16-spi-audit-legacy-allowlist-split.patch
+          # leaves behind and its name sorts after that patch, so the loop reaches it second. A ref
+          # with neither allowlist file (18.3.1) has nothing to move and answers 3.
+          if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]; then
+            allowlist_status=0
+            python3 scripts/check-coregraphics-deployment-gates.py --needs-allowlist \
+              --webcore-toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml \
+              --webkit-toml WebKit/Source/WebKit/Configurations/AllowedSPI-legacy.toml || allowlist_status=$?
+            if [ "$allowlist_status" = 0 ]; then
+              ref_needs_coregraphics_spi_allowlist=1
+            elif [ "$allowlist_status" != 3 ]; then
+              echo "::error::the CoreGraphics allowlist check could not read the AllowedSPI-legacy.toml files, so whether ${WEBKIT_REF} needs patches/ios16-spi-audit-legacy-coregraphics-symbols.patch cannot be decided."
               exit 1
             fi
           fi
@@ -1274,6 +1320,8 @@ jobs:
           echo "the content swipe gesture recognizer gate patch is required in ${WEBKIT_REF}: ${ref_needs_content_swipe_gesture_recognizer_gate}"
           echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
           echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
+          echo "the CoreGraphics colour-matrix and PDF area-of-interest gate patches are required in ${WEBKIT_REF}: ${ref_needs_coregraphics_gate}"
+          echo "the CoreGraphics SPI allowlist patch is required in ${WEBKIT_REF}: ${ref_needs_coregraphics_spi_allowlist}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1467,6 +1515,34 @@ jobs:
                     exit 1
                   fi
                   echo "${WEBKIT_REF} has no unguarded scroll indicator color send: $p"
+                  ;;
+                ios16-cgstyle-colormatrix-blur-gate.patch|ios16-coregraphics-pdf-area-of-interest-gate.patch)
+                  # A ref whose PlatformHave.h defines either macro for every PLATFORM(COCOA) with
+                  # no deployment-target test needs these patches: at a 16.1 deployment target the
+                  # calls they guard compile in, and the 16.1 device implements neither
+                  # CGStyleCreateColorMatrix nor CGPDFPageLayoutGetAreaOfInterestAtPoint. 18.3.1
+                  # already carries both version clauses, so it answers 3 and a skip there is
+                  # correct. What must not pass silently is a ref whose block was rewritten and no
+                  # longer matches the hunks: the post-apply check below is what proves they landed.
+                  if [ "$ref_needs_coregraphics_gate" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} already keys both CoreGraphics macros on the deployment target: $p"
+                  ;;
+                ios16-spi-audit-legacy-coregraphics-symbols.patch)
+                  # A ref whose legacy allowlists still hold the three names in a block with no
+                  # version clause needs this patch: once the two gates above stop the imports at
+                  # 16.1, the audit reports each name as "allowed symbol ... is not used" and stops
+                  # PhaseScriptExecution "Audit SPI use". 18.3.1 has neither file, so it answers 3
+                  # and a skip there is correct. This file sorts after
+                  # ios16-spi-audit-legacy-allowlist-split.patch because its hunks are computed
+                  # against the file that patch leaves, and --unidiff-zero matches exact lines.
+                  if [ "$ref_needs_coregraphics_spi_allowlist" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} has no ungated CoreGraphics legacy SPI name to move: $p"
                   ;;
                 ios16-cm-tagged-buffer-group-*)
                   # The gate patch rewrites the bare CMTag block in CoreMediaSoftLink.h and its
@@ -1870,6 +1946,32 @@ jobs:
                 exit 1
               fi
             fi
+            # The same failure shape covers the two CoreGraphics gates and the allowlist patch that
+            # follows them: a ref whose block was rewritten to touch the right lines but drop the
+            # clause reads as "nothing to gate", the loop skips the patch, and the build ships the
+            # unconditional macro. When the patches do apply, the plain run against the patched
+            # files is the proof they landed.
+            #
+            # Each macro patch is rechecked with --macro naming its own macro. The two patches sit
+            # at sorted positions 7 and 13, so when the colour-matrix patch lands the PDF block
+            # still carries the 626 `PLATFORM(COCOA)` clause and a run over both blocks fails on the
+            # block the later patch has not written yet.
+            if [ "$(basename "$p")" = ios16-cgstyle-colormatrix-blur-gate.patch ]; then
+              if ! python3 scripts/check-coregraphics-deployment-gates.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --macro HAVE_CGSTYLE_COLORMATRIX_BLUR; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-coregraphics-pdf-area-of-interest-gate.patch ]; then
+              if ! python3 scripts/check-coregraphics-deployment-gates.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --macro HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
             # The scrollbar colour gate has the same failure shape, and --needs-gate cannot rule it
             # out: a tree whose block was rewritten around the macro reads as "already gated", so
             # the flag stays 0, the loop skips the patch, and the build ships the unguarded shape.
@@ -1911,6 +2013,14 @@ jobs:
               if ! python3 scripts/check-ui-glass-effect-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-spi-audit-legacy-coregraphics-symbols.patch ]; then
+              if ! python3 scripts/check-coregraphics-deployment-gates.py \
+                  --webcore-toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml \
+                  --webkit-toml WebKit/Source/WebKit/Configurations/AllowedSPI-legacy.toml; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -2413,6 +2523,43 @@ jobs:
           # because that run skips the post-apply check too.
           python3 scripts/check-uitouch-rollangle-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+
+      - name: Check the CoreGraphics macros are off at an iOS 16 deployment target
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-cgstyle-colormatrix-blur-gate.patch and
+          # patches/ios16-coregraphics-pdf-area-of-interest-gate.patch are what keep
+          # HAVE_CGSTYLE_COLORMATRIX_BLUR and HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT off
+          # at 16.1. The 626 tree defines both for every PLATFORM(COCOA) with no deployment-target
+          # test, so two CoreGraphics calls compile in: CGStyleCreateColorMatrix from
+          # GraphicsContextCG.cpp:1175, reached by every page that uses filter: saturate() or
+          # filter: hue-rotate(), and CGPDFPageLayoutGetAreaOfInterestAtPoint from
+          # UnifiedPDFPlugin.mm:2086, reached by every tagged PDF. The 16.1 device implements
+          # neither, which is the tower reading recorded in
+          # docs/ios16-coregraphics-deployment-gates.md.
+          #
+          # These are preprocessor macros, not an SPI-audit allowlist: the compiler reads
+          # PlatformHave.h directly, the workflow passes no -DHAVE_... for either, and nothing
+          # outside the preprocessor interprets the value. So the blocks are the only switch, and
+          # the apply loop's --needs-gate exit code cannot say the patches had an effect.
+          python3 scripts/check-coregraphics-deployment-gates.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+
+      - name: Check the CoreGraphics SPI names are gated in the legacy allowlists
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-spi-audit-legacy-coregraphics-symbols.patch is what keeps the audit from
+          # reporting the three names the two gates above stop importing at 16.1. Both allowlist
+          # files held them in one ungated [[legacy]] block, so the audit answered "allowed symbol
+          # ... is not used" and stopped PhaseScriptExecution "Audit SPI use" -- the shape run
+          # 49002233461 recorded for four other names. The script requires each name to appear once,
+          # in a block carrying requires-os = ["iOS >= 17.00"], so a patch that landed without
+          # moving one fails here instead of after the build.
+          python3 scripts/check-coregraphics-deployment-gates.py \
+            --webcore-toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml \
+            --webkit-toml WebKit/Source/WebKit/Configurations/AllowedSPI-legacy.toml
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true

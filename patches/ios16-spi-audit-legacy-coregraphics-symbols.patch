@@ -1,0 +1,66 @@
+diff --git a/Source/WebCore/Configurations/AllowedSPI-legacy.toml b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+index a204e11..46951ce 100644
+--- a/Source/WebCore/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+@@ -556,9 +556,7 @@ symbols = [
+     "CGSNextRect",
+     "CGSRegionEnumerator",
+     "CGSReleaseRegionEnumerator",
+-    "CGStyleCreateColorMatrix",
+     "CGStyleCreateFocusRingWithColor",
+-    "CGStyleCreateGaussianBlur",
+     "CGStyleCreateShadow2",
+     "CGStyleGetColor",
+     "CGStyleGetData",
+@@ -947,3 +945,22 @@ selectors = [
+     { name = "_useEnhancedPrivacyMode", class = "?" },
+ ]
+ requires-os = ["iOS >= 17.00"]
++
++[[legacy]]
++# CGStyleCreateColorMatrix and CGStyleCreateGaussianBlur are iOS 17. Every reference to both
++# sits inside #if HAVE(CGSTYLE_COLORMATRIX_BLUR): the two declarations in
++# PAL/pal/spi/cg/CoreGraphicsSPI.h:507-508 and the two calls in
++# platform/graphics/cg/GraphicsContextCG.cpp:1164 and :1175.
++# patches/ios16-cgstyle-colormatrix-blur-gate.patch keys that switch on
++# __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000, so a 16.1 build compiles no call and imports
++# neither symbol. This block is what keeps the WebCore audit from reporting them as
++# "allowed symbol ... is not used" and stopping PhaseScriptExecution "Audit SPI use"; at 17.0
++# and above the switch is 1, both names are imported, and the entry stays live.
++# The gate is requires-os, not requires: the audit reads HAVE_* from the response file built out
++# of GCC_PREPROCESSOR_DEFINITIONS, while __OS_VERSION_iOS is the audited binary's own dyld
++# platform minos, i.e. IPHONEOS_DEPLOYMENT_TARGET.
++symbols = [
++    "CGStyleCreateColorMatrix",
++    "CGStyleCreateGaussianBlur",
++]
++requires-os = ["iOS >= 17.00"]
+diff --git a/Source/WebKit/Configurations/AllowedSPI-legacy.toml b/Source/WebKit/Configurations/AllowedSPI-legacy.toml
+index 5e987c8..5a88a07 100644
+--- a/Source/WebKit/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebKit/Configurations/AllowedSPI-legacy.toml
+@@ -740,7 +740,6 @@ symbols = [
+     "CGImageSourceDisableHardwareDecoding",
+     "CGImageSourceEnableRestrictedDecoding",
+     "CGPDFDocumentIsTaggedPDF",
+-    "CGPDFPageLayoutGetAreaOfInterestAtPoint",
+     "CGSVGDocumentCreateFromData",
+     "FBSActivateForEventOptionTypeBackgroundContentFetching",
+     "FBSOpenApplicationOptionKeyActivateForEvent",
+@@ -1112,3 +1111,16 @@ symbols = [
+     "CGImageSetCachingFlags",
+ ]
+ requires = ["ENABLE_GPU_PROCESS_MODEL"]
++
++[[legacy]]
++# CGPDFPageLayoutGetAreaOfInterestAtPoint is iOS 17. Every reference sits inside
++# #if HAVE(COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT): the declaration in
++# PAL/pal/spi/cg/CoreGraphicsSPI.h:346 and the call in
++# WebProcess/Plugins/PDF/UnifiedPDF/UnifiedPDFPlugin.mm:2086.
++# patches/ios16-coregraphics-pdf-area-of-interest-gate.patch keys that switch on
++# __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000, so a 16.1 build compiles no call and imports no
++# symbol. Same requires-os reason as the block this patch adds to the WebCore allowlist.
++symbols = [
++    "CGPDFPageLayoutGetAreaOfInterestAtPoint",
++]
++requires-os = ["iOS >= 17.00"]

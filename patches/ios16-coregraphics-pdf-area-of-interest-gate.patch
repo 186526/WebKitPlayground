@@ -1,0 +1,22 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..0b926da 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1558,7 +1558,16 @@
+ #define HAVE_OBJC_CUSTOM_DEALLOC 1
+ #endif
+ 
+-#if !defined(HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT) && PLATFORM(COCOA)
++/* CGPDFPageLayoutGetAreaOfInterestAtPoint is iOS 17. A probe of the 16.1 device through ctypes
++   reports it missing from CoreGraphics while CGPDFPageGetBoxRect is present. 18.3.1 carries this
++   version clause; 626 dropped it for PLATFORM(COCOA), which turns the call in
++   UnifiedPDFPlugin.mm:2086 from unreachable code into a live send. */
++#if !defined(HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT) \
++    && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 170000) \
++    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 100000) \
++    || PLATFORM(VISION))
+ #define HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT 1
+ #endif
+ 
