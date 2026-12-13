@@ -177,12 +177,42 @@ def case_markup_around_citation() -> None:
          0, ("2 citation(s)", "OK: every cited path resolves (2 of 2"))
 
 
+def case_glob_ends_the_token() -> None:
+    """A wildcard with nothing after it ends the token and still names no file.
+
+    The round before this one read the metacharacter by what follows it, so a wildcard that ends
+    the token — the last character before a backtick, a space or the period closing the sentence —
+    had no path character after it and the match was checked as a truncated path: `scripts/test-`
+    and `scripts/v1` are directories this repository does not hold. Both are globs, and the
+    sentence period is the case that made the truncated read visible.
+
+    The reverse direction is in the same function on purpose: the closing `*` of emphasis sits
+    exactly where a wildcard would, and it must not be swallowed by this rule. A `?` cannot open
+    or close emphasis, but a match that already ends in a file extension is a citation whatever
+    follows (`docs/gone.md?`), so that shape is pinned here too.
+    """
+    for label, line in (
+            ("trailing star before the period", "Runs `scripts/test-*`."),
+            ("trailing question mark before the period", "Runs `scripts/v1?`."),
+            ("trailing star before a space", "Runs scripts/test-* today."),
+            ("trailing question mark before a space", "See scripts/v1? today.")):
+        case(f"a glob whose wildcard ends the token ({label}) is not a citation",
+             {"docs/anchor.md": "# anchor\n",
+              "docs/citing.md": f"See `docs/anchor.md`. {line}\n"},
+             0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
+    case("a question mark after a file extension is a citation, not a glob",
+         {"docs/anchor.md": "# anchor\n",
+          "docs/citing.md": "See `docs/anchor.md`. See docs/gone.md? here.\n"},
+         1, "FAIL: docs/citing.md:1 cites docs/gone.md, which does not exist")
+
+
 def case_glob_shapes_are_not_citations() -> None:
     """The other direction: a token with a wildcard in it names no file and must stay silent.
 
-    The last two wrap the glob in emphasis. That is the reason the rule cannot look at what
-    precedes the match: `**scripts/*.sh**` is still a pattern, and reading it as the path
-    `scripts/` would report a directory as a missing file.
+    The last two wrap the glob in emphasis. A rule that reads only the character after the match
+    cannot tell them from a trailing wildcard: both end in `*`. What separates them is the `*` or
+    `_` that opens the emphasis right before the match. `case_glob_ends_the_token` pins the same
+    `*` when it is genuinely the last character of a token.
     """
     for label, line in (
             ("star in the name", "Runs `scripts/test-*.py`."),
@@ -340,6 +370,7 @@ def main() -> int:
     case_glob_after_literal_prefix()
     case_missing_path_next_to_glob()
     case_markup_around_citation()
+    case_glob_ends_the_token()
     case_glob_shapes_are_not_citations()
     case_extensionless_eof()
     case_citation_ends_file_without_newline()

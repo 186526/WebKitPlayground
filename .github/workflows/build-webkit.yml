@@ -3046,7 +3046,7 @@ jobs:
           # docs/ is the record of what was measured on the device, and a path in a sentence is
           # the only thread from a claim back to its evidence. At the time of writing, 16
           # (document, path) pairs in 11 documents named a file this repository does not hold:
-          # 15 of those paths appear in no commit under `git log --all`, and one
+          # 15 of those pairs appear in no commit under `git log --all`, and one
           # (docs/ios16-launchdhook-basebin-install-panic.md) lives only on inner branches. Either
           # way a reader following the thread on main reached nothing.
           # The checker resolves every docs/, scripts/ and tools/ path a document names, from the

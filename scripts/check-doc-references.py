@@ -73,17 +73,22 @@ HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 #
 # A glob is not a citation, and the character class alone does not settle it: it starts a match
 # after any letter prefix, so `scripts/test-*.py` would be read as the truncated path
-# `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. What settles it is the metacharacter
-# right after the match, read by what follows *it*, never by the match's own text:
+# `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. The first test is the metacharacter
+# right after the match, read by what follows *it*:
 #
 #   a `*` or a `?` continues a token when a path character follows (`*.py`, `scripts/a?.py`), and
 #   a `[` continues one unless `^` follows, which starts a footnote marker (`docs/x.md[^1]`);
 #
-# anything else closes markup. That single test covers emphasis on its own: in `**docs/x.md**`,
-# `*docs/x.md*` and `**scripts/absent**` the closing `*` is followed by another `*` or by space,
-# so the match is checked; in `_scripts/real.sh_` the tail is `_`, which is not a glob
-# metacharacter at all. It also keeps a glob inside emphasis a glob: in `_scripts/foo[0-9].py_`
-# the `[` is followed by `0`, so the token is still a pattern and names no file.
+# anything else ends the token. That ending is the shape emphasis and a trailing wildcard share,
+# and here the match does matter: the closing `*` of `**scripts/gone-noext**` and `*docs/x.md*`
+# sits exactly where the `*` of `scripts/test-*` sits, so the tail alone cannot decide.
+#
+#   emphasis opens with `*` or `_` immediately before the match (`**x**`, `*x*`, `_x_`), and a
+#   path that ends in a file extension is a citation even when a `?` follows it (`docs/x.md?`);
+#   everything else is a wildcard and names no file.
+#
+# `_scripts/real.sh_` holds both halves: the tail is `_`, which is not a glob metacharacter at
+# all, so the match is checked before this test is reached.
 #
 # The guard on the tail is load-bearing, and the reason changed with this rule: it is no longer
 # about a dropped citation, it is about reading past the end. At end of file the slice is "",
@@ -92,6 +97,7 @@ HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 # guard; `case_extensionless_eof` and `case_citation_ends_file_without_newline` both go red when
 # it is removed, the extensionless one with that out-of-range read.
 GLOB = "*?["
+EXTENSION = re.compile(r"\.[A-Za-z0-9]+$")
 PATH_CHARACTER = re.compile(r"[A-Za-z0-9_./@+-]")
 CITATION = re.compile(
     r"(?<![A-Za-z0-9/.:$-])"
@@ -120,25 +126,36 @@ def document_and_line(text: str, offset: int) -> tuple[int, bool]:
     return line, HISTORICAL_PATH_MARKER in lines[line - 1]
 
 
-def continues_pattern(text: str, tail_offset: int) -> bool:
+def continues_pattern(text: str, start: int, tail_offset: int) -> bool:
     """Whether the metacharacter at `tail_offset` extends a glob token rather than closing markup.
 
-    A `*` or a `?` extends a token when a path character follows it (`*.py`, `scripts/a?.py`); a
-    `[` extends one unless `^` follows, which starts a footnote marker (`docs/x.md[^1]`). Every
-    other metacharacter closes emphasis.
+    A `*` or a `?` extends a token when a path character follows it (`*.py`, `scripts/a?.py`), and
+    a `[` extends one unless `^` follows, which starts a footnote marker (`docs/x.md[^1]`).
+
+    A metacharacter with nothing path-like after it ends the token, and that is the shape emphasis
+    and a trailing wildcard share: the `*` that closes `**scripts/gone-noext**` or `*docs/x.md*`
+    sits exactly where the `*` of `scripts/test-*` sits. Two things separate them. Emphasis opens
+    with `*` or `_` immediately before the match (`**x**`, `*x*`, `_x_`), which a wildcard run
+    does not. And a match that already ends in a file extension is a citation whatever follows
+    (`docs/gone.md?`). What is left is a wildcard at the end of a run of text (`scripts/test-*`,
+    `scripts/v1?`), which names no file and must stay silent.
     """
     metacharacter = text[tail_offset]
     following = text[tail_offset + 1:tail_offset + 2]
     if metacharacter == "[":
         return following != "^"
-    return bool(following and PATH_CHARACTER.match(following))
+    if following and PATH_CHARACTER.match(following):
+        return True
+    if text[start - 1:start] in ("*", "_"):
+        return False
+    return not EXTENSION.search(text[start:tail_offset])
 
 
 def citations_in(text: str, source: str) -> list[Citation]:
     found = []
     for match in CITATION.finditer(text):
         tail = text[match.end():match.end() + 1]
-        if tail and tail in GLOB and continues_pattern(text, match.end()):
+        if tail and tail in GLOB and continues_pattern(text, match.start(), match.end()):
             continue
         line, marked = document_and_line(text, match.start())
         found.append(Citation(match.group(1), source, line, marked))
