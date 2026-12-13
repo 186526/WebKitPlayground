@@ -72,7 +72,8 @@ def insert_after_section_heading(body: str):
 
 
 def check(label: str, result: subprocess.CompletedProcess[str], expected_status: int,
-          expected: str | tuple[str, ...] = (), absent: str | None = None) -> None:
+          expected: str | tuple[str, ...] = (), absent: str | None = None,
+          once: str | None = None) -> None:
     combined = result.stdout + result.stderr
     if result.returncode != expected_status:
         failures.append(f"{label}: exit {result.returncode}, expected {expected_status}\n{combined}")
@@ -84,16 +85,20 @@ def check(label: str, result: subprocess.CompletedProcess[str], expected_status:
     if absent is not None and absent in combined:
         failures.append(f"{label}: {absent!r} should not be in the output\n{combined}")
         return
+    if once is not None and combined.count(once) != 1:
+        failures.append(f"{label}: {once!r} appears {combined.count(once)} times, expected once\n{combined}")
+        return
     print(f"PASS {label}")
 
 
 def case(label: str, target: str, change, expected_status: int,
-         expected: str | tuple[str, ...] = (), absent: str | None = None) -> None:
+         expected: str | tuple[str, ...] = (), absent: str | None = None,
+         once: str | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
         root = Path(directory)
         copy_tree(root)
         edit(root / target, change)
-        check(label, run(root), expected_status, expected, absent)
+        check(label, run(root), expected_status, expected, absent, once)
 
 
 def main() -> int:
@@ -191,12 +196,40 @@ def main() -> int:
         "Result: PASS",
     )
 
+    # P2-A: the real invocation is deleted and only a trailing comment names the construct. A line
+    # whose code portion is harmless must not register the construct the comment quotes.
+    case(
+        "a trailing comment does not register a deleted invocation",
+        WORKFLOW,
+        replace(
+            "            python3 scripts/check-liquid-glass-gate.py --needs-gate \\\n",
+            "            # gate disabled in this test\n"
+            "            echo noting  # check-liquid-glass-gate.py --needs-gate\n",
+        ),
+        1,
+        ["「check-liquid-glass-gate.py --needs-gate」 matches no line of the workflow", "Result: FAIL"],
+    )
+
+    # The same shape with the invocation still present: the trailing comment adds no second match.
+    case(
+        "a trailing comment beside the real invocation adds no match",
+        WORKFLOW,
+        replace(
+            "            liquid_glass_gate_status=0\n",
+            "            liquid_glass_gate_status=0  # then check-liquid-glass-gate.py --needs-gate\n",
+        ),
+        0,
+        "Result: PASS",
+    )
+
     case(
         "a renamed section fails",
         LIQUID_GLASS_DOC,
         replace(LIQUID_GLASS_SECTION + "\n", "## 8. 工作流注册\n"),
         1,
         ["section 「8. 工作流里的注册」 not found"],
+        None,
+        "section 「8. 工作流里的注册」 not found",
     )
 
     # The two step scanners must agree once a step carries no name and no uses key.

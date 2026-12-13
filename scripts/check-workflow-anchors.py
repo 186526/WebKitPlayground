@@ -13,9 +13,9 @@ manifest is keyed on it and the checker resolves each entry against the file at 
 
 For each entry it checks three things:
 
-  * the construct appears in exactly one non-comment line of the workflow, so a construct deleted by
-    an edit or duplicated by a careless merge fails here instead of after a 90-minute build, and a
-    gate disabled by a leading ``#`` no longer resolves;
+  * the construct appears in exactly one workflow line, counted on the code before any trailing
+    ``#``, so a construct deleted by an edit or duplicated by a careless merge fails here instead of
+    after a 90-minute build, and a gate disabled by a comment no longer resolves;
   * the section still carries the text that cites the construct, so a document edited to describe
     something else cannot pass against a stale manifest;
   * the section carries no workflow line number, no step position and no absolute step or run-block
@@ -519,6 +519,17 @@ def flatten(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+def code_of(line: str) -> str:
+    """The part of a shell line before its trailing comment, or "" for a comment-only line.
+
+    A `#` inside a quoted argument would truncate the code portion too, but no registered construct
+    takes an argument containing one, so the split is exact for every pattern in the manifest.
+    """
+    if line.lstrip().startswith("#"):
+        return ""
+    return line.split("#", 1)[0]
+
+
 def workflow_steps(lines: list[str]) -> list[tuple[int, str]]:
     """The steps the line scanner sees, keyed by their title.
 
@@ -560,10 +571,26 @@ def workflow_size(workflow_path: Path) -> tuple[int, int]:
     return elements, with_run
 
 
+def registered_sections() -> list[tuple[str, str]]:
+    """Every (document, section) the manifest refers to, once, in manifest order.
+
+    ``SECTIONS`` names the eleven registration sections; an entry may cite a section outside that
+    list, so a missing section is looked up from both or that one would go unreported.
+    """
+    pairs = list(SECTIONS)
+    for entry in (*REGISTRATIONS, *STEP_REGISTRATIONS):
+        pair = (entry.doc, entry.section)
+        if pair not in pairs:
+            pairs.append(pair)
+    return pairs
+
+
 def check_registration(entry: Registration, workflow: list[str], texts: dict[str, list[str]]) -> list[str]:
     text = section_text(texts[entry.doc], entry.section)
     if text is None:
-        return [f"{entry.doc}: section 「{entry.section}」 not found"]
+        # main reports a missing section once per (document, section); repeating it per entry would
+        # bury that finding under one identical line for every entry filed under the section.
+        return []
 
     failures: list[str] = []
     if entry.cite not in flatten(text):
@@ -571,13 +598,14 @@ def check_registration(entry: Registration, workflow: list[str], texts: dict[str
             f"{entry.doc} §{entry.section}: the section no longer cites 「{entry.cite}」"
         )
 
-    # A commented-out construct is not a registration. The workflow carries comments that quote the
-    # same text as the gate they explain, so scanning them would report an ambiguity that is not
-    # there, and a gate disabled by a leading ``#`` would still resolve.
+    # A commented-out construct is not a registration, whether the whole line is a comment or the
+    # text sits after a command's `#`. The workflow carries comments that quote the same text as the
+    # gate they explain, so scanning them would report an ambiguity that is not there, and a gate
+    # disabled by a leading `#` or hidden behind a trailing one would still resolve.
     hits = [
         number
         for number, line in enumerate(workflow, 1)
-        if not line.lstrip().startswith("#") and re.search(entry.pattern, line)
+        if re.search(entry.pattern, code_of(line))
     ]
     if not hits:
         failures.append(
@@ -598,7 +626,8 @@ def check_registration(entry: Registration, workflow: list[str], texts: dict[str
 def check_step(entry: StepRegistration, steps: list[tuple[int, str]], texts: dict[str, list[str]]) -> list[str]:
     text = section_text(texts[entry.doc], entry.section)
     if text is None:
-        return [f"{entry.doc}: section 「{entry.section}」 not found"]
+        # Reported once by main, like check_registration.
+        return []
 
     failures: list[str] = []
     if entry.title not in flatten(text):
@@ -635,7 +664,8 @@ def check_counts(texts: dict[str, list[str]]) -> list[str]:
     for doc, heading in SECTIONS:
         lines = section_lines(texts[doc], heading)
         if lines is None:
-            # A missing section is reported once, by check_registration, which needs it anyway.
+            # A missing section was reported once by main; the number scans skip it rather than
+            # repeat that finding.
             continue
         for number, line in lines:
             line = strip_ordinal.sub("", line)
@@ -719,6 +749,10 @@ def main() -> int:
             f"the YAML holds {step_elements} step elements, the line scanner found {len(steps)}; the "
             f"step titles are resolved over the line scanner"
         )
+
+    for doc, heading in registered_sections():
+        if section_bounds(texts[doc], heading) is None:
+            failures.append(f"{doc}: section 「{heading}」 not found")
 
     for entry in REGISTRATIONS:
         failures.extend(check_registration(entry, workflow, texts))

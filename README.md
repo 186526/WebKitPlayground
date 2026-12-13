@@ -370,11 +370,12 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` rather than a WebKit
 tree. It holds the constructs the eleven registration sections of `docs/` cite — flag assignments,
-checker invocations, log messages, `case` arms, patch-name rechecks and step titles — and fails when a
-construct is gone from the non-comment lines of the workflow or matches more than one of them, when a
-section stops citing a construct the manifest lists, or when a section quotes a workflow line number,
-a step position or an absolute step or `run:` block total. None of those numbers is stored: a line and
-a step position both move with every step added above them, so the sections name the construct and the
+checker invocations, log messages, `case` arms, patch-name rechecks and step titles. It fails when a
+construct is gone from the code of the workflow or matches more than one line of it, when a section
+stops citing a construct the manifest lists, or when a section quotes a workflow line number, a step
+position or an absolute step or `run:` block total. Comments do not count, whether the whole line is
+commented out or the text sits after a command's `#`. None of those numbers is stored: a line and a
+step position both move with every step added above them, so the sections name the construct and the
 checker resolves it at run time. Run it after any edit to `build-webkit.yml`.
 
 ## Patches
