@@ -1,0 +1,162 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..0da8109 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1768,10 +1768,10 @@
+ 
+ #if !defined(HAVE_LIQUID_GLASS) \
+     && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \
+-    || PLATFORM(IOS) || PLATFORM(MACCATALYST) \
+-    || PLATFORM(VISION) \
+-    || PLATFORM(WATCHOS) \
+-    || PLATFORM(APPLETV))
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(VISION) && __VISION_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 260000))
+ #define HAVE_LIQUID_GLASS 1
+ #endif
+ 
+diff --git a/Source/WebKit/Shared/Cocoa/WebPreferencesDefaultValuesCocoa.mm b/Source/WebKit/Shared/Cocoa/WebPreferencesDefaultValuesCocoa.mm
+index 723c75e..819e85a 100644
+--- a/Source/WebKit/Shared/Cocoa/WebPreferencesDefaultValuesCocoa.mm
++++ b/Source/WebKit/Shared/Cocoa/WebPreferencesDefaultValuesCocoa.mm
+@@ -187,7 +187,7 @@ bool defaultScreenTimeEnabled()
+ 
+ bool NODELETE defaultContentInsetBackgroundFillEnabled()
+ {
+-#if ENABLE(CONTENT_INSET_BACKGROUND_FILL)
++#if ENABLE(CONTENT_INSET_BACKGROUND_FILL) && HAVE(LIQUID_GLASS)
+     return isLiquidGlassEnabled();
+ #else
+     return false;
+@@ -197,7 +197,11 @@ bool NODELETE defaultContentInsetBackgroundFillEnabled()
+ #if HAVE(MATERIAL_HOSTING)
+ bool NODELETE defaultHostedBlurMaterialInMediaControlsEnabled()
+ {
++#if HAVE(LIQUID_GLASS)
+     return isLiquidGlassEnabled();
++#else
++    return false;
++#endif
+ }
+ #endif
+ 
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
+index 6ef2983..fa21dc0 100644
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
+@@ -3490,7 +3490,7 @@ WebCore::CocoaColor *sampledFixedPositionContentColor(const WebCore::FixedContai
+ {
+ #if PLATFORM(MAC)
+     _impl->updateTopScrollPocketCaptureColor();
+-#else
++#elif HAVE(LIQUID_GLASS)
+     if (!_needsTopScrollPocketDueToVisibleContentInset && ![_scrollView _usesHardTopScrollEdgeEffect]) {
+         // When using a soft pocket (iPhone), overriding the top scroll pocket capture color is only
+         // necessary when:
+@@ -3761,7 +3761,7 @@ WebCore::CocoaColor *sampledFixedPositionContentColor(const WebCore::FixedContai
+ {
+ #if PLATFORM(MAC)
+     _impl->updatePrefersSolidColorHardPocket();
+-#else
++#elif HAVE(LIQUID_GLASS)
+     BOOL useSolidColor = [_scrollView _usesHardTopScrollEdgeEffect] && [self _hasVisibleColorExtensionView:WebCore::BoxSide::Top];
+     [_scrollView _setPrefersSolidColorHardPocket:useSolidColor forEdge:UIRectEdgeTop];
+ #endif
+@@ -3770,11 +3770,13 @@ WebCore::CocoaColor *sampledFixedPositionContentColor(const WebCore::FixedContai
+ - (void)_updateHiddenScrollPocketEdges
+ {
+ #if PLATFORM(IOS_FAMILY)
++#if HAVE(LIQUID_GLASS)
+     RetainPtr scrollView = _scrollView;
+     [scrollView _wk_topEdgeEffect].internallyHidden = [self _shouldHideTopScrollPocket];
+     [scrollView _wk_rightEdgeEffect].internallyHidden = [self _hasVisibleColorExtensionView:WebCore::BoxSide::Right];
+     [scrollView _wk_leftEdgeEffect].internallyHidden = [self _hasVisibleColorExtensionView:WebCore::BoxSide::Left];
+     [scrollView _wk_bottomEdgeEffect].internallyHidden = [self _hasVisibleColorExtensionView:WebCore::BoxSide::Bottom];
++#endif
+ #else
+     _impl->updateScrollPocket();
+ #endif
+diff --git a/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm b/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+index d229698..4177e0e 100644
+--- a/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
++++ b/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+@@ -2355,8 +2355,10 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
+         if ([_scrollView _wk_isScrolledBeyondTopExtent])
+             return NO;
+ 
++#if HAVE(LIQUID_GLASS)
+         if ([_scrollView _usesHardTopScrollEdgeEffect])
+             return NO;
++#endif
+ 
+         return [_scrollView contentOffset].y < 0;
+     }();
+@@ -2378,8 +2380,10 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
+     if (_needsTopScrollPocketDueToVisibleContentInset)
+         return NO;
+ 
++#if HAVE(LIQUID_GLASS)
+     if ([_scrollView _usesHardTopScrollEdgeEffect])
+         return NO;
++#endif
+ 
+     return [self _hasVisibleColorExtensionView:WebCore::BoxSide::Top];
+ }
+diff --git a/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm b/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm
+index 7a0e528..7db97f3 100644
+--- a/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm
++++ b/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm
+@@ -8719,10 +8719,14 @@ static RetainPtr<NSObject <WKFormPeripheral>> createInputPeripheralWithView(WebK
+         [self becomeFirstResponder];
+ 
+ #if ENABLE(CONTENT_INSET_BACKGROUND_FILL)
++#if HAVE(LIQUID_GLASS)
+     if (_focusedElementInformation.shouldHideSoftTopScrollEdgeEffect && ![[_webView.get() _wkScrollView] _usesHardTopScrollEdgeEffect])
+         [_webView.get() _addReasonToHideTopScrollPocket:WebKit::HideScrollPocketReason::SiteSpecificQuirk];
+     else
+         [_webView.get() _removeReasonToHideTopScrollPocket:WebKit::HideScrollPocketReason::SiteSpecificQuirk];
++#else
++    [_webView.get() _removeReasonToHideTopScrollPocket:WebKit::HideScrollPocketReason::SiteSpecificQuirk];
++#endif
+ #endif
+ 
+     if (!_suppressSelectionAssistantReasons && requiresKeyboard && activityStateChanges.contains(WebCore::ActivityState::IsFocused)) {
+diff --git a/Source/WebKit/UIProcess/ios/forms/WKFormAccessoryView.mm b/Source/WebKit/UIProcess/ios/forms/WKFormAccessoryView.mm
+index 48d2dbc..3aaa3e7 100644
+--- a/Source/WebKit/UIProcess/ios/forms/WKFormAccessoryView.mm
++++ b/Source/WebKit/UIProcess/ios/forms/WKFormAccessoryView.mm
+@@ -99,7 +99,11 @@ inline static RetainPtr<UIToolbar> createToolbarWithItems(NSArray<UIBarButtonIte
+ 
+ - (CGFloat)_toolbarMargin
+ {
++#if HAVE(LIQUID_GLASS)
+     return WebKit::isLiquidGlassEnabled() ? 10 : 0;
++#else
++    return 0;
++#endif
+ }
+ 
+ - (instancetype)_initForUniversalControlBar:(UITextInputAssistantItem *)inputAssistant
+@@ -181,14 +185,19 @@ inline static RetainPtr<UIToolbar> createToolbarWithItems(NSArray<UIBarButtonIte
+     [_autoFillButtonItemSpacer setWidth:WebKit::fixedSpaceBetweenButtonItems];
+ 
+     // iPad doesn't show the "Done" button since the keyboard has its own dismiss key.
++#if HAVE(LIQUID_GLASS)
+     if (WebKit::isLiquidGlassEnabled()) {
+         _doneButton = adoptNS([[UIBarButtonItem alloc] initWithImage:protect(WebKit::checkmark()).get() style:UIBarButtonItemStylePlain target:self action:@selector(_done)]);
+ #if !PLATFORM(WATCHOS) && !PLATFORM(APPLETV)
+         [_flexibleSpaceItem setHidesSharedBackground:NO];
+         [_autoFillButtonItemSpacer setHidesSharedBackground:NO];
+ #endif
+-    } else
++    } else {
+         _doneButton = adoptNS([[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(_done)]);
++    }
++#else
++    _doneButton = adoptNS([[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(_done)]);
++#endif
+ 
+     [items addObject:_flexibleSpaceItem.get()];
+     [items addObject:_doneButton.get()];
