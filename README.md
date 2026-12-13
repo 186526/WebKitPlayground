@@ -390,6 +390,12 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   and from the citing document's own directory second, and stops the run on one that does not
   exist. It reads no WebKit tree, so it costs seconds there instead of after the build. A path that
   is deliberately historical carries `<!-- doc-reference: historical -->` on its citation line.
+- `Check that pages/detectors.js still answers every probe the published page reports` — the last of
+  the pre-build test steps, running `scripts/test-detectors-platform.mjs` and
+  `scripts/test-detectors-wasm.mjs`, the only two things that execute the `pages/detectors.js` the
+  published site ships. `actions/setup-node` pins `node-version` 24.22.3 in the step before it: the
+  image default 22.23.5 carries no `WebAssembly.promising`, so the wasm suite's positive JSPI case
+  fails there. Both steps carry no `apply_patch` condition.
 - `Assert iOS 16.1 deployment gates` runs last, over the built images.
 
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` rather than a WebKit
@@ -515,7 +521,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 50 records, grouped by what they answer.
+`docs/` holds 51 records, grouped by what they answer.
 
 Using and installing the override (6):
 
@@ -663,6 +669,12 @@ Building (20):
   CoreGraphics, CoreText and IOSurface symbols a 16.1 device does not export and the three
   `PlatformHave.h` switches that have to stay off until 18.0 or 26.0, with the allowlist
   `requires` clauses the same patches add.
+
+What CI executes (1):
+
+- [`pages-detector-suites-ci-gate.md`](docs/pages-detector-suites-ci-gate.md) — the two suites that
+  run the `pages/detectors.js` the published site ships, what each pins, why `node-version` is pinned
+  to 24.22.3, and why a run that skips every case exits non-zero.
 
 ## Known limitations and troubleshooting
 

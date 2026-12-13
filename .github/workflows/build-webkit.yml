@@ -3194,6 +3194,26 @@ jobs:
           python3 scripts/check-doc-references.py
           python3 scripts/test-check-doc-references.py
 
+      # pages/ publishes detectors.js, and the two suites below are the only thing that runs it.
+      # Neither ran anywhere before this step: a change that broke the probe contract reached
+      # gh-pages with no gate. Node is pinned because the image default cannot run the wasm suite:
+      # macos-15 (image 20261130.0572.1) ships Node 22.23.5, whose V8 12.4.254.21 carries only the
+      # removed JSPI API, so the wasmJspi positive case fails there (`WebAssembly.promising` is
+      # undefined; the suite re-runs itself with --experimental-wasm-jspi, which does not restore
+      # the API). 24.22.3 is the 24.x the same image lists under Cached Tools, and it passes both
+      # suites. Measured on the linux-x64 builds of 22.23.5, 24.19.0 and 24.22.3, which share the
+      # V8 version of their macOS counterparts: 22.23.5 fails, the two 24.x pass.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+
+      - name: Check that pages/detectors.js still answers every probe the published page reports
+        run: |
+          set -euo pipefail
+          node --version
+          node scripts/test-detectors-platform.mjs
+          node scripts/test-detectors-wasm.mjs
+
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true
 
