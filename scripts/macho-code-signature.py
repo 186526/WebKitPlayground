@@ -14,6 +14,19 @@ Subcommands:
       when an image would ship with a seal that does not cover it, no seal at
       all, or a seal this run removed.
 
+Survey exits 2 when its root is not a directory, or when it read no image under it
+at all: a survey that read no image is not a pass, because STEP 6 of
+package-webkit-device-deb.sh brackets the signing pass with one, and an empty
+reading would otherwise report that payload clean without having looked at it.
+An image that carries no signature still gets a row reading absent, and the
+survey exits 0; compare is what turns that row into a violation.  Compare exits
+2 when it cannot read the --before file, as a missing file or as bytes that are
+not UTF-8.  It keeps its own empty-reading semantics for the payload side, which
+the survey before it has already rejected.
+
+Survey still ends in a traceback when a filename under the root cannot be
+encoded for stdout, which is a limitation of this tool rather than of the seal.
+
 What decides whether a shop image loads is not the signature shape.  Measured
 on the device 2026-11-25, all under `jbctl proc_set_debugged <pid>`:
 
@@ -77,6 +90,10 @@ class NotMachO(Exception):
 
 class Damaged(Exception):
     """The image is Mach-O but its signature data cannot be parsed."""
+
+
+class RootMissing(Exception):
+    """The survey root is not a directory, so no image under it can be read."""
 
 
 def image_slices(data):
@@ -235,6 +252,8 @@ def survey_image(path):
 
 
 def survey(root):
+    if not os.path.isdir(root):
+        raise RootMissing(f"cannot survey {root}: it is not a directory, so no image was read")
     lines = []
     for dirpath, _dirnames, filenames in os.walk(root):
         for name in sorted(filenames):
@@ -330,7 +349,19 @@ def main(argv):
         return 2
     command = argv[1]
     if command == "survey":
-        for line in survey(argv[2]):
+        try:
+            lines = survey(argv[2])
+        except RootMissing as error:
+            print(f"macho-code-signature.py: {error}", file=sys.stderr)
+            return 2
+        if not lines:
+            # An empty reading is not a pass: it means no image under this root carries a
+            # signature, so the run cannot tell a correctly signed payload from one that was
+            # never looked at.  compare keeps its own empty semantics and does not reach here.
+            print(f"macho-code-signature.py: no signed image was read under {argv[2]}, "
+                  f"so the survey proves nothing", file=sys.stderr)
+            return 2
+        for line in lines:
             print(line)
         return 0
     if command == "compare":
@@ -338,9 +369,22 @@ def main(argv):
         if rest[:1] != ["--before"] or len(rest) < 3:
             print("compare needs --before <file> <root>", file=sys.stderr)
             return 2
-        with open(rest[1], "r", encoding="utf-8") as handle:
-            before_lines = handle.readlines()
-        violations, unchanged, resigned = compare(before_lines, rest[2])
+        try:
+            with open(rest[1], "r", encoding="utf-8") as handle:
+                before_lines = handle.readlines()
+        except (OSError, UnicodeDecodeError) as error:
+            # A file that is not UTF-8 is a file this tool cannot read, so it takes the same exit
+            # as a missing one.  UnicodeDecodeError is not an OSError subclass.
+            reason = error.strerror if isinstance(error, OSError) else str(error)
+            print(f"macho-code-signature.py: cannot read the before survey {rest[1]}: "
+                  f"{reason or error}", file=sys.stderr)
+            return 2
+        try:
+            violations, unchanged, resigned = compare(before_lines, rest[2])
+        except RootMissing as error:
+            print(f"macho-code-signature.py: {error}", file=sys.stderr)
+            return 2
+
         for where, old, new in resigned:
             print(f"resigned\t{where}\t{old}\t{new}")
         for problem in violations:
