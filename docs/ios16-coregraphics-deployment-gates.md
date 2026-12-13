@@ -167,7 +167,7 @@ error: allowed symbol "CGStyleCreateColorMatrix" is not used
 ```
 $ cd /home/real186/project/ipad-pro-m2/.tmp626
 $ git apply --unidiff-zero --check .../ios16-spi-audit-legacy-coregraphics-symbols.patch
-error: patch failed: Source/WebCore/Configurations/AllowedSPI-legacy.toml:945
+error: patch failed: Source/WebCore/Configurations/AllowedSPI-legacy.toml:947
 ```
 
 先打 split、再打本补丁：
@@ -353,7 +353,7 @@ rc=3
 
 `ls patches/*.patch` 排序后，两个宏补丁在第 7、13 位，split 补丁在第 21 位，白名单补丁在第 22 位。
 
-按排序把全部 49 个补丁套在一棵合成的 626 树上，44 个应用成功，3 个失败：`ios16-ipc-message-number-translation.patch`、`ios16-xpc-bootstrap-compat.patch`、`ios18-public-sdk-text-extraction-availability.patch`。去掉本轮三个补丁重跑同一棵合成树，失败的仍是同样三个，所以这三个失败来自合成树的构造（两个 translation 变体互相冲突、两个目标文件在 626 里不存在），与本轮改动无关。
+按排序把全部 52 个补丁套在一棵合成的 626 树上（`.tmp626` 的 `Source/`，`git apply --unidiff-zero`），47 个应用成功，5 个失败。其中两个是 worktree dump：`webkit_iOS_16.3.1-worktree-20260412-004539.patch` 停在 `Source/JavaScriptCore/Sources.txt:63`，`webkit_iOS_16.4.1-worktree-20260411-143740.patch` 停在 `:64`；这两个按设计就该跳过，工作流的 `webkit_iOS_16.*)` 臂不把它们视为失败。剩下三个里，`ios16-ipc-message-number-translation.patch` 是 18.3.1 树的版本，在 626 树上单独应用就停在 `Source/WebKit/Platform/IPC/Connection.cpp:30`，`ios16-xpc-bootstrap-compat.patch` 停在 `Source/WebKit/Shared/AuxiliaryProcess.h:213`；这两个补丁要改的既有文件在 626 里全都在（translation 的头文件由补丁自己新建），失败来自上下文不匹配，626 的 `Connection.cpp:30` 一带比补丁期望的多了 `#include "MessageLog.h"` 一行；`ios18-public-sdk-text-extraction-availability.patch` 是唯一缺文件的，`Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 里不存在。去掉本轮三个补丁重跑同一棵合成树，应用成功 44 个，失败的仍是同样五个，所以这五个与本轮改动无关。
 
 ## 11. 工作流里的注册
 
@@ -365,7 +365,7 @@ rc=3
 | `:944-988` | 两段预检。宏那一段先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `--needs-gate`，0 置标志、1 打印 `::error::` 并 `exit 1`；白名单那一段先判 `[ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]`，再跑 `--needs-allowlist`，判定同上 |
 | `:1273-1274` | 两行回显，与其余 `ref_*` 标志放在一起 |
 | `:1469` 与 `:1483` | `case` 的两个臂。两个宏补丁合并成一个臂，`ref_needs_coregraphics_gate=1` 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；白名单补丁单独一个臂，读 `ref_needs_coregraphics_spi_allowlist` |
-| `:1867-1897` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
+| `:1867-1882` 与 `:1914-1921` | 应用之后的效果复检。两个宏补丁各占一个 `if`，各自跑普通模式的 `--platform-have` 并用 `--macro` 只评估自己那一块；白名单补丁名命中时跑普通模式的两个 `--*-toml`。失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
 
 两个独立步骤：
 
