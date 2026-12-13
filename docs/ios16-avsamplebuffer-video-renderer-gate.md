@@ -259,7 +259,7 @@ done
 
 读数是 626 树 `flag=1`、18.3.1 树 `flag=0`。判据只看文件内容，所以一个 tag 与一个 sha 对同一棵树给出同一答案。
 
-`case` 臂的语义：`git apply --check` 失败时进入该臂；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`，flag 为 0 打印 `<ref> already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。工作流在 `:1064` 按 `patches/*.patch` 的顺序应用补丁，在 `:1087` 用 `git -C WebKit apply --check --unidiff-zero -v` 检查能否应用。
+`case` 臂的语义：`git apply --check` 失败时进入该臂；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`，flag 为 0 打印 `<ref> already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。工作流在 `for p in patches/*.patch` 循环里按顺序应用补丁，并用 `git -C WebKit apply --check --unidiff-zero -v "$PWD/$p"` 判断能否应用。
 
 补丁层面的实测：用工作流的同一条命令 `git apply --check --unidiff-zero` 在两棵未打补丁的树上试。
 

@@ -178,7 +178,7 @@ checker 在 `.github/workflows/build-webkit.yml` 里被调用三次（预检、�
 | 预检 | `python3 scripts/check-nsurl-encoding-invalid-characters-gate.py --needs-gate` | 调用 `--needs-gate`，0 记 1（`ref_needs_nsurl_encoding_gate=1`），3 视为跳过，其余退出码打 `::error::` 并终止 |
 | 回显 | `echo "the NSURL encoding initializer gate patch is required in ${WEBKIT_REF}: ${ref_needs_nsurl_encoding_gate}"` | 打印该 ref 是否需要本补丁 |
 | 应用循环的跳过分支 | `ios16-nsurl-encoding-invalid-characters-gate.patch)` 臂里的 `if [ "$ref_needs_nsurl_encoding_gate" = 1 ]` | 补丁不套用且 flag 为 1 时打 `REQUIRED PATCH DOES NOT APPLY` 并退出 1 |
-| 应用成功后的复检 | `case` 分支里 `if [ "$(basename "$p")" = ios16-nsurl-encoding-invalid-characters-gate.patch ]` 之后的那次调用 | 补丁套上但没有实际效果时打 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并退出 1 |
+| 应用成功后的复检 | 应用循环 `for p in patches/*.patch` 的循环体里 `if [ "$(basename "$p")" = ios16-nsurl-encoding-invalid-characters-gate.patch ]` 之后的那次调用 | 补丁套上但没有实际效果时打 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并退出 1 |
 | 独立 gate 步骤 | 步骤标题 `Check the NSURL encoding initializer is unreachable from the 16.1 build` | 条件为 `if: inputs.apply_patch == 'true'` |
 
 预检与复检都要求 `PlatformHave.h` 与 `PlatformPasteboardIOS.mm` 同时存在，因为 checker 两个文件都读。
