@@ -642,6 +642,7 @@ jobs:
           ref_needs_uitouch_rollangle_gate=0
           ref_needs_coregraphics_gate=0
           ref_needs_coregraphics_spi_allowlist=0
+          ref_needs_secure_coding_gates=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -988,6 +989,30 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-secure-coding-nsurlrequest-gate.patch and
+          # patches/ios16-secure-coding-protectionspace-gate.patch restore the 18.3.1 deployment
+          # clauses on the two WK secure-coding macros. The 626 tree defines
+          # HAVE_WK_SECURE_CODING_NSURLREQUEST for every PLATFORM(COCOA) and defines
+          # HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE twice, the second time behind
+          # `!defined(...) && PLATFORM(COCOA)` at :1841. With both macros on, CoreIPCNSURLRequest and
+          # CoreIPCNSURLProtectionSpace compile their private-SPI arms into a 16.1 build and send
+          # -_webKitPropertyListData and +_initWithWebKitPropertyListData:. The 16.1 libobjc answers
+          # class_respondsToSelector: false for both NSURLRequest selectors. The decision is the
+          # checker's: it evaluates every defining block for each deployment target, so a ref that
+          # already carries the clauses answers 3, and a ref with no such macros answers 3 as well.
+          # Exit 1 means a block could not be read, which must stop the run here instead of being
+          # read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            gate_status=0
+            python3 scripts/check-secure-coding-deployment-gates.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || gate_status=$?
+            if [ "$gate_status" = 0 ]; then
+              ref_needs_secure_coding_gates=1
+            elif [ "$gate_status" != 3 ]; then
+              echo "::error::the secure coding deployment gate check could not read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-secure-coding-nsurlrequest-gate.patch and patches/ios16-secure-coding-protectionspace-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-vector-data-private-callers.patch rewrites the one WebCore caller that
           # writes a Vector through data(). The 626 tree moved data() behind the private: at
           # Source/WTF/wtf/Vector.h:959, so WebMAudioUtilitiesCocoa.mm:397 stops compiling with
@@ -1322,6 +1347,7 @@ jobs:
           echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
           echo "the CoreGraphics colour-matrix and PDF area-of-interest gate patches are required in ${WEBKIT_REF}: ${ref_needs_coregraphics_gate}"
           echo "the CoreGraphics SPI allowlist patch is required in ${WEBKIT_REF}: ${ref_needs_coregraphics_spi_allowlist}"
+          echo "the secure coding deployment gate patches are required in ${WEBKIT_REF}: ${ref_needs_secure_coding_gates}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1543,6 +1569,32 @@ jobs:
                     exit 1
                   fi
                   echo "${WEBKIT_REF} has no ungated CoreGraphics legacy SPI name to move: $p"
+                  ;;
+                ios16-secure-coding-nsurlrequest-gate.patch)
+                  # A ref that defines HAVE_WK_SECURE_CODING_NSURLREQUEST for every PLATFORM(COCOA)
+                  # needs this patch: at a 16.1 deployment target CoreIPCNSURLRequest.mm compiles
+                  # its private-SPI arm and sends +_initWithWebKitPropertyListData:, which the 16.1
+                  # libobjc does not implement. 18.3.1 keys the same macro on a five-platform
+                  # version clause, so it answers 3 and a skip there is correct. What must not pass
+                  # silently is a ref that still defines the macro bare and whose block no longer
+                  # matches the hunk.
+                  if [ "$ref_needs_secure_coding_gates" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} already keys HAVE_WK_SECURE_CODING_NSURLREQUEST on a deployment target: $p"
+                  ;;
+                ios16-secure-coding-protectionspace-gate.patch)
+                  # A ref that still carries the tail block at PlatformHave.h:1841 needs this patch:
+                  # its `!defined(...) && PLATFORM(COCOA)` condition passes wherever the version
+                  # clause above it does not, so the two together leave the macro on at every
+                  # deployment target. 18.3.1 has no such macro at all, so it answers 3 and a skip
+                  # there is correct.
+                  if [ "$ref_needs_secure_coding_gates" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} has no bare secure-coding protection space redefinition: $p"
                   ;;
                 ios16-cm-tagged-buffer-group-*)
                   # The gate patch rewrites the bare CMTag block in CoreMediaSoftLink.h and its
@@ -2021,6 +2073,26 @@ jobs:
               if ! python3 scripts/check-coregraphics-deployment-gates.py \
                   --webcore-toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml \
                   --webkit-toml WebKit/Source/WebKit/Configurations/AllowedSPI-legacy.toml; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The two secure coding patches need the same proof, one macro each. The loop takes
+            # patches in glob order, so when the first one is checked its counterpart has not been
+            # applied yet; --macro narrows the run to the half this patch just fixed, and the
+            # standalone step after the loop checks both together.
+            if [ "$(basename "$p")" = ios16-secure-coding-nsurlrequest-gate.patch ]; then
+              if ! python3 scripts/check-secure-coding-deployment-gates.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --macro NSURLREQUEST; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-secure-coding-protectionspace-gate.patch ]; then
+              if ! python3 scripts/check-secure-coding-deployment-gates.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --macro NSURLPROTECTIONSPACE; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -2560,6 +2632,31 @@ jobs:
           python3 scripts/check-coregraphics-deployment-gates.py \
             --webcore-toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml \
             --webkit-toml WebKit/Source/WebKit/Configurations/AllowedSPI-legacy.toml
+
+      - name: Check both secure coding macros follow their deployment-target clauses
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-secure-coding-nsurlrequest-gate.patch and
+          # patches/ios16-secure-coding-protectionspace-gate.patch keep
+          # HAVE_WK_SECURE_CODING_NSURLREQUEST and HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE off
+          # below the versions 18.3.1 names. With the request macro on, CoreIPCNSURLRequest.mm
+          # compiles its private-SPI arm and sends -_webKitPropertyListData at :189 and
+          # +_initWithWebKitPropertyListData: at :497; the 16.1 libobjc answers
+          # class_respondsToSelector: false for both, which is the tower reading recorded in
+          # docs/ios16-secure-coding-deployment-gates.md. With the protection-space macro on,
+          # CoreIPCNSURLProtectionSpace.mm sends the same pair for NSURLProtectionSpace at :52 and
+          # :129, and no 16.1 reading exists for that class.
+          #
+          # This gate is a preprocessor macro, not an SPI-audit allowlist: the compiler reads
+          # PlatformHave.h directly, the workflow passes no -DHAVE_... for either macro, and nothing
+          # outside the preprocessor interprets the value. The apply loop's --needs-gate cannot say
+          # the patches had an effect, because a ref whose blocks were edited without gating them
+          # reads as "nothing to gate". So this run evaluates every defining block, including the
+          # tail redefinition at :1841, which is the block that decides the 16.1 answer on the
+          # unpatched tree.
+          python3 scripts/check-secure-coding-deployment-gates.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true

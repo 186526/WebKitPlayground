@@ -1,0 +1,15 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..80b7729 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1838,10 +1838,6 @@
+ #endif
+ 
+ 
+-#if !defined(HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE) && PLATFORM(COCOA)
+-#define HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE 1
+-#endif
+-
+ #if !defined(HAVE_WK_SECURE_CODING_NSURLCREDENTIAL) && PLATFORM(COCOA)
+ #define HAVE_WK_SECURE_CODING_NSURLCREDENTIAL 1
+ #endif

@@ -356,18 +356,19 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the UI glass effect
   macro is off below an iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS
   17.5`, `Check the CoreGraphics macros are off at an iOS 16 deployment target`, `Check the
-  CoreGraphics SPI names are gated in the legacy allowlists`, then `Assert iOS 16.1 deployment gates`
-  over the built images.
+  CoreGraphics SPI names are gated in the legacy allowlists`, `Check both secure coding macros
+  follow their deployment-target clauses`, then `Assert iOS 16.1 deployment gates` over the built
+  images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 54 files: 52 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 56 files: 54 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 30 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 32 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -390,6 +391,8 @@ from the checkout says the ref needs nothing from it.
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
 | `ios16-network-session-proxy-configurations-guard` | `setProxyConfigurations:` is iOS 17 and the `HAVE(NW_PROXY_CONFIG)` gate follows the SDK, so the call compiles and then crashes the Networking process |
 | `ios16-platform-have-deployment-gates` | restores the `__IPHONE_OS_VERSION_*` conditions 18.3.1 puts on 32 `PlatformHave.h` macros and 626 dropped; without them a 16.1 target compiles iOS 17 API and dies at `UIUserInterfaceIdiomVision` in `UserInterfaceIdiom.mm` |
+| `ios16-secure-coding-nsurlrequest-gate` | restores the 18.3.1 five-platform version clause on `HAVE_WK_SECURE_CODING_NSURLREQUEST`, which 626 defines for every `PLATFORM(COCOA)`; with the macro on, `CoreIPCNSURLRequest.mm` compiles its private-SPI arm and sends `_webKitPropertyListData` at `:189` and `_initWithWebKitPropertyListData:` at `:497`, and the 16.1 libobjc answers `class_respondsToSelector:` false for both |
+| `ios16-secure-coding-protectionspace-gate` | deletes the `PlatformHave.h:1841-1843` tail block whose `!defined(...) && PLATFORM(COCOA)` condition redefines `HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE` for every Cocoa platform after the version clause at `:1240-1246` declines to; the clause then stands alone, and `CoreIPCNSURLProtectionSpace` stops compiling its private-SPI arm at 16.1 |
 | `ios16-spi-audit-legacy-allowlist-split` | moves six names out of the one ungated `[[legacy]]` block in `AllowedSPI-legacy.toml` into four blocks carrying `requires-os = ["iOS >= 17.00"]`; at a 16.1 deployment target the audit sees no import for any of them and stops `PhaseScriptExecution "Audit SPI use"`, which is run 49002233461's failure. The four names it recorded are `PKDisbursementPaymentRequest`, `initWithMediaEnvironment:`, and the two `UIAccessibility` inline-completion symbols; the two privacy selectors join them because the privacy gate turns off their only send sites |
 | `ios16-spi-audit-legacy-coregraphics-symbols` | moves `CGStyleCreateColorMatrix`, `CGStyleCreateGaussianBlur` and `CGPDFPageLayoutGetAreaOfInterestAtPoint` out of the two ungated `[[legacy]]` blocks into blocks carrying `requires-os = ["iOS >= 17.00"]`. Without it the two gates above stop every import and the audit reports `allowed symbol "..." is not used` at `PhaseScriptExecution "Audit SPI use"`. Its hunks are computed against the file the split patch leaves, so it sorts after it |
 | `ios16-ui-glass-effect-deployment-gate` | turns the 626 tree's unconditional `HAVE_UI_GLASS_EFFECT` into a deployment-target condition, so a 16.1 build stops compiling `WKPDFPageNumberIndicator.mm:80`'s `+[UIButtonConfiguration glassButtonConfiguration]`; the 16.1 UIKit implements `+plainButtonConfiguration` but not this one, which the SDK database dates to `"introduced": "26"` |
@@ -460,7 +463,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 42 records, grouped by what they answer.
+`docs/` holds 43 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -534,7 +537,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (13):
+Building (14):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -578,6 +581,11 @@ Building (13):
 - [`ios16-ui-glass-effect-gate.md`](docs/ios16-ui-glass-effect-gate.md) — `+[UIButtonConfiguration
   glassButtonConfiguration]` is iOS 26, the PDF page number indicator sends it on every iOS device,
   and the patch gates `HAVE_UI_GLASS_EFFECT` on the deployment target.
+
+- [`ios16-secure-coding-deployment-gates.md`](docs/ios16-secure-coding-deployment-gates.md) — the two
+  `WK_SECURE_CODING_*` macros 626 leaves on for every Cocoa platform, the tail block at
+  `PlatformHave.h:1841` that defeats the protection-space version clause, and the checker's
+  six states.
 
 ## Known limitations and troubleshooting
 
