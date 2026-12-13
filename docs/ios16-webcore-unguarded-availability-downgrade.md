@@ -285,9 +285,9 @@ git ls-tree --name-only HEAD patches/ | grep -c worktree                     # 2
 git ls-tree --name-only HEAD patches/ | grep -c ios16-                       # 39
 ```
 
-本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 计入上面 `patches/` 的三个计数。它在补丁表里的那一行是 `README.md:477`，按字母序排在 `ios16-vector-data-private-callers` 与 `ios16-xpc-bootstrap-compat` 之间。
+本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 计入上面 `patches/` 的三个计数。它在补丁表里的那一行是 `README.md:477`，也就是 `ios16-webcore-unguarded-availability-downgrade` 那一项，按字母序排在 `ios16-vector-data-private-callers` 与 `ios16-xpc-bootstrap-compat` 两项之间。
 
-`docs/` 索引那行的声明在 `README.md:544`，写的是 `docs/` holds 51 records；本文在索引里的条目是 `README.md:651-653`。下面这段按声明数字、磁盘上的文件数与索引里的链接条数三处核对：
+`docs/` 索引那行的声明在 `README.md:544`，写的是 `51 records`；本文在索引里的条目是 `README.md:651-653`，即 `ios16-webcore-unguarded-availability-downgrade.md` 那一项。下面这段按声明数字、磁盘上的文件数与索引里的链接条数三处核对：
 
 ```bash
 cd <仓库根>

@@ -49,7 +49,8 @@ the local device SDK, `.tmp/sdk/iPhoneOS.sdk` (iOS 16.2, per its `SDKSettings.js
 `API_AVAILABLE(ios(16.0))` at
 `System/Library/Frameworks/UIKit.framework/Headers/UIWindowScene.h:31`; and the 626 tree's own
 `WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb`, the availability record of the iOS 27.2 SDK
-that tree builds against (README.md:56), lists `UIWindowScene.effectiveGeometry` with
+that tree builds against (README.md:56, the row whose commit is
+`2c78fb2b073dfc40602c0080f4707063b543b8d0`), lists `UIWindowScene.effectiveGeometry` with
 `"introduced": "16"`. The device answers `effectiveGeometry -> True` (section 2). Only the getter is
 missing.
 

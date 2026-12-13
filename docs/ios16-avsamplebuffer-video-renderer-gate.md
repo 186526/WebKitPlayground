@@ -311,4 +311,4 @@ clang -E -P t1.mm    # ((void)(renderering)); return true;
 
 ## 9. README 与索引
 
-`README.md:448` 是本补丁在补丁表里的那一行，`README.md:645-647` 是本文在 `docs/` 索引里的条目。
+`README.md:448` 是补丁表里 `ios16-avsamplebuffer-video-renderer-gate` 那一行，`README.md:645-647` 是索引里 `ios16-avsamplebuffer-video-renderer-gate.md` 那一条。
