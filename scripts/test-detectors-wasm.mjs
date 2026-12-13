@@ -36,10 +36,19 @@ function runProbe(code, overrides) {
 }
 
 const failures = [];
+let checked = 0;
+let skipped = 0;
 function check(label, actual, expected) {
+  checked += 1;
   const pass = actual === expected;
   if (!pass) failures.push(`${label}: expected ${expected}, got ${actual}`);
   console.log(`${pass ? "ok  " : "FAIL"}  ${label} -> ${actual}`);
+}
+// 跳过说的是「这个环境测不了这一项」，不是「这一项通过」。计数留到最后判：
+// 一项都没执行时本轮没有得出任何结论，退出码必须是 1。
+function skip(label, reason) {
+  skipped += 1;
+  console.log(`skip  ${label}：${reason}`);
 }
 
 // 每个探针：正确字节、写坏的变体字节、以及变体应触发的探针名。
@@ -82,12 +91,19 @@ check("wasmJspi (缺 SuspendError)", runProbe(source, { WebAssembly: jspiSurface
 
 // wasmMemory64 没有可用的反证引擎：本机的 node 与 Chrome 都接受 flag 0x04。
 // 这里只钉住「正确字节在当前引擎上通过」，不假装证明了负例。
-console.log("skip  wasmMemory64 (写坏的变体)：本环境没有不支持 memory64 的引擎");
+skip("wasmMemory64 (写坏的变体)", "本环境没有不支持 memory64 的引擎");
 check("wasmMemory64 (正确字节)", runProbe(source).wasmMemory64, true);
+
+// 一行 skip 说明某一项测不了，一轮全是 skip 说明这一轮什么都没测。
+// 退出码必须把这两种情况分开：没有执行过任何一项时不算通过。
+if (checked === 0) {
+  console.error(`\n${skipped} 项全部被跳过，没有任何一项执行过：这次运行不能算通过。`);
+  process.exit(1);
+}
 
 if (failures.length) {
   console.error(`\n${failures.length} 项失败：`);
   for (const failure of failures) console.error(`  ${failure}`);
   process.exit(1);
 }
-console.log("\n全部通过");
+console.log(`\n全部通过（${checked} 项检查，${skipped} 项跳过）`);
