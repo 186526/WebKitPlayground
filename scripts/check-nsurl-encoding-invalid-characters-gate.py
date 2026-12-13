@@ -15,8 +15,8 @@ The #if arm sends -[NSURL initWithString:encodingInvalidCharacters:], which towe
 2026-12-13 on iPad14,4 (Darwin 22.1.0, iOS 16.1), taken with ctypes against /usr/lib/libobjc.A.dylib,
 report as absent: class_respondsToSelector: answers false for it and for
 +[NSURL URLWithString:encodingInvalidCharacters:], while the control -[NSURL initWithString:] answers
-true in the same run. The #else arm is the plain initializer 16.1 implements, and both trees already
-carry it, so turning the macro off selects code the tree has rather than code this patch adds.
+true in the same run. The #else arm is a plain initializer 16.1 implements, and each tree already
+carries one, so turning the macro off selects code the tree has rather than code this patch adds.
 
 The 18.3.1 tree carries the missing clause: it keys the macro on __IPHONE_OS_VERSION_MIN_REQUIRED >=
 170000 for the iOS-family platforms. patches/ios16-nsurl-encoding-invalid-characters-gate.patch
@@ -29,9 +29,9 @@ a way for the 16.1 build to send the missing selector:
     block to keep both arms: the #if arm sends an encodingInvalidCharacters: initializer and the
     #else arm sends one that does not. A consumer that lost its #else arm would have no initializer
     at all for the macro's off value, so a header that gates the macro correctly would be reported
-    safe while the 16.1 build failed to compile the one arm it has. Sibling checkers read consumer
-    files only to test what surrounds a send; requiring both arms is a different test, which is why
-    this assertion is here.
+    safe while the 16.1 build failed to compile the one arm it has. Both arms are checked by
+    content rather than against a fixed expression, and the #else arm has to carry a different
+    initializer, so either tree's 16.1 initializer satisfies the check.
 
 The seam is the macro rather than the one send site: the send sits in a shared pasteboard helper, the
 #else arm is the 16.1 shape, and the next pasteboard reader added upstream inherits the macro's

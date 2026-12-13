@@ -120,10 +120,10 @@ tower 于 2026-12-13 在 iPad14,4（Darwin 22.1.0，iOS 16.1）上通过 ctypes 
 `PlatformLegacy.h` 对该平台确实会定义的 `WTF_PLATFORM_*` 宏。切出宏块的方式是找 `#define` 所在行再向上
 找最近的 `#if`、向下找最近的 `#endif`，所以补丁改了条件写法仍然能切出正确的块。
 
-第二件是消费方文件的形态，这是它与其它 gate checker 不同的一处断言。其它 checker 读消费方文件是为了
-检查发送点周围的守卫，这里要求的却是两个分支都在。脚本解析
-`PlatformPasteboardIOS.mm`，定位 `#if HAVE(NSURL_ENCODING_INVALID_CHARACTERS)` 块，要求 `#else` 分支存在，
-且在两个分支里各找一次初始化器：`#if` 分支必须含 `encodingInvalidCharacters:`，`#else` 分支必须不含。
+第二件是消费方文件的形态。脚本解析 `PlatformPasteboardIOS.mm`，定位
+`#if HAVE(NSURL_ENCODING_INVALID_CHARACTERS)` 块，要求 `#else` 分支存在，并在这两个分支里各找一次初始化器：
+`#if` 分支必须含 `encodingInvalidCharacters:`，`#else` 分支必须不含。两个分支都按内容检查，不比对固定
+表达式，`#else` 分支只要求换用一个不同的初始化器，所以两棵树各自的 16.1 初始化器都能满足这条检查。
 只检查宏块不够，因为删掉 `#else` 分支的文件会让宏的关闭值一条初始化器都没有：头文件的门禁看起来完全
 正确，16.1 构建却在编译这一处失败。删掉 `#else` 分支的变异体见第 6 节。
 
