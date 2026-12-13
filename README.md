@@ -416,17 +416,17 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` and `README.md`
 rather than a WebKit tree. It holds the constructs the eleven registration sections of `docs/` cite:
 flag assignments, checker invocations, messages, `case` arms, patch-name rechecks and step titles.
-It fails when a construct is gone from the code of the workflow or matches more than one line, when
-a section stops citing a construct the manifest lists, or when a section quotes a workflow line
+It fails when a construct is gone from the workflow code or matches more than one line, when a
+section stops citing a construct the manifest lists, or when a section quotes a workflow line
 number, a step position or an absolute step or `run:` block total. Comments do not count, whether
-the whole line is commented out or the text sits after a command's `#`. Numbers are not stored: a
-line and a step position both move with every step added above them, so a section names the
-construct and the checker resolves it at run time. Outside those sections a number is allowed, but a
-citation in `docs/*.md` of any `.github/workflows/<name>.yml` or its bare file name, of `README.md`
-or of another document under `docs/` must stay inside the file, be non-blank, and hold a backticked
-span its clause quotes, split at `。！？；` and read between neighbouring citations: on the range's
-first line, anywhere in a cited step of another workflow, or on a patch-table row's first cell. A
-bare `:NNN` stays out of scope. Run this after an edit above a cited line, in either file.
+the whole line is commented out or the text sits after a `#`. Numbers are not stored: a line and a
+step position both move with every step added above them, so a section names the construct and the
+checker resolves it at run time. Outside those sections a number is allowed, but a citation in
+`docs/*.md` of any `.github/workflows/<name>.yml` or its bare file name, of `README.md` or of
+another document under `docs/` must stay inside the file, be non-blank, and quote a backticked span
+unless it is a docs cross-reference, split at `。！？；` and read between neighbouring citations: on the
+range's first line, anywhere in a cited step of another workflow, or on a patch-table row's first
+cell. A bare `:NNN` stays out of scope. Run this after an edit above a cited line, in either file.
 
 ## Patches
 

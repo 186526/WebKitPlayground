@@ -1103,9 +1103,9 @@ def read_targets(repo_root: Path, workflow_path: Path) -> dict[str, list[str]]:
     """The files a document may cite by line, keyed by the citation's own spelling.
 
     The workflow the sections describe and the README are keyed by the literal path the prose writes.
-    Every other workflow under .github/workflows/ is keyed by its own path, read once: a document that
-    cites two lines of one workflow must not reopen it, and a workflow that no document cites is never
-    read at all, so a renamed file surfaces as a citation of a missing file rather than as a load.
+    Every other workflow under .github/workflows/ is keyed by its own path and read once, cited or
+    not: a document that cites two lines of one workflow must not reopen it, and a renamed file
+    surfaces as a citation of a missing file rather than as a load.
 
     A docs cross-reference is keyed by the same spelling the prose uses and resolved by its basename
     under docs/, which is the directory ``read_citation_documents`` reads: a spelling that resolves to
