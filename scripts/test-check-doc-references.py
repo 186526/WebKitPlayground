@@ -148,30 +148,81 @@ def case_missing_path_next_to_glob() -> None:
 
 
 def case_markup_around_citation() -> None:
-    """Markdown emphasis and footnote markers wrap a complete path, not a truncated glob prefix.
+    """Markdown emphasis and footnote markers wrap a path, and that path is still checked.
 
-    Only a match whose tail is a glob metacharacter *and* which does not end in a file extension
-    is a glob; `**docs/gone.md**`, `_docs/gone.md_`, `docs/gone.md[^1]` and `docs/gone.md?` all
-    carry an extension, so each must still be checked. Every tree also cites a real file so the
-    run cannot pass by claiming no citation was found.
+    None of these shapes carries a file extension in every case: `**scripts/gone-noext**` and
+    `_tools/gone-noext_` are extensionless, so a rule that decides "glob" from the match's own
+    text drops them. They are emphasis, and the path inside is a citation. Every tree also cites
+    a real file so the run cannot pass by claiming no citation was found.
     """
     anchor = {"docs/anchor.md": "# anchor\n"}
-    for label, line in (
-            ("bold", "See **docs/gone.md** here.\n"),
-            ("italic", "See *docs/gone.md* here.\n"),
-            ("underscore", "See _docs/gone.md_ here.\n"),
-            ("footnote", "See docs/gone.md[^1].\n"),
-            ("question", "See docs/gone.md? here.\n")):
+    for label, line, cited in (
+            ("bold docs", "See **docs/gone.md** here.\n", "docs/gone.md"),
+            ("italic docs", "See *docs/gone.md* here.\n", "docs/gone.md"),
+            ("underscore docs", "See _docs/gone.md_ here.\n", "docs/gone.md"),
+            ("footnote docs", "See docs/gone.md[^1].\n", "docs/gone.md"),
+            ("question docs", "See docs/gone.md? here.\n", "docs/gone.md"),
+            ("bold script", "See **scripts/gone-noext** here.\n", "scripts/gone-noext"),
+            ("italic script", "See *scripts/gone-noext* here.\n", "scripts/gone-noext"),
+            ("underscore script", "See _scripts/gone-noext_ here.\n", "scripts/gone-noext"),
+            ("footnote script", "See scripts/gone-noext[^1].\n", "scripts/gone-noext"),
+            ("bold tool", "See **tools/gone-noext** here.\n", "tools/gone-noext"),
+            ("underscore tool", "See _tools/gone-noext_ here.\n", "tools/gone-noext")):
         case(f"a missing path wrapped in {label} markup still fails",
              {**anchor, "docs/citing.md": "See `docs/anchor.md`.\n" + line},
-             1, "FAIL: docs/citing.md:2 cites docs/gone.md, which does not exist")
+             1, f"FAIL: docs/citing.md:2 cites {cited}, which does not exist")
+    case("emphasis around a real script does not append the closing underscore",
+         {"docs/anchor.md": "# anchor\n", "scripts/real.sh": "",
+          "docs/citing.md": "See `docs/anchor.md` and _scripts/real.sh_.\n"},
+         0, ("2 citation(s)", "OK: every cited path resolves (2 of 2"))
+
+
+def case_glob_shapes_are_not_citations() -> None:
+    """The other direction: a token with a wildcard in it names no file and must stay silent.
+
+    The last two wrap the glob in emphasis. That is the reason the rule cannot look at what
+    precedes the match: `**scripts/*.sh**` is still a pattern, and reading it as the path
+    `scripts/` would report a directory as a missing file.
+    """
+    for label, line in (
+            ("star in the name", "Runs `scripts/test-*.py`."),
+            ("character class", "Runs `scripts/foo[0-9].py`."),
+            ("trailing star", "Runs `scripts/*.sh`."),
+            ("double star", "Touches everything in `scripts/**`."),
+            ("question mark inside the token", "Runs `scripts/v1?.sh`."),
+            ("star named inside bold", "Runs **scripts/*.sh** today."),
+            ("character class inside underscore", "Runs _scripts/foo[0-9].py_ today.")):
+        case(f"a glob with a {label} is not a citation",
+             {"docs/anchor.md": "# anchor\n",
+              "docs/citing.md": f"See `docs/anchor.md`. {line}\n"},
+             0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
+
+
+def case_extensionless_eof() -> None:
+    """A citation at end of file with no trailing newline has an empty tail.
+
+    "" is a substring of every string, so the tail test passes, and the next step in
+    `continues_pattern` indexes a character past the end. Measured with `tail and` deleted from
+    `citations_in`: the checker raises `IndexError: string index out of range` for each EOF case
+    and the suite drops to rc=1. This extensionless shape is the one that made the guard visible
+    after the rule changed; the `.md` shapes in `case_citation_ends_file_without_newline` depend
+    on it the same way.
+    """
+    case("an extensionless missing path at end of file with no newline still fails",
+         {"docs/anchor.md": "# anchor\n",
+          "docs/citing.md": "See `docs/anchor.md`.\n" + "See scripts/gone"},
+         1, "FAIL: docs/citing.md:2 cites scripts/gone, which does not exist")
+    case("an extensionless real path at end of file with no newline still resolves",
+         {"docs/present.md": "# present\n", "scripts/real.sh": "",
+          "docs/citing.md": "See docs/present.md and scripts/real.sh"},
+         0, ("2 citation(s)", "OK: every cited path resolves (2 of 2"))
 
 
 def case_citation_ends_file_without_newline() -> None:
-    """A citation at end of file has an empty tail, and "" is a substring of every string.
+    """A citation that ends the file with no trailing newline is still checked.
 
-    Without the non-empty guard the glob skip would drop this citation and the run would pass,
-    so this case goes red when the guard is reverted.
+    Both shapes here end in `.md`; they pin that the document-ending slice is read at all. The
+    guard they need is the same one `case_extensionless_eof` describes.
     """
     case("a missing citation that ends the file with no newline still fails",
          {"docs/citing.md": "See docs/gone.md"},
@@ -289,6 +340,8 @@ def main() -> int:
     case_glob_after_literal_prefix()
     case_missing_path_next_to_glob()
     case_markup_around_citation()
+    case_glob_shapes_are_not_citations()
+    case_extensionless_eof()
     case_citation_ends_file_without_newline()
     case_range_on_missing()
     case_parent_relative()

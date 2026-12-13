@@ -24,9 +24,11 @@ the root README.md, so that shape reaches this script through its unit test rath
 the scan; the resolver and the scan are deliberately independent so widening the scan cannot
 change how a citation that already resolves is read. A line range or anchor after a citation
 (`docs/x.md:888-898`) is not part of the path, and a glob is not a citation, whether it starts
-with the wildcard (`scripts/*.sh`) or with a literal prefix (`scripts/test-*.py`): neither names
-a file. A path wrapped in markdown emphasis (`**docs/x.md**`, `_docs/x.md_`) or followed by a
-footnote marker (`docs/x.md[^1]`) is a citation, because the path itself is complete.
+with the wildcard (`scripts/*.sh`) or carries one inside a name (`scripts/test-*.py`): neither
+names a file. A path wrapped in markdown emphasis (`**docs/x.md**`, `_scripts/real.sh_`) or
+followed by a footnote marker (`docs/x.md[^1]`) is a citation, and so is one followed by a
+question mark that ends the sentence: the path itself is there, and only a metacharacter that
+continues a token (`*.py`, `[0-9]`) makes it a pattern instead.
 
 Two kinds of exception exist, and both are declared at the citation rather than listed here:
 
@@ -62,28 +64,42 @@ SOURCES = ("docs/*.md", "README.md")
 HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 # The line range or anchor that follows a citation (docs/x.md:888-898, scripts/y.sh:329-342) is not
 # part of the path. The path therefore stops at the first character that cannot appear in one, and
-# a match needs a real basename so a bare directory prefix never counts on its own. `_` is a word
-# character to `\w` but not part of a path here: in `_docs/gone.md_` it is markdown emphasis, so it
-# is kept out of both boundaries and the path inside reads as the citation it is.
+# a match needs a real basename so a bare directory prefix never counts on its own.
 #
-# A glob is not a citation either, and the character class alone does not settle it: it starts a
-# match after any letter prefix, so `scripts/test-*.py` would be read as the truncated path
-# `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. A glob metacharacter right after a
-# match settles those truncated forms, but not a path wrapped in markdown emphasis: in
-# `**docs/gone.md**` and `docs/gone.md[^1]` the metacharacter follows a complete path. A match is
-# therefore dropped only when the tail is a glob metacharacter and the match itself does not end
-# in a file extension. The tail must be non-empty: at end of file it is "", and "" is a substring
-# of every string, so a citation that ends the file with no trailing newline would be dropped
-# instead of checked.
+# `_` is a word character to `\w` but it is markdown emphasis in `_docs/gone.md_` and
+# `_scripts/real.sh_`, and no file in the repository ends with one. The last position of a
+# scripts/ or tools/ match therefore excludes `_` (and `.`), so the class gives the closing `_`
+# back and the path inside the emphasis is read as written rather than as `real.sh_`.
+#
+# A glob is not a citation, and the character class alone does not settle it: it starts a match
+# after any letter prefix, so `scripts/test-*.py` would be read as the truncated path
+# `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. What settles it is the metacharacter
+# right after the match, read by what follows *it*, never by the match's own text:
+#
+#   a `*` or a `?` continues a token when a path character follows (`*.py`, `scripts/a?.py`), and
+#   a `[` continues one unless `^` follows, which starts a footnote marker (`docs/x.md[^1]`);
+#
+# anything else closes markup. That single test covers emphasis on its own: in `**docs/x.md**`,
+# `*docs/x.md*` and `**scripts/absent**` the closing `*` is followed by another `*` or by space,
+# so the match is checked; in `_scripts/real.sh_` the tail is `_`, which is not a glob
+# metacharacter at all. It also keeps a glob inside emphasis a glob: in `_scripts/foo[0-9].py_`
+# the `[` is followed by `0`, so the token is still a pattern and names no file.
+#
+# The guard on the tail is load-bearing, and the reason changed with this rule: it is no longer
+# about a dropped citation, it is about reading past the end. At end of file the slice is "",
+# "" is a substring of "*?[", and `continues_pattern` then indexes the character after the match,
+# which does not exist. Every citation that ends the file with no trailing newline depends on the
+# guard; `case_extensionless_eof` and `case_citation_ends_file_without_newline` both go red when
+# it is removed, the extensionless one with that out-of-range read.
 GLOB = "*?["
-EXTENSION = re.compile(r"\.[A-Za-z0-9]+$")
+PATH_CHARACTER = re.compile(r"[A-Za-z0-9_./@+-]")
 CITATION = re.compile(
     r"(?<![A-Za-z0-9/.:$-])"
     r"(?:\.\.?/)*"
     r"("
     r"docs/[A-Za-z0-9_.-]+\.md"
-    r"|scripts/[A-Za-z0-9_@+][A-Za-z0-9_./@+-]*"
-    r"|tools/[A-Za-z0-9_@+][A-Za-z0-9_./@+-]*"
+    r"|scripts/[A-Za-z0-9_@+](?:[A-Za-z0-9_./@+-]*[A-Za-z0-9/@+-])?"
+    r"|tools/[A-Za-z0-9_@+](?:[A-Za-z0-9_./@+-]*[A-Za-z0-9/@+-])?"
     r")"
     r"(?![A-Za-z0-9/.-])"
 )
@@ -104,11 +120,25 @@ def document_and_line(text: str, offset: int) -> tuple[int, bool]:
     return line, HISTORICAL_PATH_MARKER in lines[line - 1]
 
 
+def continues_pattern(text: str, tail_offset: int) -> bool:
+    """Whether the metacharacter at `tail_offset` extends a glob token rather than closing markup.
+
+    A `*` or a `?` extends a token when a path character follows it (`*.py`, `scripts/a?.py`); a
+    `[` extends one unless `^` follows, which starts a footnote marker (`docs/x.md[^1]`). Every
+    other metacharacter closes emphasis.
+    """
+    metacharacter = text[tail_offset]
+    following = text[tail_offset + 1:tail_offset + 2]
+    if metacharacter == "[":
+        return following != "^"
+    return bool(following and PATH_CHARACTER.match(following))
+
+
 def citations_in(text: str, source: str) -> list[Citation]:
     found = []
     for match in CITATION.finditer(text):
         tail = text[match.end():match.end() + 1]
-        if tail and tail in GLOB and not EXTENSION.search(match.group(1)):
+        if tail and tail in GLOB and continues_pattern(text, match.end()):
             continue
         line, marked = document_and_line(text, match.start())
         found.append(Citation(match.group(1), source, line, marked))
