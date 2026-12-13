@@ -645,6 +645,7 @@ jobs:
           ref_needs_secure_coding_gates=0
           ref_needs_nsurl_encoding_gate=0
           ref_needs_cgalphagate_gates=0
+          ref_needs_imageio_hdr_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1339,6 +1340,37 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-imageio-hdr-surface-gate.patch closes the same window for the ImageIO HDR
+          # surface. PlatformHave.h:1849-1854 in the 626 tree defines HAVE_SUPPORT_HDR_DISPLAY_APIS
+          # for every PLATFORM(IOS) build with no deployment-target test; :1654-1656 defines
+          # HAVE_SUPPORT_HDR_DISPLAY on the platform alone and guards kIOSurfaceContentHeadroom,
+          # which IOSurface.partial.sdkdb records introduced in 18 and the 16.2 IOSurface.tbd does
+          # not export. A 16.1 target therefore compiles 23 names the 16.1 system does not export:
+          # sixteen IMAGEIO_EXTERN names from ImageIOSPI.h and seven CoreGraphics and ImageIO names
+          # absent from the 16.2 tbd and from every local header. IMAGEIO_EXTERN expands to a plain
+          # extern with default visibility (SDK ImageIO/ImageIOBase.h:60-82, no -DIMAGEIO_EXTERN
+          # anywhere in the tree), so each name is a strong dyld import and a missing one stops the
+          # load rather than reading as null.
+          #
+          # The flag is the checker's --needs-gate answer over the five macros it evaluates:
+          # HAVE_SUPPORT_HDR_DISPLAY_APIS (26.0), HAVE_SUPPORT_HDR_DISPLAY (18.0), the two
+          # CGImageSource entry points (17.0) and HAVE_CGIMAGE_GET_CONTENT_HEADROOM (18.0).
+          # It answers 0 when a header still opens one of them without a version test, or a
+          # reference to one of the names sits outside its guard; 3 when every case already answers
+          # as the patch asks; 1 when the checker cannot read the tree. The 18.3.1 tree defines none
+          # of the five, so it answers 3 and the patch skips there.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            imageio_hdr_gate_status=0
+            python3 scripts/check-imageio-hdr-surface-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+              --source-root WebKit/Source || imageio_hdr_gate_status=$?
+            if [ "$imageio_hdr_gate_status" = 0 ]; then
+              ref_needs_imageio_hdr_gate=1
+            elif [ "$imageio_hdr_gate_status" != 3 ]; then
+              echo "::error::check-imageio-hdr-surface-gate.py cannot decide for ${WEBKIT_REF}: exit ${imageio_hdr_gate_status}"
+              exit 1
+            fi
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -1426,6 +1458,7 @@ jobs:
           echo "the secure coding deployment gate patches are required in ${WEBKIT_REF}: ${ref_needs_secure_coding_gates}"
           echo "the NSURL encoding initializer gate patch is required in ${WEBKIT_REF}: ${ref_needs_nsurl_encoding_gate}"
           echo "the CoreGraphics, CoreText and IOSurface alpha gates are required in ${WEBKIT_REF}: ${ref_needs_cgalphagate_gates}"
+          echo "the ImageIO HDR surface gate patch is required in ${WEBKIT_REF}: ${ref_needs_imageio_hdr_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1917,6 +1950,24 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-imageio-hdr-surface-gate.patch)
+                  # A ref whose PlatformHave.h opens HAVE_SUPPORT_HDR_DISPLAY_APIS for every ios
+                  # build, or whose PlatformHave.h leaves HAVE_SUPPORT_HDR_DISPLAY on the platform
+                  # alone, needs this patch: the five macros it gates are also checked one by one,
+                  # and at a 16.1 deployment target the tree compiles 23 ImageIO and CoreGraphics
+                  # names the 16.1 system does not export, each a strong dyld import, so the
+                  # process stops at load rather than reading null. 18.3.1 defines none of the
+                  # five, so the gate answers 3 there and a skip is correct. What must not pass
+                  # silently is a ref that still holds the open macro and whose file no longer
+                  # matches the hunks: that ref takes the load failure this patch exists to
+                  # prevent.
+                  if [ "$ref_needs_imageio_hdr_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} has no open HAVE_SUPPORT_HDR_DISPLAY block to gate: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 webkit_iOS_16.*)
                   # These two are the tag-specific worktree dumps: they record a whole worktree
                   # against one tag and match no other, so a skip is the designed outcome.
@@ -2209,6 +2260,23 @@ jobs:
               if ! python3 scripts/check-nsurl-encoding-invalid-characters-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --pasteboard WebKit/Source/WebCore/platform/ios/PlatformPasteboardIOS.mm; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The ImageIO HDR surface gate has a shape --needs-gate cannot rule out either: a ref
+            # whose PlatformHave.h block was rewritten around a macro reads as already gated, so
+            # the flag stays 0 and the loop skips a patch the tree still needs. When the patch does
+            # apply, the plain run over the patched tree is the proof it landed: it evaluates the
+            # five macros -- HAVE_SUPPORT_HDR_DISPLAY_APIS, HAVE_SUPPORT_HDR_DISPLAY, the two
+            # CGImageSource entry points and HAVE_CGIMAGE_GET_CONTENT_HEADROOM -- against their
+            # deployment-target cases and requires each of the 23 names to be compiled out at a
+            # 16.1 target, so a patch that applied without changing the answer fails here instead
+            # of after the build.
+            if [ "$(basename "$p")" = ios16-imageio-hdr-surface-gate.patch ]; then
+              if ! python3 scripts/check-imageio-hdr-surface-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --source-root WebKit/Source; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -2658,6 +2726,33 @@ jobs:
           # 18.3.1 tree, whose ViewGestureControllerIOS.mm has no contentSwipeGestureRecognizer
           # either) has nothing to gate, so the checker prints SKIP and exits 0.
           python3 scripts/check-content-swipe-gesture-recognizer-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+            --source-root WebKit/Source
+
+      - name: Check the ImageIO HDR surface is compiled out below its deployment target
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-imageio-hdr-surface-gate.patch is what keeps a 16.1 build off the 23 names
+          # the 16.1 system does not export. Sixteen of them are declared through IMAGEIO_EXTERN in
+          # Source/WebCore/PAL/pal/spi/cg/ImageIOSPI.h, which declares 23 such names in all (15
+          # constants and 8 functions) and leaves the 7 that 16.1 exports bare. The other seven are
+          # absent from the 16.2 tbd and from every local header, and are called from WebCore:
+          # CGImageGetContentHeadroom, CGImageCreateWithContentHeadroom, CGContextSetContentToneMappingInfo,
+          # CGContextGetEDRTargetHeadroom, CGContextSetEDRTargetHeadroom, kCGImageSourceDecodeRequest
+          # and kCGImageSourceDecodeToHDR. IMAGEIO_EXTERN expands to
+          # `extern __attribute__((visibility("default")))` (ImageIO/ImageIOBase.h:60-82 in the SDK;
+          # the tree passes no -DIMAGEIO_EXTERN), so each name is a strong dyld import: a missing one
+          # stops the process at load instead of reading as null, which is what made the gate
+          # necessary.
+          #
+          # This step runs whatever apply_patch says, because the run that skips the patch is the
+          # run that needs the answer most. It evaluates five macros -- HAVE_SUPPORT_HDR_DISPLAY_APIS
+          # (26.0), HAVE_SUPPORT_HDR_DISPLAY (18.0, which guards kIOSurfaceContentHeadroom), the two
+          # CGImageSource entry points (17.0) and HAVE_CGIMAGE_GET_CONTENT_HEADROOM (18.0). The
+          # 18.3.1 tree defines the two CGImageSource macros and nothing else from that list, so the
+          # run compares them against their cases, finds them already correct, and ends at PASS.
+          python3 scripts/check-imageio-hdr-surface-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
 
