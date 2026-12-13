@@ -173,14 +173,14 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 `.github/workflows/build-webkit.yml` 有六处：
 
-1. **flag 初始化**（`:643`）`ref_needs_imageio_hdr_gate=0`，在内容滑动那条之后。
-2. **检测块**（`:1196-1223`）`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本；退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。
-3. **回显**（`:1309`）。
-4. **跳过分支**（`:1714-1729`）`git apply --check` 失败时进 `case` 臂：flag 不为 1 打印 `<ref> has no open HAVE_SUPPORT_HDR_DISPLAY block to gate` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
-5. **应用后检查**（`:1964-1984`）补丁应用成功后以普通模式重跑检查脚本，失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。
-6. **独立门禁步骤**（`:2408` 起 `Check the ImageIO HDR surface is compiled out below its deployment target`）`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
+1. **flag 初始化**（`:648`）`ref_needs_imageio_hdr_gate=0`，在 CoreGraphics、CoreText、IOSurface 三条 alpha 门禁的 flag 之后。
+2. **检测块**（`:1343-1373`）`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本；退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。
+3. **回显**（`:1461`）。
+4. **跳过分支**（`:1953-1970`）`git apply --check` 失败时进 `case` 臂：flag 不为 1 打印 `<ref> has no open HAVE_SUPPORT_HDR_DISPLAY block to gate` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
+5. **应用后检查**（`:2267-2284`）补丁应用成功后以普通模式重跑检查脚本，失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。
+6. **独立门禁步骤**（`:2732-2757`，`Check the ImageIO HDR surface is compiled out below its deployment target`）`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
 
-整份工作流的 YAML 用 `yaml.safe_load` 解析通过（1 个 job、47 个 step），42 个 `run:` 块逐个 `bash -n` 全部通过。
+整份工作流的 YAML 用 `yaml.safe_load` 解析通过（1 个 job、52 个 step），47 个 `run:` 块逐个 `bash -n` 全部通过。
 
 ## 10. 没有执行的部分
 
