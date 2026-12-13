@@ -24,14 +24,23 @@ For each manifest entry it checks three things:
 
 Outside those sections a number is allowed, because the rest of a document may describe an earlier
 tip. Every full-path citation in docs/*.md of the form ``.github/workflows/build-webkit.yml:<N>`` is
-then checked against the workflow, and every ``README.md:<N>`` citation against this checkout's
-README, by the same rule. Only those two forms are resolved: a bare ``:NNN`` elsewhere in a
-document, and a full-path citation outside docs/, are out of scope by design, because the first needs
-an antecedent the checker does not track and the second is another directory's own gate:
+then checked against the workflow, every ``README.md:<N>`` citation against this checkout's README,
+and every ``docs/<file>.md:<N>`` citation against that document under docs/, by the same rule. Only
+those three forms are resolved: a bare ``:NNN`` elsewhere in a document, and a full-path citation
+outside docs/, are out of scope by design, because the first needs an antecedent the checker does not
+track and the second is another directory's own gate:
 
   * the cited range lies inside the file and is not blank;
   * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,
     and at least one of those spans appears on the first line of the cited range.
+
+A citation of a workflow line or a README line names a construct, so a clause that carries no span
+fails: nothing ties the number to anything the checker can resolve. A docs cross-reference is
+different. The citing prose usually points at a passage of the other document rather than quoting it,
+so its clause often carries no span at all; the bounds and blank-line checks are then the whole
+contract, and the span rule applies only once the clause does quote something. A span that is a path
+with one or more line suffixes (``docs/other.md:154/:192/:193``) names locations rather than a
+construct, so it is skipped like any other path-like span and leaves the clause span-free.
 
 The second rule is matched against the code portion of the cited workflow line, so a citation that
 lands on a comment-only line cannot pass even when the comment repeats the quoted text: the construct
@@ -43,10 +52,12 @@ A one-line shift otherwise moves the neighbour into the range and the quoted tex
 When that first line is a patch-table row whose first cell is a bare backticked patch name, the row
 is identified by that cell alone, since the prose in the next cell names the patches the row fences.
 The span match tolerates surrounding quotes, CJK brackets and runs of spaces, so an edit to the prose
-around a construct does not trip it. A clause with no code span at all also fails, because then the
-citation is not tied to anything the checker can resolve. Path-like spans (``foo.mm:12``) and short
-spans with no letter or digit are skipped: they name another file or carry no construct. A citation
-written directly after a Han character is still a citation, so a stale number there is reported.
+around a construct does not trip it. A workflow or README citation whose clause carries no code span
+at all also fails, because then the citation is not tied to anything the checker can resolve; a docs
+cross-reference is accepted on bounds and blank lines alone in that case. Path-like spans
+(``foo.mm:12``, ``docs/other.md:154/:192/:193``) and short spans with no letter or digit are skipped:
+they name another file or carry no construct. A citation written directly after a Han character is
+still a citation, so a stale number there is reported.
 
 The workflow size is measured from the parsed YAML and only reported; nothing is asserted against it.
 
@@ -54,11 +65,11 @@ Usage:
   scripts/check-workflow-anchors.py
   scripts/check-workflow-anchors.py --workflow .github/workflows/build-webkit.yml
 
-  # exit 0: every cited construct resolves, every citation lands on the code it quotes, and every
+  # exit 0: every cited construct resolves, every citation lands on the line it quotes, and every
   #         section is free of moving numbers
   # exit 1: a construct is gone or ambiguous, a section stopped citing it, a section quotes a line
-  #         number, a step position or a total, or a citation of the workflow or the README points at a
-  #         line that no longer holds the quoted construct
+  #         number, a step position or a total, or a citation of the workflow, the README or another
+  #         document under docs/ points at a line that no longer holds the quoted construct
 """
 from __future__ import annotations
 
@@ -70,10 +81,14 @@ from pathlib import Path
 
 import yaml
 
-# The two files a document cites by line. A citation of either is resolved against the file at run
+# The files a document cites by line. A citation of any of them is resolved against the file at run
 # time, so a number that an edit shifted fails at the citing sentence rather than going unnoticed.
 WORKFLOW_PATH = ".github/workflows/build-webkit.yml"
 README_PATH = "README.md"
+# A cross-reference between two documents carries the path from the repository root, so the same
+# spelling appears in the prose. Only the basename is used to find the file, under docs/.
+DOC_PREFIX = "docs/"
+DOC_SUFFIX = ".md"
 
 COREGRAPHICS = "docs/ios16-coregraphics-deployment-gates.md"
 LIQUID_GLASS = "docs/ios16-liquid-glass-deployment-gate.md"
@@ -497,12 +512,16 @@ POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 LINE_TOKEN = re.compile(r":\d+(?:-\d+)?(?![\d])")
 
-# A citation names one of the two files above and carries a line or a range. A bare ``:NNN`` needs an
-# antecedent, so only this form is resolved against the file. ``re.ASCII`` keeps the lookbehind from
-# treating a Han character as a word character: a citation written directly after one is still a
-# citation, and only an ASCII path character or letter continues the filename in front of it.
+# A citation names a citable file and carries a line or a range. A bare ``:NNN`` needs an antecedent,
+# so only this form is resolved against the file. A docs cross-reference is written as
+# ``docs/<file>.md:<N>``; its basename is what locates the target under docs/. ``re.ASCII`` keeps the
+# lookbehind from treating a Han character as a word character: a citation written directly after one
+# is still a citation, and only an ASCII path character or letter continues the filename in front of
+# it. The lookbehind also rejects ``docs/a.md:12`` written after another path, so a citation embedded
+# in a longer path is not read as a cross-reference to docs/.
 CITATION = re.compile(
-    r"(?<![\w./-])(\.github/workflows/build-webkit\.yml|README\.md):(\d+)(?:-(\d+))?",
+    r"(?<![\w./-])(\.github/workflows/build-webkit\.yml|README\.md|docs/[A-Za-z0-9._-]+\.md)"
+    r":(\d+)(?:-(\d+))?",
     re.ASCII,
 )
 
@@ -516,9 +535,9 @@ PATCH_CELL = re.compile(r"`ios16-[a-z0-9-]+`")
 SPAN = re.compile(r"`([^`\n]+)`")
 SENTENCE_END = re.compile(r"[。！？；]")
 
-# A span that ends in ``:NNN`` names a line in another file, and a span naming the workflow itself
-# names the file rather than a construct, so neither is looked up in the cited range.
-PATH_LINE = re.compile(r"^[\w./-]*:\d+(?:-\d+)?$")
+# A span that names a line in another file is not a construct. The suffix may repeat, because a
+# sentence can name several lines of one file in a single span: ``docs/other.md:154/:192/:193``.
+PATH_LINE = re.compile(r"^[\w./-]*:\d+(?:-\d+)?(?:/:\d+(?:-\d+)?)*$")
 
 # Quotes and CJK brackets a document may wrap around a span. They are stripped before matching, so
 # punctuation added around a construct does not change the answer.
@@ -897,6 +916,9 @@ def cited_anchor(name: str, cited: list[str], spans: list[str]) -> bool:
     row is identified by that name alone. The prose in the second cell names the patches the row
     interacts with, so a sentence that quotes a neighbouring row's name would otherwise resolve
     against the wrong row.
+
+    A workflow line is read on its code portion, so a comment above or beside the construct does not
+    satisfy the lookup. A document line is read whole, because markdown has no trailing-comment rule.
     """
     head = code_of(cited[0]) if name == WORKFLOW_PATH else cited[0]
     head = re.sub(r"\s+", " ", head)
@@ -916,6 +938,12 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
     The text is looked up on the range's first line, since that is where the construct a sentence
     names — a row's patch or an entry's link — actually sits.
 
+    The lookup applies to a workflow and a README citation always, because such a citation names a
+    construct and a clause that quotes nothing is not tied to anything. A docs cross-reference is
+    read the same way once its clause carries a span; a clause that quotes nothing is accepted on
+    the bounds and blank-line checks alone, since cross-referencing prose points at a passage rather
+    than quoting it.
+
     ``targets`` maps each citable file to its lines. Each citation is read with the prose between it
     and its neighbours, so two citations in one clause cannot satisfy each other's lookup; a sentence
     that names a construct ahead of two citations is split at ``。！？；`` instead.
@@ -927,10 +955,13 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
             citations = list(CITATION.finditer(text))
             for match in citations:
                 name = match.group(1)
-                target = targets[name]
+                target = targets.get(name)
                 first = int(match.group(2))
                 last = int(match.group(3) or first)
                 where = f"{doc}:{line_of_offset(offsets, match.start())} cites {match.group(0)}"
+                if target is None:
+                    failures.append(f"{where}; there is no {name} under docs/, so the citation names no file")
+                    continue
                 if first < 1 or last > len(target):
                     failures.append(
                         f"{where}; {name} has {len(target)} lines, so the range is out of bounds"
@@ -941,6 +972,8 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
                     failures.append(f"{where}; at least one line in the range is blank")
                     continue
                 spans = code_spans(citation_segment(text, match, citations))
+                if not spans and name.startswith(DOC_PREFIX):
+                    continue
                 if not cited_anchor(name, cited, spans):
                     quoted = ", ".join(f"「{span}」" for span in spans) or "no code span"
                     failures.append(
@@ -953,16 +986,25 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
 def read_targets(repo_root: Path, workflow_path: Path) -> dict[str, list[str]]:
     """The files a document may cite by line, keyed by the citation's own spelling.
 
+    The workflow and the README are keyed by the literal path the prose writes. A docs
+    cross-reference is keyed by the same spelling the prose uses and resolved by its basename under
+    docs/, which is the directory ``read_citation_documents`` reads: a spelling that resolves to no
+    file there cannot be a citation of anything this checkout holds, and the miss is reported rather
+    than skipped.
+
     A missing README is an error rather than a skip: the document that cites it would otherwise pass
     because the citation resolved to nothing.
     """
     readme_path = repo_root / README_PATH
     if not readme_path.is_file():
         raise SystemExit(f"Error: {readme_path} not found")
-    return {
+    targets = {
         WORKFLOW_PATH: workflow_path.read_text(encoding="utf-8").splitlines(),
         README_PATH: readme_path.read_text(encoding="utf-8").splitlines(),
     }
+    for path in sorted((repo_root / DOC_PREFIX).glob(f"*{DOC_SUFFIX}")):
+        targets[DOC_PREFIX + path.name] = path.read_text(encoding="utf-8").splitlines()
+    return targets
 
 
 def main() -> int:
@@ -1024,7 +1066,7 @@ def main() -> int:
                     "in doc": "ok   no registration section quotes a workflow line number",
                     "count": "ok   no registration section quotes an absolute step or run-block total",
                     "position": "ok   no registration section quotes a step position",
-                    "citation": "ok   every workflow and README citation in docs/ lands on the code it quotes",
+                    "citation": "ok   every workflow, README and docs citation in docs/ lands on the line it quotes",
                 }[label]
             )
 

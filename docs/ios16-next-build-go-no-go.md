@@ -4,7 +4,7 @@
 >
 > 本文判定路线 A 为 no-go。塔的裁定是后续按路线 B 推进，因此本文作为决策记录保留，**不作为构建许可**：它记的是「哪几条必须为真」，不是「可以开始构建」。第二节已写明本文的 go 判定针对路线 B，路线 A 保持记录但不再作为候选推进。
 >
-> 正文有两条引用已不在读者会看到的行上。一、第 5.2 节第 3 条的 `build-state.md:336`（GPU `.xpc` 的 `procPath`）在调查所用的 `a792cca` 上正确，该段落在外层仓库 `c7ccc3c` 上移到 `:299`，经 M95 与 M97 的合并后现为 `:336`，正文已按 `:336` 改写。二、第 5.2 节第 3 条末尾引的 `docs/ios16-launchd-xpc-resolution-gap.md:237-244` 指的是该文档讨论「反证二」的那一条，它在本仓库的第 234 行；237-244 是紧随其后的「因此本文能给定论的部分」。正文其余 `build-state.md` 行号原先按 `c7ccc3c` 写成 405-414、478-491、513-533、535-548、907、937-939，现在按当前文件统一为 442-450、515-528、550-570、572-585、954、984-986。
+> 正文有两条引用已不在读者会看到的行上。一、第 5.2 节第 3 条的 `build-state.md:336`（GPU `.xpc` 的 `procPath`）在调查所用的 `a792cca` 上正确，该段落在外层仓库 `c7ccc3c` 上移到 `:299`，经 M95 与 M97 的合并后现为 `:336`，正文已按 `:336` 改写。二、第 5.2 节第 3 条末尾引的「反证二」在本仓库 `docs/ios16-launchd-xpc-resolution-gap.md:234`；原先写的 237-244 是紧随其后的「因此本文能给定论的部分」，正文已按 `:234` 改写。正文其余 `build-state.md` 行号原先按 `c7ccc3c` 写成 405-414、478-491、513-533、535-548、907、937-939，现在按当前文件统一为 442-450、515-528、550-570、572-585、954、984-986。
 >
 > **2026-11-25 补记。** 本文此后按当天在设备 iPad14,4（iPadOS 16.1 / Dopamine 3.0.13 rootless；记录时的 LAN 地址取代了更早的 `.135`，后者是历史值）上取到的读数做了更正：改动落在第一节的路线 B 判定、第五节全部小节（含新增的 5.4 节）、第六节的最小改动清单与第九节的未验证项。这些更正之后本文不再与调查产物逐字节相同。
 >
@@ -375,7 +375,7 @@ reasons: Symbol not found: _WTFSignpostIndirectLoggingEnabled
 | 18.3 框架安装 | 五个 framework 已装，`minos=16.1.0 sdk=18.5.0` | 成立 |
 | UI 进程加载了我们那份二进制 | 本轮 UI 进程三份 framework 全在 `/System` | **不成立**（5.4.4 节） |
 
-**所以拦住路线 B 的是 dyld 这一层，不是 launchd。** 具体形态是：重装带两个新 hook 的 basebin，让 `dyldhook_merge.arm64e.iOS16-17.dylib` 变成 75952 字节且判定 (b) 变成 `1 1 1 1`、`gen/dyld` 变成 974608、`systemhook.dylib` 变成 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`（不是 `4 2 4 2 4 2`；那四个数是子串计数，见 `docs/dopamine-basebin-webkit-override.md:1201`）；然后重测 UI 进程的 `environment` 段落与 `lldb image list`。**只有这一步通过之后，launchd 解析四个服务名那一个读数才有意义。** 它现在仍未测，因为前置条件不成立，不是因为已经测出「不解析」。
+**所以拦住路线 B 的是 dyld 这一层，不是 launchd。** 具体形态是：重装带两个新 hook 的 basebin，让 `dyldhook_merge.arm64e.iOS16-17.dylib` 变成 75952 字节且判定 (b) 变成 `1 1 1 1`、`gen/dyld` 变成 974608、`systemhook.dylib` 变成 234336 且六项整条 entry 计数为 `2 2 2 2 4 2`（不是 `4 2 4 2 4 2`；那四个数是子串计数，见 `docs/dopamine-basebin-webkit-override.md:1237`）；然后重测 UI 进程的 `environment` 段落与 `lldb image list`。**只有这一步通过之后，launchd 解析四个服务名那一个读数才有意义。** 它现在仍未测，因为前置条件不成立，不是因为已经测出「不解析」。
 
 **这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。**
 
@@ -538,7 +538,7 @@ TMPDIR
 
 18.3.1 一侧按同一方法测得 4203 条具名消息，其中 1824 条带 reply。两侧共享消息名 2998 条，4.3 节的 2473 / 494 / 31 都在这 2998 条上统计，且过滤掉了 `/glib/`、`/gtk/`、`/wpe/`、`/win/`、`/playstation/`、`/soup/`、`/Scripts/webkit/tests/` 这些不会编进 iOS 的目录。
 
-**2998 与 `docs/ios16-ipc-message-number-translation.md` 里的 2911 不是同一个量，不能互相替代。** 两者都是「两侧同名消息的条数」，但取自不同的中间产物：2998 由两棵出货树的 `*.messages.in` 按消息全名配对得到，且先滤掉了上段那批不编进 iOS 的目录；2911 由两份生成出来的 `MessageNames.h` 枚举体取交集得到，输入是各 tag 的 `generate-message-receiver.py` 对 `DerivedSources.make` 所列接收者的产出，脚本自己记的口径在同一份输出里（`gen-ipc-message-number-tables: 2911 shared, 274 only older, 1175 only newer`，生成器 `scripts/gen-ipc-message-number-tables.py` 的模块文档 `:44-47` 记 `2911 shared`，该文「取证环境」一节 `docs/ios16-ipc-message-number-translation.md:906` 是这条输出的原文）。**本文的 2998 是载荷层统计的分母，2911 是编号层映射表的规模，引用时不要把这个数换到另一层去用。** 两者差 87 条，逐条成因没有核对过，所以这里不给出解释，只标出它们属于不同层。
+**2998 与 `docs/ios16-ipc-message-number-translation.md` 里的 2911 不是同一个量，不能互相替代。** 两者都是「两侧同名消息的条数」，但取自不同的中间产物：2998 由两棵出货树的 `*.messages.in` 按消息全名配对得到，且先滤掉了上段那批不编进 iOS 的目录；2911 由两份生成出来的 `MessageNames.h` 枚举体取交集得到，输入是各 tag 的 `generate-message-receiver.py` 对 `DerivedSources.make` 所列接收者的产出，脚本自己记的口径在同一份输出里（`gen-ipc-message-number-tables: 2911 shared, 274 only older, 1175 only newer`，生成器 `scripts/gen-ipc-message-number-tables.py` 的模块文档 `:44-47` 记 `2911 shared`，该文「取证环境」一节 `docs/ios16-ipc-message-number-translation.md:945` 是这条输出的原文）。**本文的 2998 是载荷层统计的分母，2911 是编号层映射表的规模，引用时不要把这个数换到另一层去用。** 两者差 87 条，逐条成因没有核对过，所以这里不给出解释，只标出它们属于不同层。
 
 ## 八、与 1.2 节四条阻断的对照
 
@@ -557,7 +557,7 @@ TMPDIR
 
 ## 九、未验证项
 
-1. **dyld 层在这台设备上生效**（5.1 节第三层、5.4 节）。这是路线 B 现在的第一项，`gen/dyld` 974016、hook dylib 是原版 74352、判定 (b) 是 `1 0 0 1`（第 2、3 位为 0），三项都说明它不成立。验证方式是重装带两个新 hook 的 basebin 后复跑 runbook 第五阶段判定 (a)、(b) 与第六阶段，正确读数是 hook dylib 75952 且判定 (b) 回到 `1 1 1 1`、`gen/dyld` 974608、`systemhook.dylib` 234336 且六项整条 entry 计数 `2 2 2 2 4 2`。**这里从前写的是 `4 2 4 2 4 2`，那四个数是子串计数，不是真值**：`234336` 那份里 `__XPC_DYLD_FRAMEWORK_PATH` 含裸名子串，按 `data.count(s.encode())` 数会多算一遍，整条 entry 比较得到的真值是 `2 2 2 2`，见 `../../webkit-install-runbook.md:1142-1148` 那条六项计数命令与 `docs/dopamine-basebin-webkit-override.md:1201` 对两种数法的对照。**不要用裸子串计数当复现判据**（5.1 节「四个陷阱」）。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。** 命令是 `jbctl update basebin`，它会触发 `reboot3(RB2_USERREBOOT)`，屏幕上所有应用退出。回退方式是拿 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑一次同一条命令；`.safe_mode` 只停注入，挡不住已经替换的 `gen/dyld`。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。
+1. **dyld 层在这台设备上生效**（5.1 节第三层、5.4 节）。这是路线 B 现在的第一项，`gen/dyld` 974016、hook dylib 是原版 74352、判定 (b) 是 `1 0 0 1`（第 2、3 位为 0），三项都说明它不成立。验证方式是重装带两个新 hook 的 basebin 后复跑 runbook 第五阶段判定 (a)、(b) 与第六阶段，正确读数是 hook dylib 75952 且判定 (b) 回到 `1 1 1 1`、`gen/dyld` 974608、`systemhook.dylib` 234336 且六项整条 entry 计数 `2 2 2 2 4 2`。**这里从前写的是 `4 2 4 2 4 2`，那四个数是子串计数，不是真值**：`234336` 那份里 `__XPC_DYLD_FRAMEWORK_PATH` 含裸名子串，按 `data.count(s.encode())` 数会多算一遍，整条 entry 比较得到的真值是 `2 2 2 2`，见 `../../webkit-install-runbook.md:1142-1148` 那条六项计数命令与 `docs/dopamine-basebin-webkit-override.md:1237` 对两种数法的对照。**不要用裸子串计数当复现判据**（5.1 节「四个陷阱」）。**这一步是持久性加破坏性的设备操作，必须由用户确认后再执行。** 命令是 `jbctl update basebin`，它会触发 `reboot3(RB2_USERREBOOT)`，屏幕上所有应用退出。回退方式是拿 `/var/mobile/Documents/basebin-backup-20261124.tar` 再跑一次同一条命令；`.safe_mode` 只停注入，挡不住已经替换的 `gen/dyld`。**这条命令在本设备上已经造成五次内核 panic**（`pmap_mark_page_as_ppl_page_internal: page still has mappings @pmap_data.c:1101`），并以手工重新越狱收场；`../../AGENTS.md` 的「一之二」一节已把这条路线记录为关闭，只有用户明确要求才能重开。`.safe_mode` 与 basebin 备份回滚挡不住这个 panic，它们只处理注入与文件替换。
 2. **launchd 的解析行为**（5.3 节）。仍未测，但它现在排在 dyld 层之后：dyld 没选中覆盖目录时，端点数与无覆盖目录时相同，这个读数对 launchd 一句话也没说。本文原先把它记为「唯一的未测项」，那一句已作废。
 3. **`_CodeSignature` 缺失的影响**。覆盖目录版 `WebKit.framework` 没有 `_CodeSignature`（`build-state.md:954`），从未实测排除。
 4. **`__XPC_DYLD_FRAMEWORK_PATH` 的转交行为**。系统桩没有 `LC_DYLD_ENVIRONMENT`，它加载哪份 `WebKit` 只能靠这个转交；launchd、libxpc、xpcproxy 三处都查不到实现。

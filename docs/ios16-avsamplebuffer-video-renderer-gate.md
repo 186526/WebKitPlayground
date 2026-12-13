@@ -154,7 +154,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 前两行说明照抄 18.3.1 在任何一版 SDK 下都不能关掉宏，第三行说明改用 `MIN_REQUIRED` 才能在 16.1 目标上关掉它。
 
-仓库内已有两处文档写过同样的区分：`docs/ios17-api-audit.md:39` 与 `docs/ios16-runtime-dependency-audit.md:275` 都把 `__IPHONE_OS_VERSION_MAX_ALLOWED` 记为 SDK 版本；工作流里 `180500 under the 18.5 SDK` 这处注释（`.github/workflows/build-webkit.yml` 里搜该短语，全文只此一处）是同一读法。
+仓库内已有两处文档写过同样的区分：`docs/ios17-api-audit.md:41` 与 `docs/ios16-runtime-dependency-audit.md:275` 都把 `__IPHONE_OS_VERSION_MAX_ALLOWED` 记为 SDK 版本；工作流里 `180500 under the 18.5 SDK` 这处注释（`.github/workflows/build-webkit.yml` 里搜该短语，全文只此一处）是同一读法。
 
 把 `MIN_REQUIRED` 置 `160100` 代入补丁的新条件，五支逐一为假：`PLATFORM(MAC)` 为假；`PLATFORM(IOS)` 为真但 `160100 >= 170000` 为假；`PLATFORM(APPLETV)`、`PLATFORM(WATCHOS)`、`PLATFORM(VISION)` 都为假。宏不定义，`HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 取假，第二条诊断消失，第 3 节列出的另外 10 处引用一并从编译集合中退出。
 
