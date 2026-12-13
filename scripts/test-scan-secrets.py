@@ -28,6 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SCANNER = REPO / "packaging/scan-secrets.py"
 BUILD_SCRIPT = REPO / "packaging/build-override-deb.sh"
+WORKFLOW = REPO / ".github/workflows/build-webkit.yml"
 
 COVERED_ROOTS = ("packaging", "pages", "scripts", "docs")
 
@@ -70,14 +71,33 @@ def covers_tree(result: subprocess.CompletedProcess[str], planted: Path) -> bool
     return result.returncode != 0 and str(planted) in result.stdout + result.stderr
 
 
-def root_list() -> list[str]:
-    """The scanner invocation as written in the build script, continuation lines joined."""
-    text = BUILD_SCRIPT.read_text(encoding="utf-8")
-    joined = re.sub(r"\\\n\s*", " ", text)
+def scanner_lines(path: Path) -> list[list[str]]:
+    """Every `python3 .../scan-secrets.py <roots>` invocation written in a file.
+
+    Continuation lines are joined first, so a call split across lines reads as one. A file can hold
+    the call more than once: the build script has it inside a shell step, the workflow as a run:
+    block's own command.
+    """
+    joined = re.sub(r"\\\n\s*", " ", path.read_text(encoding="utf-8"))
+    calls = []
     for line in joined.splitlines():
-        if "scan-secrets.py" in line and line.lstrip().startswith("python3"):
-            return line.split()
-    return []
+        stripped = line.lstrip()
+        if not stripped.startswith("python3 ") or "scan-secrets.py" not in line:
+            continue
+        calls.append(line.split())
+    return calls
+
+
+def root_list() -> list[str]:
+    """The scanner invocation as written in the build script."""
+    calls = scanner_lines(BUILD_SCRIPT)
+    return calls[0] if calls else []
+
+
+def workflow_root_list() -> list[str]:
+    """The scanner invocation as written in the CI workflow."""
+    calls = scanner_lines(WORKFLOW)
+    return calls[0] if calls else []
 
 
 def main() -> int:
@@ -113,6 +133,13 @@ def main() -> int:
         check("the build script no longer names the two documents as separate roots",
               not any("webkit-override" in token for token in roots),
               f"root list parsed as {roots}")
+
+        # The workflow repeats the same root list in a second copy that nothing used to check, so
+        # narrowing one copy and not the other left the other gate silently smaller.
+        workflow_roots = workflow_root_list()
+        check("the CI workflow names the same four roots in one scanner call",
+              workflow_roots == ["python3", "packaging/scan-secrets.py", *COVERED_ROOTS],
+              f"workflow root list parsed as {workflow_roots}")
 
         # The exemption for the scanner's own file is by exact path. A suffix match would also hide
         # this suite (its planted address lives in a string), and any future file whose name merely

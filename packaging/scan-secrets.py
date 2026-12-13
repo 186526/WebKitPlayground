@@ -6,8 +6,8 @@ packaging/build-override-deb.sh 的第 10 步统一调用一次。docs/ 按整�
 docs/webkit-override.md 与 docs/webkit-override-agent.md 不再单独列为根路径。
 
 不覆盖的树：tools/、ct/、dopamine-basebin/、patches/ 与仓库根文件。前三个是设备侧
-工具与上游检出，patches/ 是应用补丁前的上游源码，都不随 deb 发布；根文件由
-packaging/build-override-deb.sh 自身的断言覆盖。
+工具与上游检出，patches/ 是应用补丁前的上游源码，都不随 deb 发布；根文件不在任何
+根路径之下，门禁不读它们。
 
 根路径可以是目录，也可以是单个文件。根路径不存在、既不是目录也不是普通文件、
 或者以 - 开头（`--help` 之类）时，本脚本把事情报到 stderr 并以 2 退出，不当成

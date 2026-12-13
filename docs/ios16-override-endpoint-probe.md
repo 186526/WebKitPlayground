@@ -74,7 +74,7 @@ cd WebKitPlayground && DEVICE_SUDO_PASSWORD='...' scripts/probe-webkit-override-
 
 可选参数：`--ssh-target <[user@]host>`、`--log-dir <dir>`（默认 `$TMPDIR` 下带时间戳的目录）、`--wait <秒>`（每次拉起后等多久，默认 5）。环境变量 `PROBE_SSH_TARGET`、`PROBE_LOG_DIR`、`PROBE_WAIT_SECONDS` 等价。**`--ssh-target` 这里不写默认值**，理由见下一段。
 
-**脚本的默认值是一个占位符，`--ssh-target` 必须显式传。** 默认值写在 `scripts/probe-webkit-override-endpoints.sh:48` 的 `SSH_TARGET=${PROBE_SSH_TARGET:-mobile@<device-ip>}`，`<device-ip>` 不是可用的主机名，在 2026-11-26 00:53Z 复核时记录的 LAN 地址已经报 `No route to host`；设备当时在另一个 LAN 地址（`uname -r` 返回 `22.1.0`），脚本的 usage 文本（同文件 `:171`）也写同一个占位符。换脚本属于 `scripts/**` 的范围，本文不动它，只在这里写明：在没有 `--ssh-target` 也没有 `PROBE_SSH_TARGET` 时，第一次 `ssh` 就会失败。
+**`--ssh-target` 没有默认值，必须显式传。** 脚本在 `scripts/probe-webkit-override-endpoints.sh:51` 写的是 `SSH_TARGET=${PROBE_SSH_TARGET:-}`，环境变量与参数都没有给时，参数解析阶段就以「no ssh target: pass --ssh-target <[user@]host> or set PROBE_SSH_TARGET」报错并退出 2；同一文件的 usage 文本（`:174`）也只是列出这两个来源，不给默认主机名。旧版的默认值是记录时的 LAN 地址，设备换址后每次不带参数的运行都在第一次 `ssh` 失败，改掉它属于 `scripts/**` 的范围，本文只记录现在的行为。
 
 退出码：`0` 读到 A 或 B，`4` UNKNOWN，`3` 图形会话缺失（SpringBoard 未运行，需重启），`2` 用法或环境错误。`gui/501` 的读数不参与退出码。
 

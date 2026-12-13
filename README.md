@@ -340,8 +340,9 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `stat -c`, so the step installs `dpkg` and Homebrew `coreutils` and puts the GNU binaries ahead of
   the BSD ones on `PATH`; `llvm-nm` comes from the selected Xcode's toolchain.
 - `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
-  over `packaging`, `pages`, `scripts` and `docs` on the checkout, before the source is fetched. The
-  same run is the last step of `packaging/build-override-deb.sh`. Device LAN addresses and hotspot
+  over `packaging`, `pages`, `scripts` and `docs` on the checkout. The same run is the last step of
+  `packaging/build-override-deb.sh`. It sits after `Fetch WebKit source`, so it costs seconds rather
+  than a build, but a fetch that fails first means it never runs. Device LAN addresses and hotspot
   addresses are written as the placeholders `<device-ip>` and `<hotspot-ip>`, never as literals; see
   [`scan-secrets-gate.md`](docs/scan-secrets-gate.md).
 - `Refuse a build that would ship XPC services iOS never selects` — the service bundle identifiers of

@@ -1,6 +1,6 @@
 # 脱敏检查覆盖哪些树，以及设备地址的写法
 
-`packaging/scan-secrets.py` 是仓库的脱敏检查：它按五条规则读一遍给定的根路径，读到内网地址或口令字面量就停下构建。`packaging/build-override-deb.sh` 的第 10 步在包已经打出（第 7 步）、路径与权限读回（第 8、9 步）之后调用它，CI 的 `Refuse a package that names a private address or a credential` 步骤在拉取 WebKit 源码之前用同一组根路径再跑一次。第 10 步失败时构建以非零退出，已经打出的 deb 留在输出目录里，失败信息写明它的路径；它没有通过检查，不能当作可发布的产物。本文记录覆盖范围、设备地址的占位符写法，以及为什么根路径清单本身也有测试。
+`packaging/scan-secrets.py` 是仓库的脱敏检查：它按五条规则读一遍给定的根路径，读到内网地址或口令字面量就停下构建。`packaging/build-override-deb.sh` 的第 10 步在包已经打出（第 7 步）、路径与权限读回（第 8、9 步）之后调用它，CI 的 `Refuse a package that names a private address or a credential` 步骤用同一组根路径再跑一次；那一步排在 `Fetch WebKit source` 之后，所以它省下的是构建时间，而拉取本身失败时它不会执行。第 10 步失败时构建以非零退出，已经打出的 deb 留在输出目录里，失败信息写明它的路径；它没有通过检查，不能当作可发布的产物。本文记录覆盖范围、设备地址的占位符写法，以及为什么根路径清单本身也有测试。
 
 ## 覆盖的四个树
 
@@ -19,9 +19,9 @@
 - `ct/`——嵌套的上游 WebKit 检出，不参与本仓库的门禁。
 - `dopamine-basebin/`——上游 basebin 补丁与逻辑校验工具。
 - `patches/`——应用补丁前的上游源码，60 个文件，内容随上游走。
-- 仓库根文件——`README.md`、`AGENTS.md` 等，由 `packaging/build-override-deb.sh` 自身的断言覆盖。
+- 仓库根文件——`README.md`、`AGENTS.md` 等，没有门禁读它们，所以扩展范围时也没把它们算进来；若要覆盖，需要在第 10 步的命令行上单独列出每个文件，因为目录遍历只从给出的根路径往下走。
 
-扩展范围只需改一处：`packaging/build-override-deb.sh` 第 10 步的命令行。CI 那一步与它重复同一组根路径，`scripts/test-scan-secrets.py` 从构建脚本里解析出清单并对四个树各断言一次，掉一棵树就会让测试失败。
+扩展范围只需改一处：`packaging/build-override-deb.sh` 第 10 步的命令行。CI 那一步与它重复同一组根路径，`scripts/test-scan-secrets.py` 对两处清单都做断言，任一处掉一棵树都会让测试失败。
 
 ## 五条规则
 
