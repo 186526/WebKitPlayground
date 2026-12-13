@@ -2606,8 +2606,8 @@ jobs:
           # same run). :457 keeps the plain initializer, so the macro's off value selects code the
           # tree already carries.
           #
-          # The script requires both arms to stay and the #else arm to name a different initializer:
-          # a consumer that lost its #else arm fails here even when the macro block is correct.
+          # The script requires both arms to stay and the #else arm to be non-empty and to omit that
+          # fragment: a consumer that lost its #else arm fails here even when the block is correct.
           python3 scripts/check-nsurl-encoding-invalid-characters-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --pasteboard WebKit/Source/WebCore/platform/ios/PlatformPasteboardIOS.mm
