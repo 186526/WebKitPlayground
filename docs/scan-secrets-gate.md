@@ -1,6 +1,6 @@
 # 脱敏检查覆盖哪些树，以及设备地址的写法
 
-`packaging/scan-secrets.py` 是仓库的脱敏检查：它按五条规则读一遍给定的根路径，读到内网地址或口令字面量就停下构建。`packaging/build-override-deb.sh` 的第 10 步在打 deb 之前调用它，CI 的 `Refuse a package that names a private address or a credential` 步骤在拉取 WebKit 源码之前用同一组根路径再跑一次。本文记录覆盖范围、设备地址的占位符写法，以及为什么根路径清单本身也有测试。
+`packaging/scan-secrets.py` 是仓库的脱敏检查：它按五条规则读一遍给定的根路径，读到内网地址或口令字面量就停下构建。`packaging/build-override-deb.sh` 的第 10 步在包已经打出（第 7 步）、路径与权限读回（第 8、9 步）之后调用它，CI 的 `Refuse a package that names a private address or a credential` 步骤在拉取 WebKit 源码之前用同一组根路径再跑一次。第 10 步失败时构建以非零退出，已经打出的 deb 留在输出目录里，失败信息写明它的路径；它没有通过检查，不能当作可发布的产物。本文记录覆盖范围、设备地址的占位符写法，以及为什么根路径清单本身也有测试。
 
 ## 覆盖的四个树
 
