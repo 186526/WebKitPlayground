@@ -15,14 +15,20 @@ off:
 
   route B, both sides this build: the UI process loads our own WebKit.framework through
     scripts/install-webkit-override.sh, so both sides number messages identically and the flag must
-    stay false. Switching translation on here renumbers messages that were correct.
-    `InitializeConnection` is number 3076 in this tree, and the incoming table switches over the
-    shipped 16.1 numbering, so case 3076 answers
-    MessageName::RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged - a real message with no
-    relation to the handshake. 3076 is not in isKnownUnmappedIncomingNumber, so the miss path that
-    would flag the message is not taken and the rename is silent. ConnectionCocoa.mm's
-    `decoder->messageName() == MessageName::InitializeConnection` then never fires, m_isConnected
-    stays false, and the page renders blank instead of reporting anything.
+    stay false. Switching translation on here renumbers messages that were correct, because both
+    incoming tables are keyed by the shipped 16.1 numbering, which ends at 3184, while
+    `InitializeConnection` is number 3076 on the 18.3.1 tree and 4729 on the 626 tree. 3076 is itself
+    a 16.1 number, so 18.3.1's table renames the handshake to the message that number belongs to,
+    MessageName::RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged; 3076 is not in
+    isKnownUnmappedIncomingNumber, so nothing flags the rename, the comparison against
+    `MessageName::InitializeConnection` never fires, m_isConnected stays false and the page renders
+    blank instead of reporting anything. 626's 4729 is past the table's last case, so
+    translateIncomingMessageName answers MessageName::Invalid and ConnectionCocoa.mm tags the decoder
+    droppedByTranslation while leaving its number as sent. That member's own handshake comparison
+    still matches, because 4729 was never renamed. What translation on breaks there is the traffic
+    after it: a 626 number the table has a case for is renamed to whichever 16.1 message carries that
+    number, and one it has no case for is tagged, logged by processIncomingMessage as a number the
+    table cannot map, and dropped before dispatch.
 
   route A, mixed generations: the UI process keeps the system framework, which is the shipped 16.1
     build, and only the helpers load this one, so the two sides number messages differently and the
@@ -245,29 +251,27 @@ MEMBER = re.compile(r"\bbool\s+m_shouldTranslateMessageNames\s*\{([^}]*)\}")
 # numbers below are also real case labels in the tables (`case 2478:`, `return 3086`), so a search
 # over the whole patch would match them whatever the prose said.
 #
-# Both sides of the comparison come from shipped tags: the older side is
-# releases/Apple/Safari-16.1-iOS-16.1, which is the build on the device, and the newer side is
-# releases/Apple/Safari-18.3.1-iOS-18.3.2. The entries below pin the identity of the older tag, its
-# size, the six counts the comparison produces and the four anchors the tables were rendered with.
+# The sentences split along the family's own seam. Both members are generated against the shipped
+# 16.1 tag as the older side, so the older tag's identity, its size, the four anchors its header
+# yields and the handshake case that reads its number are the same sentence in both files and live
+# in `SHARED_RATIONALE`. The newer side is each member's own tree, so every count that mentions it
+# differs: 18.3.1 has 4086 numbers and 2911 shared names, 626 has 4993 and 2616. Those sentences,
+# and the whole handshake narrative around the newer side's number for `InitializeConnection`, live
+# in `FAMILY_RATIONALE` per member. Which member a patch is comes from the same judgement that
+# decides who owns the predicate, `owns_predicate`: a file that defines the predicate or records the
+# width is the 626 file, and one that adds neither is the 18.3.1 file. A single list would have to
+# name both trees' numbers, and then neither file could satisfy it.
+#
 # The older tag is the whole point of the table: an earlier table was rendered from a 16.0-generation
 # snapshot and translated the handshake to an unrelated message, so a needle naming the tag is what
 # keeps that regression from coming back unnoticed.
-REQUIRED_RATIONALE = (
-    ("InitializeConnection is 3076 in this tree", "`InitializeConnection` is number 3076 in this tree"),
+SHARED_RATIONALE = (
     ("the shipped 16.1 number for InitializeConnection and the incoming case that reads it",
      "puts it at 2478, and 2478 is the entry the incoming table needs"),
     ("that incoming case written out", "`case 2478: return MessageName::InitializeConnection;`"),
-    ("the message 3076 is read as against the shipped 16.1 enumeration",
-     "is MessageName::RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged"),
     ("the handshake comparison that then never fires",
      "`decoder->messageName() == MessageName::InitializeConnection`"),
-    ("the same-number count of the index comparison",
-     "5 happen to carry the same number on both sides"),
-    ("the different-number count", "and 2906 do not"),
     ("the count of 16.1 numbers past this enumeration's end", "no 16.1 number falls off this enumeration's end"),
-    ("the entry-count difference, written as a subtraction", "4086 - 3185 = 901 entries were inserted"),
-    ("the two one-sided counts", "274 names exist only in 16.1 and 1175 only in this tree"),
-    ("the tree's own size", "This tree has 4086 numbers"),
     ("the shipped 16.1 enumeration's size and tag",
      "shipped 16.1 enumeration (releases/Apple/Safari-16.1-iOS-16.1) has 3185"),
     ("the tag the tables were generated from", "generated from that shipped 16.1 tag"),
@@ -277,13 +281,49 @@ REQUIRED_RATIONALE = (
     ("the tag's own version, which identifies the build on the device",
      "releases/Apple/Safari-16.1-iOS-16.1 (614.2.9.0.10), the same build the system"),
     ("the three anchors read out of the tag's header", "2946, InitializeConnection 2478 and Last 3184"),
-    ("the split of the 1175 one-sided names around the synchronous boundary",
-     "852 of the 1126 that are outside it"),
     ("the generator's exit status and the four counts it prints",
      "`scripts/gen-ipc-message-number-tables.py` exits 0 (rc=0) and reports four"),
-    ("the unmapped-incoming count, stated as a count",
-     "1175 only newer, and 708 unmapped"),
 )
+
+# The counts each member's newer side produces, and where the handshake lands on it. Keyed by member
+# name, which is the tree tag the file is generated for rather than a path, so a copy of a file under
+# another name is still read as the member its own content says it is.
+FAMILY_RATIONALE = {
+    "18.3.1": (
+        ("InitializeConnection is 3076 in this tree", "`InitializeConnection` is number 3076 in this tree"),
+        ("the message 3076 is read as against the shipped 16.1 enumeration",
+         "is MessageName::RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged"),
+        ("the same-number count of the index comparison",
+         "5 happen to carry the same number on both sides"),
+        ("the different-number count", "and 2906 do not"),
+        ("the entry-count difference, written as a subtraction", "4086 - 3185 = 901 entries were inserted"),
+        ("the two one-sided counts", "274 names exist only in 16.1 and 1175 only in this tree"),
+        ("the tree's own size", "This tree has 4086 numbers"),
+        ("the split of the 1175 one-sided names around the synchronous boundary",
+         "852 of the 1126 that are outside it"),
+        ("the shared, one-sided and unmapped counts the generator prints",
+         "2911 shared, 274 only older, 1175 only newer"),
+        ("the unmapped-incoming count, stated as a count",
+         "1175 only newer, and 708 unmapped"),
+    ),
+    "626": (
+        ("InitializeConnection is 4729 in this tree", "`InitializeConnection` is number 4729 in this tree"),
+        ("the message the 16.1 handshake number reads as on this tree",
+         "MessageName::VideoPresentationManager_SetRequiresTextTrackRepresentation"),
+        ("the same-number count of the index comparison",
+         "1 happens to carry the same number on both sides"),
+        ("the different-number count", "and 2615 do not"),
+        ("the entry-count difference, written as a subtraction", "4993 - 3185 = 1808 entries were inserted"),
+        ("the two one-sided counts", "569 names exist only in 16.1 and 2377 only in this tree"),
+        ("the tree's own size", "This tree has 4993 numbers"),
+        ("the split of the 2377 one-sided names around the synchronous boundary",
+         "1717 of the 2297 that are outside it"),
+        ("the shared, one-sided and unmapped counts the generator prints",
+         "2616 shared, 569 only older, 2377 only newer, and 943 unmapped"),
+        ("that 3076 is not the handshake on this tree",
+         "it is WebInspectorUIProxy_SendMessageToBackend"),
+    ),
+}
 
 # A mention of the setter inside a comment is documentation, not a call. The patch's added lines all
 # start with '+', so anchoring the match on the code form keeps comments out of the count without
@@ -1571,10 +1611,33 @@ def added_comment_prose(patch: str) -> str:
     return " ".join(" ".join(prose).split())
 
 
+def owns_predicate(patch: str) -> bool:
+    """True when the patch belongs to the tree that defines the predicate in the translation file.
+
+    The same judgement `check_predicate_is_defined` uses to pick between the inline rules and the
+    bootstrap patch: a definition of `peerIsOlderGeneration()`, or a width record calling
+    `storageLengthInBytes()`, means the file carries both halves, which is what the 626 tree does.
+    The 18.3.1 file adds neither and takes the predicate from the bootstrap patch.
+    """
+    code = added_code_lines(patch)
+    return any(PEER_DEFINITION.match(line) for line in code) or any(
+        WIDTH_RECORD.search(line) for line in code)
+
+
+def family_member(patch: str) -> str:
+    """The tree the patch is generated for, by the name its own added code gives it."""
+    return "626" if owns_predicate(patch) else "18.3.1"
+
+
+def required_rationale(patch: str) -> tuple[tuple[str, str], ...]:
+    """The needles one family member has to keep: the shared sentences plus its own counts."""
+    return SHARED_RATIONALE + FAMILY_RATIONALE[family_member(patch)]
+
+
 def check_rationale(patch: str) -> list[Violation]:
     violations = []
     prose = added_comment_prose(patch)
-    for description, needle in REQUIRED_RATIONALE:
+    for description, needle in required_rationale(patch):
         if needle not in prose:
             violations.append(
                 Violation(
@@ -1596,13 +1659,14 @@ INCOMING = re.compile(r"case\s+(\d+)\s*:\s*return\s+MessageName::(\w+);")
 # (description, direction, key, expected). `key` is a message name for the outgoing table and a
 # number for the incoming one.
 #
-# Three of these nine pairs are named in the patch's prose, so a change to either side is a change to
-# a claim a reader relies on:
+# The anchors describe the shipped 16.1 side and the shared names, both of which are the same in
+# every family member, so one tuple serves both files. Three of the nine pairs are named in each
+# patch's prose, so a change to either side is a change to a claim a reader relies on:
 #
-#   `InitializeConnection` is number 3076 in this tree, and the shipped 16.1 numbering translates it
-#   to 2478. The incoming table reads case 3076 as
+#   The shipped 16.1 numbering translates `InitializeConnection` to 2478 and the incoming table reads
+#   case 2478 back as it. The incoming table also reads 3076 as
 #   RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged, the shipped 16.1 message that occupies
-#   3076, which is why the handshake comparison stops matching.
+#   3076, which is why a connection with the flag off dispatches the handshake as that message.
 #
 # Three pairs are not in the prose at all: `2444`, `3184`'s incoming case and `2946`. They are pinned
 # because they are what the tables hold next to the named ones, and a silent rename shifts them even
@@ -1994,8 +2058,7 @@ def check_predicate_is_defined(patch: str, bootstrap_patch: Path) -> list[Violat
     is what the branch walk below reads, and pinning `>` would fail a correct patch.
     """
     code = added_code_lines(patch)
-    if any(PEER_DEFINITION.match(line) for line in code) or any(
-            WIDTH_RECORD.search(line) for line in code):
+    if owns_predicate(patch):
         return check_inline_predicate(code)
 
     try:

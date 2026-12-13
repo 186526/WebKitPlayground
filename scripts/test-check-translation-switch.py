@@ -78,9 +78,20 @@ mirror shape, an inner block closing mid-line while the guard is still open, is 
 recorded here rather than fixed.
 
 The "as committed" case reads the real patch, so a patch edited without updating this check fails
-here rather than in the build. Two further passes read the real patch too: every rationale needle
+here rather than in the build. Two further passes read each real patch too: every rationale needle
 must occur exactly once in its prose, and deleting any one needle must fail the checker. Together
-those make "the needle is unique and necessary" an executable invariant instead of a reading.
+those make "the needle is unique and necessary" an executable invariant instead of a reading. The
+needles are per family member, since the two trees' counts differ, and a third pass applies each
+member's list to the other file and requires every needle to be absent there.
+
+One case regenerates each shipped patch's translation block from the data that patch itself carries,
+using the generator in this tree and the member's own newer-side label, and requires the result to
+equal the committed text line for line. Each member is also rendered with the other label, and the
+two renders must differ, so a template that stopped depending on the label fails here. The case needs
+no MessageNames.h: the enumerators are read back out of the block being checked, so it runs in CI. It
+therefore catches drift in the comment templates, the label's use, the row order and the wrapping,
+and not a wrong row value: the headers those values come from are build products the checkout does
+not carry.
 
 One case regenerates each shipped patch's translation block from the data that patch itself carries,
 using the generator in this tree and the member's own newer-side label, and requires the result to
@@ -136,8 +147,10 @@ REAL_PATCHES = (
     SCRIPTS.parent / "patches" / "ios16-ipc-message-number-translation.patch",
     SCRIPTS.parent / "patches" / "ios16-ipc-message-number-translation-626.patch",
 )
-# Kept for the cases that mutate the 18.3.1 file's prose: the rationale needles are identical in both
-# files, so either could carry them, and this one is the file the needles were originally taken from.
+# The cases that mutate prose mutate the 18.3.1 file, because its fixture is `BASE`. The two files
+# no longer share their rationale: each carries its own tree's counts, and the checker picks the list
+# from the file's own shape. `check_rationale_split_is_per_member` below asserts that neither file's
+# prose satisfies the other's list.
 REAL_PATCH = REAL_PATCHES[0]
 # The patch that defines the predicate the call is guarded by. The checker reads it too, so this file
 # exercises the rule that ties the call to its definition rather than only the call itself.
@@ -242,6 +255,76 @@ diff --git a/Source/WebKit/Shared/AuxiliaryProcess.cpp b/Source/WebKit/Shared/Au
 +    initializeConnection(m_connection.get());
 +    m_connection->open(*this);
 """
+
+# The same fixture for the 626 tree. Its prose carries the 626 file's counts, and its two extra
+# sections are the halves the 626 tree owns: the inline predicate definition and the width record.
+# `BASE` is the 18.3.1 shape, whose predicate comes from the bootstrap patch, so the checker has to
+# tell the two apart by what the file adds rather than by its path.
+BASE_626_COUNTS = (
+    ("// `MessageName` is a dense enumeration over every message in the tree: this one has 4086 entries\n"
+     "+// and the shipped 16.1 enumeration has 3185, so 4086 - 3185 = 901 entries were inserted, and any\n",
+     "// `MessageName` is a dense enumeration over every message in the tree: this one has 4993 entries\n"
+     "+// and the shipped 16.1 enumeration has 3185, so 4993 - 3185 = 1808 entries were inserted, and any\n"),
+    ("+// This tree has 4086 numbers and the shipped 16.1 enumeration\n",
+     "+// This tree has 4993 numbers and the shipped 16.1 enumeration\n"),
+    ("+// end. Of the 2911 names the two enumerations share, 5 happen to carry the same number on both\n"
+     "+// sides and 2906 do not. 274 names exist only in 16.1 and 1175 only in this tree.\n",
+     "+// end. Of the 2616 names the two enumerations share, 1 happens to carry the same number on both\n"
+     "+// sides and 2615 do not. 569 names exist only in 16.1 and 2377 only in this tree.\n"),
+    ("+// `InitializeConnection` is number 3076 in this tree. The shipped 16.1 enumeration\n"
+     "+// puts it at 2478, and 2478 is the entry the incoming table needs for it:\n"
+     "+// `case 2478: return MessageName::InitializeConnection;`. Against the shipped 16.1 enumeration\n"
+     "+// the number at this build's 3076 is\n"
+     "+// MessageName::RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged, which is what an\n"
+     "+// incoming 16.1 number 3076 would become.\n",
+     "+// `InitializeConnection` is number 4729 in this tree. The shipped 16.1 enumeration\n"
+     "+// puts it at 2478, and 2478 is the entry the incoming table needs for it:\n"
+     "+// `case 2478: return MessageName::InitializeConnection;`. An untranslated connection reads\n"
+     "+// the handshake as\n"
+     "+// MessageName::VideoPresentationManager_SetRequiresTextTrackRepresentation, which is what\n"
+     "+// this tree assigns to 2478.\n"),
+    ("+// Outside the newer synchronous section 852 of the 1126 that are outside it carry a number at or\n"
+     "+// below `Last`, so the peer would not reject them at all.\n",
+     "+// Outside the newer synchronous section 1717 of the 2297 that are outside it carry a number at or\n"
+     "+// below `Last`, so the peer would not reject them at all. This tree's number 3076 is unrelated\n"
+     "+// to the handshake: it is WebInspectorUIProxy_SendMessageToBackend.\n"),
+    ("+// `scripts/gen-ipc-message-number-tables.py` exits 0 (rc=0) and reports four counts: 2911 shared,\n"
+     "+// 274 only older, 1175 only newer, and 708 unmapped incoming, 1175 on the outgoing side.\n",
+     "+// `scripts/gen-ipc-message-number-tables.py` exits 0 (rc=0) and reports four counts: 2616 shared,\n"
+     "+// 569 only older, 2377 only newer, and 943 unmapped incoming, 2377 on the outgoing side.\n"),
+)
+
+# The predicate's two halves as the 626 file writes them, in their own diff sections. Appended to a
+# fixture, they flip its shape to the 626 one; appended to `BASE_626` they are what it already ends
+# with, so the fixture is `BASE` with its counts rewritten plus this text.
+INLINE_PREDICATE = """\
+diff --git a/Source/WebKit/Platform/IPC/MessageNumberTranslation.h b/Source/WebKit/Platform/IPC/MessageNumberTranslation.h
++inline bool peerIsOlderGeneration()
++{
++    return peerIsOlderGenerationFlag().load(std::memory_order_relaxed);
++}
+diff --git a/Source/WebKit/UIProcess/Cocoa/XPCServiceEntryPoint.mm b/Source/WebKit/UIProcess/Cocoa/XPCServiceEntryPoint.mm
++    const size_t ownLength = behaviors.storageLengthInBytes();
++    if (behaviorData.size() < ownLength)
++        peerIsOlderGenerationFlag() = true;
++    else
++        peerIsOlderGenerationFlag() = false;
+"""
+
+
+def with_626_counts(text: str) -> str:
+    """`text` with every prose count the 18.3.1 fixture carries replaced by the 626 one.
+
+    Each pair is asserted to occur once, so a fixture edit that moves a sentence fails here rather
+    than quietly leaving a needle unmatched.
+    """
+    for before, after in BASE_626_COUNTS:
+        assert text.count(before) == 1, before[:80]
+        text = text.replace(before, after)
+    return text
+
+
+BASE_626 = with_626_counts(BASE) + INLINE_PREDICATE
 
 def with_hunk_headers(text: str, delta: int = 0) -> str:
     """`text` with a `@@` header per `diff --git` section, declaring that section's body.
@@ -1246,6 +1329,52 @@ CASES += (
         SWAPPED_NAMES,
         1,
         "no longer records",
+    ),
+)
+
+# The rationale is per member, so the fixture that carries one member's counts under the other
+# member's shape has to fail. The selection reads what the file adds rather than its path, so the
+# 626 counts on an 18.3.1-shaped file are held to the 18.3.1 list and fail, and a 626-shaped file
+# still carrying the 18.3.1 counts fails the same way.
+CASES += (
+    (
+        "the 626 fixture passes with the 626 rationale",
+        BASE_626,
+        0,
+        None,
+    ),
+    (
+        "626 counts on an 18.3.1-shaped file fail, because the shape selects the 18.3.1 list",
+        with_626_counts(BASE),
+        1,
+        "no longer records InitializeConnection is 3076 in this tree",
+    ),
+    (
+        "a 626-shaped file still carrying the 18.3.1 counts fails",
+        BASE + INLINE_PREDICATE,
+        1,
+        "no longer records InitializeConnection is 4729 in this tree",
+    ),
+    (
+        "a 626 file that drifts the handshake anchor to 3076 fails",
+        BASE_626.replace("is number 4729 in this tree", "is number 3076 in this tree"),
+        1,
+        "no longer records InitializeConnection is 4729 in this tree",
+    ),
+    (
+        "a 626 file that names another message at 3076 fails",
+        BASE_626.replace(
+            "it is WebInspectorUIProxy_SendMessageToBackend.",
+            "it is RemoteMediaPlayerProxy_VideoFrameForCurrentTimeIfChanged."),
+        1,
+        "no longer records that 3076 is not the handshake on this tree",
+    ),
+    (
+        "a 626 file whose one-sided counts drift back to the 18.3.1 values fails",
+        BASE_626.replace("569 names exist only in 16.1 and 2377 only in this tree",
+                         "274 names exist only in 16.1 and 1175 only in this tree"),
+        1,
+        "no longer records the two one-sided counts",
     ),
 )
 
@@ -2532,36 +2661,13 @@ def read_first_synchronous(constant: list[str]) -> int:
     return int(match.group(1))
 
 
-def check_needles_are_unique_and_necessary() -> int:
-    """Assert each rationale needle occurs exactly once in the real patch's prose, and is necessary.
+def member_scaffold(prose: str, inline_predicate: bool) -> str:
+    """A runnable fixture from one member's real prose plus the code the other rules need.
 
-    Uniqueness is what makes a needle a guard. A bare number or tag name occurs several times in this
-    patch, so deleting the sentence the needle was taken from leaves another occurrence matching and
-    the check passes: that was the defect in `"3076"`, which occurs six times. Necessity is the same
-    property from the other side and is tested by deleting the needle from the prose and running the
-    checker, which has to exit 1. Both halves run against the committed patch's own text, so a rewrite
-    that reintroduces a shared marker fails here rather than at review time.
+    The prose is joined onto one line, so an edit here cannot be confounded by where a comment
+    happens to wrap. `inline_predicate` appends the two sections the 626 tree owns, which is what
+    makes the checker read this fixture as that member rather than as the 18.3.1 one.
     """
-    if not REAL_PATCH.exists():
-        print("FAIL: the real patch is missing: %s" % REAL_PATCH)
-        return 1
-    real_text = REAL_PATCH.read_text(encoding="utf-8")
-    prose = CHECK.added_comment_prose(real_text)
-    failures = 0
-    for description, needle in CHECK.REQUIRED_RATIONALE:
-        count = prose.count(needle)
-        if count != 1:
-            failures += 1
-            print("FAIL: %r occurs %d times in the prose, not once" % (needle, count))
-            print("  needle for %s; a second occurrence means deleting its sentence still passes"
-                  % description)
-    if failures:
-        return failures
-    print("ok: every rationale needle occurs exactly once (%d needles)"
-          % len(CHECK.REQUIRED_RATIONALE))
-
-    # The fixture is the real patch's prose on one line plus the code the other rules need, so an
-    # edit here cannot be confounded by where a comment happens to wrap.
     scaffold = "\n".join([
         "diff --git a/Source/WebKit/Platform/IPC/Connection.h b/Source/WebKit/Platform/IPC/Connection.h",
         "+bool m_shouldTranslateMessageNames { false };",
@@ -2593,25 +2699,102 @@ def check_needles_are_unique_and_necessary() -> int:
         "+    }",
         "",
     ])
-    if run(scaffold).returncode != 0:
-        print("FAIL: the scaffold built from the real prose does not pass on its own")
-        result = run(scaffold)
-        print("  stdout: %s" % result.stdout.strip())
-        print("  stderr: %s" % result.stderr.strip())
-        return 1
+    return scaffold + INLINE_PREDICATE if inline_predicate else scaffold
 
-    for description, needle in CHECK.REQUIRED_RATIONALE:
-        result = run(scaffold.replace(needle, "", 1))
-        if result.returncode != 1:
+
+def check_needles_are_unique_and_necessary() -> int:
+    """Assert each member's own rationale needles are unique in its prose, and necessary.
+
+    Uniqueness is what makes a needle a guard. A bare number or tag name occurs several times in a
+    patch, so deleting the sentence the needle was taken from leaves another occurrence matching and
+    the check passes: that was the defect in `"3076"`, which occurs six times. Necessity is the same
+    property from the other side and is tested by deleting the needle from the prose and running the
+    checker, which has to exit 1. Both halves run against the committed patch's own text, so a rewrite
+    that reintroduces a shared marker fails here rather than at review time.
+
+    Both run per member, against the list the checker selects for that member and a scaffold built
+    from that member's own prose. Running one list against both files would fail on the counts each
+    file does not carry, which is not a property of the needles.
+    """
+    failures = 0
+    for path, inline_predicate in zip(REAL_PATCHES, (False, True)):
+        if not path.exists():
+            print("FAIL: the real patch is missing: %s" % path)
             failures += 1
-            print("FAIL: deleting %r for %s left the checker at exit %d, not 1"
-                  % (needle, description, result.returncode))
+            continue
+        text = path.read_text(encoding="utf-8")
+        prose = CHECK.added_comment_prose(text)
+        member = CHECK.family_member(text)
+        expected = "18.3.1" if not inline_predicate else "626"
+        if member != expected:
+            failures += 1
+            print("FAIL: %s reads as member %s, expected %s" % (path.name, member, expected))
+            continue
+        needles = CHECK.required_rationale(text)
+        member_failures = 0
+        for description, needle in needles:
+            count = prose.count(needle)
+            if count != 1:
+                member_failures += 1
+                print("FAIL: %r occurs %d times in %s's prose, not once"
+                      % (needle, count, path.name))
+                print("  needle for %s; a second occurrence means deleting its sentence still "
+                      "passes" % description)
+        if member_failures:
+            failures += member_failures
+            continue
+        print("ok: %s: every rationale needle occurs exactly once (%d needles)"
+              % (path.name, len(needles)))
+
+        scaffold = member_scaffold(prose, inline_predicate)
+        if run(scaffold).returncode != 0:
+            failures += 1
+            print("FAIL: the scaffold built from %s's prose does not pass on its own" % path.name)
+            result = run(scaffold)
             print("  stdout: %s" % result.stdout.strip())
             print("  stderr: %s" % result.stderr.strip())
+            continue
+
+        deletion_failures = 0
+        for description, needle in needles:
+            result = run(scaffold.replace(needle, "", 1))
+            if result.returncode != 1:
+                deletion_failures += 1
+                print("FAIL: deleting %r for %s from %s left the checker at exit %d, not 1"
+                      % (needle, description, path.name, result.returncode))
+                print("  stdout: %s" % result.stdout.strip())
+                print("  stderr: %s" % result.stderr.strip())
+        if deletion_failures:
+            failures += deletion_failures
+            continue
+        print("ok: %s: deleting any one needle fails the check (all %d tried)"
+              % (path.name, len(needles)))
+    return failures
+
+
+def check_rationale_split_is_per_member() -> int:
+    """Assert the two members' lists do not overlap, so neither file can satisfy the other's list.
+
+    The split is only worth having if the counts really are per tree. If a needle the 626 list
+    requires occurred in the 18.3.1 prose too, then a 626 file whose counts had drifted back to the
+    18.3.1 values would still pass, which is the defect this round exists to close. The check reads
+    both committed patches and looks for each member's own needles in the other's prose.
+    """
+    failures = 0
+    texts = {}
+    for path in REAL_PATCHES:
+        texts[path] = path.read_text(encoding="utf-8")
+    for path, text in texts.items():
+        other_path = REAL_PATCHES[1] if path == REAL_PATCHES[0] else REAL_PATCHES[0]
+        other_prose = CHECK.added_comment_prose(texts[other_path])
+        for description, needle in CHECK.FAMILY_RATIONALE[CHECK.family_member(text)]:
+            if needle in other_prose:
+                failures += 1
+                print("FAIL: %r, required of %s for %s, also occurs in %s"
+                      % (needle, path.name, description, other_path.name))
     if failures:
         return failures
-    print("ok: deleting any one needle fails the check (all %d tried)"
-          % len(CHECK.REQUIRED_RATIONALE))
+    print("ok: neither member's count needles occur in the other member's prose")
     return 0
 
 
@@ -2797,6 +2980,7 @@ def main() -> int:
         return 1
 
     failures += check_needles_are_unique_and_necessary()
+    failures += check_rationale_split_is_per_member()
     failures += check_each_member_regenerates_from_its_own_block()
 
     # The lexical view itself, so a change in the sentinel or in where a region ends is reported as

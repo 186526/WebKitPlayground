@@ -285,7 +285,7 @@ basename includes from another dir, NOT registered: 3
 
 **这个「可解析」是工作流断言的判据，不是「源码树里存在同名文件」。** 第 7.4 节按后者统计过补丁新增的未解析项，结论是只剩 `MessageNames.h` 一条，并判定它「与既有代码同性质，不是本次改动引入的缺口」——那个统计回答的是「补丁有没有引入源码树缺件」，粒度是文件。这一步的断言回答的是「编译时的头映射能不能找到这个名字」，粒度是名字，所以把 DerivedSources 产物也算作可解析，`MessageNames.h` 因此通过。两处结论方向一致：没有任何补丁新增的 include 指向一个既不在源码树、也不是已知产物的名字。
 
-第 7.4 节的三项手工核对里，「`^new file mode` 计数为 1」这一项**仍是手工核对，这一步不检查它**。第一条断言只枚举补丁声明了的那些路径并要求它们存在，没有任何比较计数的代码：这段步骤里 `new file mode` 只在 awk 程序里出现一次，没有 `wc -l`、`-eq` 之类的整数比较。所以声明 2 个新文件的补丁照样通过、打印 `declared new files present: <两个路径>`；而整段 `new file mode` 缺失的补丁（0 条声明）连 `declared new files present` 都不会打印，`if [ -n "$declared_new_files" ]` 直接跳过，退出 0。也就是说声明清单检查**严格弱于**计数检查，计数为 1 恰好是唯一能抓住「补丁丢掉 `new file mode` 段」的判据，而断言 1 在结构上对它视而不见。一个补丁若同时丢掉 new-file 段与对应的 `#include`，断言 1 静默、断言 2 也没有新增 include 需要解析，两条都不响，所以这一项必须保留为人工核对。「`^diff --git` 计数为 9」与「应用后 `MessageNumberTranslation.h` 落盘 184 行」两项这一步同样不检查，`PATCH APPLIED BUT HAS NO EFFECT` 的 grep 也只查 `translateOutgoingMessageName` 在 `Encoder.cpp` 里出现，不查定义几处、行数多少。三项核对都仍需人工重跑。
+第 7.4 节的三项手工核对里，「`^new file mode` 计数为 1」这一项**仍是手工核对，这一步不检查它**。第一条断言只枚举补丁声明了的那些路径并要求它们存在，没有任何比较计数的代码：这段步骤里 `new file mode` 只在 awk 程序里出现一次，没有 `wc -l`、`-eq` 之类的整数比较。所以声明 2 个新文件的补丁照样通过、打印 `declared new files present: <两个路径>`；而整段 `new file mode` 缺失的补丁（0 条声明）连 `declared new files present` 都不会打印，`if [ -n "$declared_new_files" ]` 直接跳过，退出 0。也就是说声明清单检查**严格弱于**计数检查，计数为 1 恰好是唯一能抓住「补丁丢掉 `new file mode` 段」的判据，而断言 1 在结构上对它视而不见。一个补丁若同时丢掉 new-file 段与对应的 `#include`，断言 1 静默、断言 2 也没有新增 include 需要解析，两条都不响，所以这一项必须保留为人工核对。「`^diff --git` 计数为 9」与「应用后 `MessageNumberTranslation.h` 落盘 209 行」两项这一步同样不检查，`PATCH APPLIED BUT HAS NO EFFECT` 的 grep 也只查 `translateOutgoingMessageName` 在 `Encoder.cpp` 里出现，不查定义几处、行数多少。三项核对都仍需人工重跑。
 
 三条断言覆盖的故障各不相同，一条也省不掉。`git apply` 的退出码说明 hunk 落到了目标行，不说明补丁声明的文件在磁盘上。第一条断言抓「声明了却没落盘」。实测它的触发条件是文件在检查之前又消失了：同一次循环里靠前的补丁删掉了靠后补丁声明的路径，或 `new file mode 120000` 的符号链接目标不存在（`test -f` 跟随链接，悬空链接读作不存在）。`git apply` 本身不会把声明过的普通文件写丢——拿一段路径与 `+++` 不一致的 `new file mode` 试过，`git apply` 直接拒绝，退出 128；用同一份补丁先建后删同名文件，退出 0 且文件留下。第二条断言抓「include 指向不存在的文件」，它是删掉 `MessageNumberTranslation.h` 整段后真正拦下故障的那一条。第三条断言抓「hunk 改对了行但没带来新代码」。三者都要等到编译才暴露就是几小时之后的事，所以都放在应用补丁这一步。
 
@@ -314,7 +314,7 @@ basename includes from another dir, NOT registered: 3
 
 626 那份的入方向未映射编号有 943 个，组成是 569 个只在 16.1 存在的编号加 374 个带 `#if` 的共享编号；出方向未映射名字 2377 个，是只在 626 存在的那批。生成器在同一次运行里报出这四个数：`gen-ipc-message-number-tables: 2616 shared, 569 only older, 2377 only newer, 943 unmapped incoming, 2377 unmapped outgoing`。
 
-**626 那份曾经错用 18.3.1 枚举生成。** 旧表是按「18.3.1 为较新一侧、16.1 为较旧一侧」生成的，而 626 比 18.3.1 新，626 侧的表必须以 626 枚举为准。旧表在 `Encoder.cpp` 里共引用 714 处 626 枚举没有的 `MessageName::` 名字，涉及 419 个名字（若把 `MessageName::Invalid` 这个哨兵也算进 4086 个消息名里则为 420 个）；714 处里有 560 处不带任何 `#if`。20261207 的 finding 记为 714 处 / 419 个名称 / 560 处无守卫，本轮复现的三个数完全一致。这 714 处正是 CI 49022491834 在 `MessageName::AuxiliaryProcess_PreferencesDidUpdate`、`DigitalCredentialsCoordinatorProxy_Cancel`、`GPUProcessProxy_SetHasAV1HardwareDecoder` 上报 `no member named ... in 'IPC::MessageName'` 的原因。
+**626 那份曾经错用 18.3.1 枚举生成。** 旧表是按「18.3.1 为较新一侧、16.1 为较旧一侧」生成的，而 626 比 18.3.1 新，626 侧的表必须以 626 枚举为准。旧表在 `Encoder.cpp` 里共引用 714 处 626 枚举没有的 `MessageName::` 名字，涉及 419 个名字（若把 `MessageName::Invalid` 这个哨兵也算进旧表所用的 18.3.1 那 4086 个消息名里则为 420 个）；714 处里有 560 处不带任何 `#if`。20261207 的 finding 记为 714 处 / 419 个名称 / 560 处无守卫，本轮复现的三个数完全一致。这 714 处正是 CI 49022491834 在 `MessageName::AuxiliaryProcess_PreferencesDidUpdate`、`DigitalCredentialsCoordinatorProxy_Cancel`、`GPUProcessProxy_SetHasAV1HardwareDecoder` 上报 `no member named ... in 'IPC::MessageName'` 的原因。
 
 十六位位图宽度的判断也相同：626 那份的注释写 16 字节，18.3.1 那份写 12 字节，两者都按「比本构建窄即为更早世代」判定，差别只是本构建自己的宽度，不是判据。
 
@@ -328,7 +328,7 @@ basename includes from another dir, NOT registered: 3
 
 两份文件都列全了九条共有路径，626 那份另加自己的 `XPCServiceEntryPoint.mm`，共十条。因为两条共有路径之外的那七条也只按各自树的行号定位，「另一棵树那份却在 `--check` 上通过」就是另一种失效：它会把这套按别的树行号写成的段落放进本次构建。工作流因此在 `git apply --check` 成功之后、真正应用之前再校验文件名与树形是否一致，不一致就报 `TRANSLATION PATCH FOR THE OTHER TREE SHAPE` 并退出 1。`git apply` 对整份补丁是原子的，任一 hunk 失配就不落任何改动，所以这个分支保护的是「树已经漂向另一种写法、错配文件仍能定位」这种残留情形，不是二次应用。而 `--check` 直接失败的错配文件走跳过分支，因为 16.x、17.x、18.0、18.1 这些两棵树都不属于的 ref 本来就该跳过。
 
-`scripts/check-translation-switch.py` 的默认输入因此是这两份文件。规则按文件成立：每份带置位调用的文件都要独立满足全部结构检查，任何一份违反就退出 1；两份都不带调用也退出 1；两份都干净则退出 0，因为它们是同一套约定的两种写法，任何一次构建只应用其中一份。`--patch` 仍可指定单个文件，重复指定即按顺序构成族。
+`scripts/check-translation-switch.py` 的默认输入因此是这两份文件。规则按文件成立：每份带置位调用的文件都要独立满足全部结构检查，任何一份违反就退出 1；两份都不带调用也退出 1；两份都干净则退出 0，因为它们是同一套约定的两种写法，任何一次构建只应用其中一份。rationale 也按文件成立：两侧共有的句子（16.1 tag 的身份与大小、`InitializeConnection` 在 16.1 的 2478、该编号在入方向表里的 `case`）挂在两份上，涉及新版一侧规模的句子各用自己那份的枚举——18.3.1 的 4086 个编号与 2911 条共享名，626 的 4993 个编号与 2616 条共享名。判据与「哪份是 626」同源：补丁自己定义了 `peerIsOlderGeneration()`、或用 `storageLengthInBytes()` 记下宽度的那份就是 626，两条都不带的那份是 18.3.1。`--patch` 仍可指定单个文件，重复指定即按顺序构成族。
 
 ### 4.3 落点选择：为什么是 Encoder.cpp 而不是 IPCUtilities.cpp
 
@@ -792,7 +792,7 @@ patches=25 applied=23 skipped=2 fail=0
 
 反序验证：先单独应用 `ios16-xpc-bootstrap-compat.patch`，再应用翻译补丁，两者都成功，`MessageNumberTranslation.h` 存在。
 
-**补丁完整性单独核。** `git apply` 的退出码只说明 hunk 都落了，不说明补丁把该建的文件都建了：新建文件的段在 `git diff` 输出里不出现（需要 `git add -N`），生成补丁时漏掉它，`git apply` 照样报成功。所以逐个核了三点：18.3.1 那份的 `^diff --git` 计数为 9、`^new file mode` 计数为 1，应用后 `Source/WebKit/Platform/IPC/MessageNumberTranslation.h` 落盘 184 行，`MessageName translateOutgoingMessageName` 与 `MessageName translateIncomingMessageName` 在 `Encoder.cpp` 里各命中 1 次定义。这三个数在 M85 之后重测过：M85 把 `XPCServiceEntryPoint.h` 与 `.mm` 两个段落移出翻译补丁，`^diff --git` 从 11 降到 9，落盘行数从 108 降到 105；`^new file mode` 与两个函数定义仍是原值。M91 重写了该文件开头的注释块，落盘行数变成 184，`^diff --git` 仍为 9、`^new file mode` 仍为 1。626 那份是完整补丁，`^diff --git` 为 10、`^new file mode` 为 1，多出的那段是它自己的 `XPCServiceEntryPoint.mm`（第 4.2.2 节）。两份文件的 `MessageNumberTranslation.h` 不是同一份：626 那份多 41 行，多出的是它自己的 `peerIsOlderGeneration()` 定义与 `#include <atomic>`，宽度注释也按各自树改写；两份的两段翻译表条数不同（第 4.2.2 节）。
+**补丁完整性单独核。** `git apply` 的退出码只说明 hunk 都落了，不说明补丁把该建的文件都建了：新建文件的段在 `git diff` 输出里不出现（需要 `git add -N`），生成补丁时漏掉它，`git apply` 照样报成功。所以逐个核了三点：18.3.1 那份的 `^diff --git` 计数为 9、`^new file mode` 计数为 1，应用后 `Source/WebKit/Platform/IPC/MessageNumberTranslation.h` 落盘 209 行，`MessageName translateOutgoingMessageName` 与 `MessageName translateIncomingMessageName` 在 `Encoder.cpp` 里各命中 1 次定义。这三个数在 M85 之后重测过：M85 把 `XPCServiceEntryPoint.h` 与 `.mm` 两个段落移出翻译补丁，`^diff --git` 从 11 降到 9，落盘行数从 108 降到 105；`^new file mode` 与两个函数定义仍是原值。M91 重写了该文件开头的注释块，落盘行数变成 184；此后几次注释修订（含把 rationale 按树拆开的那次）把它抬到 209，`^diff --git` 仍为 9、`^new file mode` 仍为 1。626 那份是完整补丁，`^diff --git` 为 10、`^new file mode` 为 1，多出的那段是它自己的 `XPCServiceEntryPoint.mm`（第 4.2.2 节）。两份文件的 `MessageNumberTranslation.h` 不是同一份：626 那份多 44 行，多出的是它自己的 `peerIsOlderGeneration()` 定义与 `#include <atomic>`，宽度注释也按各自树改写；两份的两段翻译表条数不同（第 4.2.2 节）。
 
 **包含项解析。** 把补丁改到的每个文件里的 `#include "..."` 与 `#import "..."` 逐个按文件名在 `Source/` 下找，以打补丁前的同一棵树为基线做差分，只统计「打补丁后新增的未解析项」。结果只有一条：`MessageNumberTranslation.h` 里的 `#include "MessageNames.h"`。它是构建产物不是源码树里的文件（`Source/WebKit/DerivedSources-output.xcfilelist` 里写作 `$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/MessageNames.h`），基线里 `Encoder.h` 与 `Decoder.h` 在同样的未解析状态下就已经包含它，所以这一条与既有代码同性质，不是本次改动引入的缺口。
 
