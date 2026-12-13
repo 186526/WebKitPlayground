@@ -375,6 +375,97 @@ class Verifier(unittest.TestCase):
         self.assertTrue(any("mov x0, 0xff; ret" in problem for problem in problems))
 
 
+class PlatformDetection(unittest.TestCase):
+    """ios_version() must not read a Mac's version as the version the device runs.
+
+    kern.osproductversion answers on macOS too, with the host's macOS version, so
+    asking that key alone names a dyldhook dylib from a version no device boots.
+    The device identifier is what separates the hosts, and each case below presents
+    one host's readings to the same call.
+    """
+
+    MAC = {"kern.osproductversion": "27.0", "hw.machine": "arm64", "hw.model": "Mac14,2"}
+    DEVICE = {"kern.osproductversion": "16.1", "hw.machine": "iPad14,4",
+              "hw.model": "iPad14,4"}
+
+    def reader(self, readings):
+        def read(name):
+            return readings.get(name)
+        return read
+
+    def test_a_mac_reading_is_not_a_device_reading(self):
+        """27.0 from a Mac14,2 would pick the iOS18+ dylib, which no device runs.
+
+        The version alone cannot tell the hosts apart; the identifier can, so the
+        macOS reading has to come back as no version at all rather than as (27, 0).
+        """
+        self.assertEqual(rebuild.ios_version(self.reader(self.MAC)), None)
+        self.assertEqual(rebuild.dyldhook_name(True, (27, 0)),
+                         "dyldhook_merge.arm64e.iOS18+.dylib")
+
+    def test_a_mac_reading_makes_the_run_refuse(self):
+        """The refusal names both readings, so a Mac is not reported as a device
+        whose key failed."""
+        message = rebuild.off_device_refusal(self.reader(self.MAC))
+        self.assertIn("kern.osproductversion reads 27.0", message)
+        self.assertIn("hw.machine reads arm64", message)
+        self.assertIn("hw.model reads Mac14,2", message)
+        self.assertIn("not an iOS device", message)
+
+    def test_every_mac_style_version_is_refused(self):
+        """A macOS release number below 16 would otherwise pick the iOS16-17 dylib
+        and pass silently, so the check cannot lean on the version's size."""
+        for product in ("12.6", "14.2", "15.7.1", "27.0"):
+            readings = {"kern.osproductversion": product, "hw.machine": "x86_64",
+                        "hw.model": "MacBookPro18,3"}
+            self.assertEqual(rebuild.ios_version(self.reader(readings)), None, product)
+
+    def test_each_ios_device_family_is_used(self):
+        for model, version, expected in (("iPad14,4", "16.1", (16, 1)),
+                                         ("iPhone15,2", "17.4", (17, 4)),
+                                         ("iPod9,1", "15.8", (15, 8))):
+            readings = {"kern.osproductversion": version, "hw.machine": model,
+                        "hw.model": model}
+            self.assertEqual(rebuild.ios_version(self.reader(readings)), expected, model)
+
+    def test_the_device_identifier_may_come_from_either_key(self):
+        """hw.model is a board name on some iOS builds, so the identifier has to
+        count when hw.machine carries it and hw.model does not. A Mac is refused by
+        the same rule from the other side: neither key names an iOS family there."""
+        readings = {"kern.osproductversion": "16.1", "hw.machine": "iPad14,4",
+                    "hw.model": "d79ap"}
+        self.assertEqual(rebuild.ios_version(self.reader(readings)), (16, 1))
+        readings = {"kern.osproductversion": "16.1", "hw.machine": "iPad14,4"}
+        self.assertEqual(rebuild.ios_version(self.reader(readings)), (16, 1))
+        readings = {"kern.osproductversion": "27.0", "hw.machine": "iPad14,4",
+                    "hw.model": "Mac14,2"}
+        self.assertEqual(rebuild.ios_version(self.reader(readings)), (27, 0))
+
+    def test_a_device_without_a_readable_version_still_refuses(self):
+        """The device-side guarantee: an iOS identifier alone is not a version."""
+        for product in (None, "", "not a version", "16"):
+            readings = {"kern.osproductversion": product, "hw.machine": "iPad14,4"}
+            self.assertEqual(rebuild.ios_version(self.reader(readings)), None, product)
+            message = rebuild.off_device_refusal(self.reader(readings))
+            self.assertIn("cannot read kern.osproductversion off the device", message)
+
+    def test_a_host_with_no_readings_refuses(self):
+        """libSystem is absent off Darwin, so every key reads as nothing."""
+        self.assertEqual(rebuild.ios_version(self.reader({})), None)
+        message = rebuild.off_device_refusal(self.reader({}))
+        self.assertIn("cannot read kern.osproductversion off the device", message)
+
+    def test_the_injected_reader_is_what_ios_version_consults(self):
+        asked = []
+
+        def read(name):
+            asked.append(name)
+            return self.DEVICE.get(name)
+
+        self.assertEqual(rebuild.ios_version(read), (16, 1))
+        self.assertEqual(asked, ["hw.machine", "kern.osproductversion"])
+
+
 class CommandLine(unittest.TestCase):
     """The contract the caller relies on: dry run by default, refusals explained."""
 
@@ -427,11 +518,64 @@ class CommandLine(unittest.TestCase):
         self.assertIn("getAMFI", result.stdout)
         self.assertIn("trust the new cdhash", result.stdout)
 
+    def invoke_with_readings(self, readings, *arguments):
+        """Run the script with libSystem replaced by `readings`.
+
+        The subprocess cannot be monkeypatched from here, so the stub imports the
+        script, sets its sysctl reader, and calls main() with the same arguments.
+        Both hosts are therefore exercised on this one, whichever it is.
+        """
+        stub = os.path.join(self.directory.name, "with-readings.py")
+        with open(stub, "w") as handle:
+            handle.write(
+                "import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('rebuild_gen_dyld', %r)\n"
+                "module = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(module)\n"
+                "readings = %r\n"
+                "module.sysctl_value = readings.get\n"
+                "sys.exit(module.main(sys.argv[1:]))\n" % (str(SCRIPT), readings))
+        command = [sys.executable, stub, "--basebin", self.basebin,
+                   "--work-dir", os.path.join(self.directory.name, "work")]
+        return subprocess.run(command + list(arguments),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True)
+
     def test_platform_is_not_guessed_off_a_device(self):
-        """Without --assume-ios the dylib choice has no honest answer off a device."""
+        """Without --assume-ios the dylib choice has no honest answer off a device.
+
+        This host is Linux in CI, where libSystem is absent and kern.osproductversion
+        cannot be read at all; a macOS host reads the key successfully, and the value
+        is that Mac's own macOS version, which is not an iOS version and names a
+        dylib the device does not run. Both hosts must reach the same refusal, so the
+        case pins the refusal's wording rather than which host it runs on, and the
+        two cases below present each host's readings explicitly.
+        """
         result = self.invoke(*(), assume_ios=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("kern.osproductversion", result.stdout)
+        self.assertNotIn("dyldhook_merge", result.stdout)
+
+    def test_a_mac_reading_refuses_instead_of_naming_a_dylib(self):
+        """The macOS CI failure, reproduced on any host: 27.0 from Mac14,2 used to
+        pick dyldhook_merge.arm64e.iOS18+.dylib, which the basebin does not hold."""
+        result = self.invoke_with_readings(
+            {"kern.osproductversion": "27.0", "hw.machine": "arm64",
+             "hw.model": "Mac14,2"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("kern.osproductversion reads 27.0", result.stdout)
+        self.assertIn("hw.model reads Mac14,2", result.stdout)
+        self.assertNotIn("iOS18+", result.stdout)
+        self.assertNotIn("dyldhook_merge", result.stdout)
+
+    def test_a_device_reading_still_picks_the_dylib_without_assume_ios(self):
+        """The device guarantee: a real reading alone must select the dylib."""
+        result = self.invoke_with_readings(
+            {"kern.osproductversion": "16.1", "hw.machine": "iPad14,4",
+             "hw.model": "iPad14,4"})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("dyldhook_merge.arm64e.iOS16-17.dylib", result.stdout)
+        self.assertIn("iOS 16.1", result.stdout)
 
     def test_refuses_a_basebin_without_a_version_file(self):
         os.unlink(os.path.join(self.basebin, ".version"))

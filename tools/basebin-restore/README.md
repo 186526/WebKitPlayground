@@ -27,6 +27,17 @@ Dry run is the default. `--apply` is the only way it writes anything.
 The version comes from `<basebin>/.version`, never from this repository. On the
 reference device it holds `3.0.13` with no trailing newline.
 
+Step 1 needs the running iOS version, and `kern.osproductversion` reports one on a
+Mac as well: it answers with the host's macOS version (`14.2`, `27.0`, …), which
+reads as a plausible iOS version and picks a dylib from a release the device does
+not run. The key therefore counts only when `hw.machine` or `hw.model` names an
+iPhone, iPad or iPod; `hw.machine` is the uname identifier on iOS (`iPad14,4`), and
+`hw.model` is the same identifier on most builds but a board name (`d79ap`) on
+some. On a Mac both keys name something outside those families — `arm64` or
+`x86_64`, and `Mac14,2` or a hypervisor's name — so the run refuses instead of
+naming a dylib. `ios_version()` and `off_device_refusal()` take the reader as an
+argument, which is how the suite presents a Mac's readings on any host.
+
 ## Usage
 
 On the device, as a user that can read the basebin tree:
@@ -51,7 +62,7 @@ On the device, as a user that can read the basebin tree:
 | `--signer` | first of four known paths | program standing in for `resign_file()` |
 | `--python` | `/var/jb/usr/bin/python3` | interpreter used for a `.py` signer |
 | `--force` | off | replace `--output` if it exists |
-| `--assume-ios` | off | rehearsal only: use this iOS version instead of `kern.osproductversion` |
+| `--assume-ios` | off | rehearsal only: use this iOS version instead of the one `kern.osproductversion` reports on a device |
 | `--skip-verify` | off | write the result even when verification finds problems, which are still printed; only for exercising a failure path in a test, never for a result you intend to install |
 
 Two sources share the status column. 2, 3 and 4 are the codes
@@ -354,7 +365,7 @@ copies in `/tmp/rs2/` with `/var/jb/basebin/gen/` untouched:
   the removal fails, the message names the file (`… was left behind: <reason>`)
   instead of promising a clean tree.
 
-**On this host**, `python3 test-rebuild-gen-dyld.py` runs 54 tests over synthetic
+**On this host**, `python3 test-rebuild-gen-dyld.py` runs 64 tests over synthetic
 Mach-O images: the reader (arm64e detection, `getAMFI` by symbol, fat refusal, and
 special slots counted before `hashOffset`), the dyldhook name for all six platform
 combinations, the verifier (one image per refusal), the output guard (an `--output`
@@ -371,8 +382,21 @@ directory that does not exist yet under an existing directory passes the dry run
 and is not created by it, an `--output` that is a directory is refused by both
 branches before any byte is written, a rename that fails removes the staging file
 it wrote and says so, and a directory at a write's name exits 5 instead of
-raising), and the CLI contract (dry run writes nothing, platform is not guessed off
-a device, a signer that is not there stops `--apply`).
+raising), the platform reading (a Mac's `27.0` from `Mac14,2` comes back as no
+version, every macOS release number is refused whatever its size, each iOS device
+family is accepted, the identifier counts from either `hw.machine` or `hw.model`,
+and a device whose `kern.osproductversion` cannot be read still refuses), and the
+CLI contract (dry run writes nothing, a Mac's readings refuse instead of naming a
+dylib, a device's readings pick the dylib without `--assume-ios`, a signer that is
+not there stops `--apply`).
+
+The platform cases run on any host because `ios_version()` and
+`off_device_refusal()` take the sysctl reader as an argument: one case presents the
+two keys a Mac reports, another the two an iPad reports, and neither needs the host
+the suite runs on. `test_platform_is_not_guessed_off_a_device` runs the script as
+installed, so on Linux it exercises the absent-libSystem path and on macOS the
+path a real reading takes; both must refuse with a message naming
+`kern.osproductversion`, which is what the case pins.
 
 **Not verified:** that the kernel admits a dyld whose cdhash was added through
 `jbctl trustcache add` rather than `DYLD_TRUSTCACHE_UUID`; and that the replaced
