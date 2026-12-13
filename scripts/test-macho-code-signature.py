@@ -3,14 +3,16 @@
 
 STEP 6 of package-webkit-device-deb.sh brackets the signing pass with `survey` and `compare`, so
 the readings are only worth something when the tool refuses the runs where it read nothing. Before
-this suite, three input shapes went through silently:
+this suite, four input shapes went through silently:
 
   `survey /nonexistent-xyz` walked an iterator with zero entries and exited 0 with no output, so a
   root spelled wrong was indistinguishable from a clean payload;
   `survey <empty dir>` did the same, which is the shape a signer that never touched the payload
   produces, and the run reported success having read no signature at all;
   `compare --before /nonexistent-xyz` raised FileNotFoundError from `open` instead of naming the
-  file it could not read.
+  file it could not read;
+  `compare --before <non-UTF-8 file>` raised UnicodeDecodeError, which is not an OSError, so the
+  first fix for the line above still let it reach the caller as a traceback with exit 1.
 
 Each case runs the real script in a subprocess, because the defect is in the exit path and an
 in-process import would not see it. Every fixture lives in a TemporaryDirectory, so nothing here
@@ -45,6 +47,10 @@ CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
 CSMAGIC_CODEDIRECTORY = 0xFADE0C02
 CODE_LIMIT = 48  # the header plus the one load command; the signature starts there
 PAGE_SIZE = 0x1000
+# Bytes that are not UTF-8. `readlines` raises `UnicodeDecodeError` on them rather than `OSError`,
+# which is a second way for the --before file to be unreadable and used to escape the exit code as
+# a traceback.
+NOT_UTF8 = b"\xff\xfe\x00bad"
 
 failures: list[str] = []
 
@@ -185,6 +191,30 @@ def case_missing_before_survey() -> None:
     check("compare with a missing --before file exits 2 naming it", problems, result.stderr)
 
 
+def case_before_survey_is_not_utf8() -> None:
+    """A --before file that is not UTF-8 must take the same exit as one that is missing.
+
+    `UnicodeDecodeError` is not an `OSError`, so a `except OSError` alone lets this shape reach
+    the caller as a traceback with exit 1 — the defect the checker exists to refuse.
+    """
+    with tempfile.TemporaryDirectory() as work:
+        root = write_tree(Path(work), {"payload/Image.dylib": build_macho(("code",))})
+        before = Path(work) / "before.bin"
+        before.write_bytes(NOT_UTF8)
+        result = run("compare", "--before", str(before), str(root / "payload"))
+    problems = []
+    if result.returncode != 2:
+        problems.append(f"exit {result.returncode}, expected 2")
+    if str(before) not in result.stderr:
+        problems.append("stderr does not name the unreadable file")
+    if "cannot read the before survey" not in result.stderr:
+        problems.append("stderr does not say which input it could not read")
+    if "Traceback" in result.stdout + result.stderr:
+        problems.append("a traceback replaced the message")
+    check("compare with a --before file that is not UTF-8 exits 2 naming it", problems,
+          result.stderr)
+
+
 def case_compare_missing_root() -> None:
     """The root guard answers compare's re-survey too, rather than reporting every image gone."""
     with tempfile.TemporaryDirectory() as work:
@@ -263,6 +293,30 @@ def case_compare_against_itself() -> None:
           result.stdout + result.stderr)
 
 
+def case_compare_keeps_empty_payload_semantics() -> None:
+    """Compare of an empty payload exits 0, which is the asymmetry the docstring states.
+
+    The survey side rejects an empty reading, so compare's zero-row payload can only follow a
+    survey that already passed; keeping its own semantics means an empty --before file and an
+    empty payload report no violation rather than a second, differently worded failure.
+    """
+    with tempfile.TemporaryDirectory() as work:
+        before = Path(work) / "before.txt"
+        before.write_text("", encoding="utf-8")
+        payload = Path(work) / "payload"
+        payload.mkdir()
+        result = run("compare", "--before", str(before), str(payload))
+    problems = []
+    if result.returncode != 0:
+        problems.append(f"exit {result.returncode}, expected 0: {result.stderr}")
+    if "violation:" in result.stderr:
+        problems.append("an empty payload was reported as a violation")
+    if "Traceback" in result.stdout + result.stderr:
+        problems.append("a traceback replaced the output")
+    check("compare over an empty payload keeps its own semantics and exits 0", problems,
+          result.stdout + result.stderr)
+
+
 def case_usage_exit() -> None:
     """The usage branch keeps exit 2, so a missing argument still reads as a usage error."""
     result = run("survey")
@@ -280,7 +334,9 @@ def main() -> int:
     case_empty_root()
     case_root_with_no_macho()
     case_missing_before_survey()
+    case_before_survey_is_not_utf8()
     case_compare_missing_root()
+    case_compare_keeps_empty_payload_semantics()
     case_survey_reads_a_signed_image()
     case_valid_seal_reads_valid()
     case_compare_against_itself()

@@ -14,12 +14,16 @@ Subcommands:
       when an image would ship with a seal that does not cover it, no seal at
       all, or a seal this run removed.
 
-Both subcommands exit 2 when there was nothing to read: survey names a root that
-is not a directory, or one under which no image carries a signature, and compare
-names a --before file it cannot open.  A survey that read no signature is not a
-pass, because STEP 6 of package-webkit-device-deb.sh brackets the signing pass
-with one, and an empty reading would otherwise report that payload clean without
-having looked at it.
+Survey exits 2 when its root is not a directory, or when no image under it
+carries a signature: a survey that read no signature is not a pass, because
+STEP 6 of package-webkit-device-deb.sh brackets the signing pass with one, and
+an empty reading would otherwise report that payload clean without having looked
+at it.  Compare exits 2 when it cannot read the --before file, as a missing file
+or as bytes that are not UTF-8.  It keeps its own empty-reading semantics for the
+payload side, which the survey before it has already rejected.
+
+Survey still ends in a traceback when a filename under the root cannot be
+encoded for stdout, which is a limitation of this tool rather than of the seal.
 
 What decides whether a shop image loads is not the signature shape.  Measured
 on the device 2026-11-25, all under `jbctl proc_set_debugged <pid>`:
@@ -366,9 +370,12 @@ def main(argv):
         try:
             with open(rest[1], "r", encoding="utf-8") as handle:
                 before_lines = handle.readlines()
-        except OSError as error:
+        except (OSError, UnicodeDecodeError) as error:
+            # A file that is not UTF-8 is a file this tool cannot read, so it takes the same exit
+            # as a missing one.  UnicodeDecodeError is not an OSError subclass.
+            reason = error.strerror if isinstance(error, OSError) else str(error)
             print(f"macho-code-signature.py: cannot read the before survey {rest[1]}: "
-                  f"{error.strerror or error}", file=sys.stderr)
+                  f"{reason or error}", file=sys.stderr)
             return 2
         try:
             violations, unchanged, resigned = compare(before_lines, rest[2])
