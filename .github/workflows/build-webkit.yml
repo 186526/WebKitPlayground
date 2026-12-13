@@ -3101,6 +3101,35 @@ jobs:
             args+=(--allowed-spi-legacy WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml)
           fi
           python3 scripts/check-cgalphagate-deployment-gates.py "${args[@]}"
+      - name: Refuse a registered-port patch that no longer matches its pins
+        run: |
+          set -euo pipefail
+          # patches/ios18-xpc-registered-port-ui.patch, ios18-xpc-registered-port-helper.patch and
+          # ios18-public-sdk-xpc-main.patch are the three patches that let a 16.1 UI process spawn
+          # the 18.3 helper through a registered Mach port. scripts/check-registered-port-spawn.py
+          # pins each one twice: a SHA-256 over the whole file, and the golden text of the regions
+          # that carry the contract (the registered-port spawn with its named-XPC fallback, the
+          # helper's slot adoption and run loop, and the named-listener arm).
+          #
+          # Why before the build and not after: commit f21c874 re-anchored four of these patches for
+          # the 626 tree and left the script alone, so all three digests and the UI launch anchor
+          # went stale. Nothing ran the script, so nothing noticed, and a run would have spent its
+          # hours building before any later step could have said the checker was red. The pins are
+          # repository text, so this step needs no WebKit checkout and no apply_patch condition: it
+          # reads patches/ as committed, which is exactly what the apply loop below will apply.
+          #
+          # Its own cases run here too. They mutate the patch text in memory and require each
+          # mutation to be rejected, so a checker that has stopped noticing a dropped
+          # markHelperDebuggable call, an uncancelled listener or a dispatch_main main loop fails
+          # this step instead of passing it.
+          python3 scripts/check-registered-port-spawn.py || {
+            echo "::error::a registered-port patch no longer matches the bytes and golden text"
+            echo "::error::pinned in scripts/check-registered-port-spawn.py. The failure above names"
+            echo "::error::the patch, the constant and the script to update. See"
+            echo "::error::docs/ios16-registered-port-spawn-gate.md for what each pin proves."
+            exit 1
+          }
+          python3 scripts/test-check-registered-port-spawn.py
 
       - name: Check the isInteractivelyResizing read keeps its capability test and polarity
         if: success()
