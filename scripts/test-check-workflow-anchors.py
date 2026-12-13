@@ -35,7 +35,15 @@ the scope it must not exceed:
                a passage rather than quoting it, and that is the shape most of docs/ takes. Both
                directions are pinned: the same wrong number fails under both shapes, a span off the
                first line fails, a path-like span is skipped, and a citation of a document docs/
-               does not hold fails rather than resolving to nothing.
+               does not hold fails rather than resolving to nothing;
+  workflows    a citation of a workflow the manifest does not describe is resolved against that
+               file, by its path from the root or by its bare file name: the range must exist and
+               open where its scope says, and the quoted span must appear somewhere in it, because
+               such a citation names a step or a line inside one. A range holding a ``^      - ``
+               boundary must open on one — that is what a deleted line above the step breaks — while
+               a run-block range only has to open on code, and a comment-only opening always fails.
+               An out-of-bounds bare-name citation fails naming the resolved path, and a citation
+               naming a workflow the checkout does not hold fails naming it.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -133,6 +141,96 @@ DOC_MISSING_BODY = """# 引用
 那一段的全文在 `docs/docline-absent.md:4`。
 """
 
+# A workflow the suite owns, so the numbers below are the fixture's and no edit to the real
+# basebin-build.yml moves them. Its shape is the real citation's: a step that opens on ``- name:``,
+# a shell block whose parts are separated by blank lines (10, 12, 20), and the two script invocations
+# five and fifteen lines below the step title. A range that opens on line 7 and runs to line 21 is
+# therefore the shape docs/ios16-patched-dyld-install-and-verify.md:272 cites, blank lines included.
+BASEBIN_WORKFLOW = ".github/workflows/basebin-build.yml"
+BASEBIN_WORKFLOW_BODY = """name: basebin build fixture
+on: [push]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Dump dyldhook symbols
+        run: |
+          set -euo pipefail
+
+          sh "$BASEDIR/dopamine-basebin/verify-dyldhook-merge.sh" BaseBin/dyldhook
+
+          missing=''
+          for sym in \\
+            '_ZNK5dyld413ProcessConfig9DyldCache17isOverridablePathEPKc' \\
+            '__fcntl'; do
+            n=$(llvm-nm "$input_dyld" | awk -v w="_$sym" '$NF == w { c++ } END { print c + 0 }')
+            [ "$n" -gt 0 ] || missing="$missing $sym"
+          done
+
+          sh "$BASEDIR/dopamine-basebin/verify-merged-dyld.sh" "$merger" "$input_dyld"
+"""
+
+# The sentence that cites it, in both spellings a document may use: the path from the repository
+# root, and the bare file name. The quoted span sits on line 11, four lines inside the range, so a
+# lookup that read only the range's first line would reject it.
+BASEBIN_DOC = "docs/basebin-citation-fixture.md"
+BASEBIN_CITATION = """# 引用
+
+CI 在 `.github/workflows/basebin-build.yml:7-21` 对构建出的 hook 跑 `verify-dyldhook-merge.sh`。
+"""
+
+BASEBIN_BARE_CITATION = """# 引用
+
+CI 在 `basebin-build.yml:7-21` 对构建出的 hook 跑 `verify-dyldhook-merge.sh`。
+"""
+
+BASEBIN_MISSING_DOC = """# 引用
+
+CI 在 `.github/workflows/basebin-absent.yml:7` 对构建出的 hook 跑 `verify-dyldhook-merge.sh`。
+"""
+
+# The drift shape. A blank line above the step is what a merge leaves behind, and deleting it slides
+# the whole step up by one: the range then opens on ``run: |`` while the next step's boundary moves
+# into it. The second step is what makes that detectable; with one step the boundary would simply fall
+# outside the range. Line 11 is a comment-only line, one above the code that follows it.
+DRIFT_WORKFLOW_BODY = """name: basebin drift fixture
+on: [push]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+
+      - name: Dump dyldhook symbols
+        run: |
+          set -euo pipefail
+          # verifies the hook merge
+          sh "$BASEDIR/dopamine-basebin/verify-dyldhook-merge.sh" BaseBin/dyldhook
+          for sym in \\
+            '_ZNK5dyld413ProcessConfig9DyldCache17isOverridablePathEPKc' \\
+            '__fcntl'; do
+            echo "$sym"
+          done
+
+      - name: Verify the shipped dylibs and the tar
+        run: echo verified
+"""
+
+DRIFT_DOC = "docs/basebin-drift-fixture.md"
+DRIFT_STEP_CITATION = """# 引用
+
+CI 在 `.github/workflows/basebin-build.yml:8-18` 对构建出的 hook 跑 `verify-dyldhook-merge.sh`。
+"""
+
+DRIFT_SPAN_CITATION = """# 引用
+
+CI 在 `.github/workflows/basebin-build.yml:13-15` 断言 `_ZNK5dyld413ProcessConfig9DyldCache17isOverridablePathEPKc`。
+"""
+
+DRIFT_COMMENT_CITATION = """# 引用
+
+CI 在 `.github/workflows/basebin-build.yml:11-12` 跑 `verify-dyldhook-merge.sh`。
+"""
+
 DOC_FIXTURES: dict[str, str] = {
     "span": DOC_SPAN_BODY,
     "span-range": DOC_SPAN_RANGE_BODY,
@@ -156,6 +254,41 @@ def doc_missing_fixture(root: Path) -> None:
     """The clean tree plus a document whose docs citation names a file docs/ does not hold."""
     copy_tree(root)
     (root / DOC_MISSING_DOC).write_text(DOC_MISSING_BODY, encoding="utf-8")
+
+
+def basebin_fixture(body: str):
+    """The clean tree plus a workflow and one document that cites it by path from the root."""
+
+    def seed(root: Path) -> None:
+        copy_tree(root)
+        (root / BASEBIN_WORKFLOW).write_text(BASEBIN_WORKFLOW_BODY, encoding="utf-8")
+        (root / BASEBIN_DOC).write_text(body, encoding="utf-8")
+
+    return seed
+
+
+def basebin_bare_fixture(root: Path) -> None:
+    """The clean tree plus the same workflow, cited by its bare file name."""
+    copy_tree(root)
+    (root / BASEBIN_WORKFLOW).write_text(BASEBIN_WORKFLOW_BODY, encoding="utf-8")
+    (root / BASEBIN_DOC).write_text(BASEBIN_BARE_CITATION, encoding="utf-8")
+
+
+def basebin_missing_fixture(root: Path) -> None:
+    """The clean tree plus a document that cites a workflow file the checkout does not hold."""
+    copy_tree(root)
+    (root / BASEBIN_DOC).write_text(BASEBIN_MISSING_DOC, encoding="utf-8")
+
+
+def drift_fixture(body: str):
+    """The clean tree plus the drift workflow and one document that cites it."""
+
+    def seed(root: Path) -> None:
+        copy_tree(root)
+        (root / BASEBIN_WORKFLOW).write_text(DRIFT_WORKFLOW_BODY, encoding="utf-8")
+        (root / DRIFT_DOC).write_text(body, encoding="utf-8")
+
+    return seed
 
 
 def copy_tree(root: Path) -> None:
@@ -868,6 +1001,132 @@ def main() -> int:
             1,
             ["cites docs/docline-absent.md:4", "there is no docs/docline-absent.md under docs/"],
         )
+
+    # A workflow the manifest does not describe is resolved against its own file. The cited range
+    # spans a whole shell step, blank lines included, and the span it quotes sits inside the block, so
+    # both the bounds and the blank-line rules have to hold without a first-line lookup being applied
+    # to a step. The bare-file-name spelling resolves to the same file, and a citation of a workflow
+    # the checkout does not hold is reported rather than skipped.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        basebin_fixture(BASEBIN_CITATION)(root)
+        check("a citation of another workflow that lands on its step passes", run(root), 0, "Result: PASS")
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        basebin_bare_fixture(root)
+        check("a citation of another workflow by bare file name passes", run(root), 0, "Result: PASS")
+
+    case(
+        "a citation of another workflow onto a blank line fails",
+        BASEBIN_DOC,
+        replace("basebin-build.yml:7-21`", "basebin-build.yml:12`"),
+        1,
+        [
+            "cites .github/workflows/basebin-build.yml:12",
+            ".github/workflows/basebin-build.yml:12; the range opens on a blank or comment-only line, "
+            "so the citation names no construct",
+            "Result: FAIL",
+        ],
+        seed=basebin_fixture(BASEBIN_CITATION),
+    )
+
+    case(
+        "a citation of another workflow past its end fails",
+        BASEBIN_DOC,
+        replace("basebin-build.yml:7-21`", "basebin-build.yml:7-99`"),
+        1,
+        [
+            "cites .github/workflows/basebin-build.yml:7-99",
+            ".github/workflows/basebin-build.yml has 21 lines, so the range is out of bounds",
+            "Result: FAIL",
+        ],
+        seed=basebin_fixture(BASEBIN_CITATION),
+    )
+
+    # The other direction: the same sentences are accepted above, so each failure below is the
+    # mutation's and not the fixture's. A span that is not in the step, or a range that opens on the
+    # step's last line and misses the script, fails on the construct lookup.
+    case(
+        "a citation of another workflow quoting a span the step lacks fails",
+        BASEBIN_DOC,
+        replace("跑 `verify-dyldhook-merge.sh`", "跑 `verify-other.sh`"),
+        1,
+        [
+            "cites .github/workflows/basebin-build.yml:7-21",
+            "no line of the cited range holds the code the sentence quotes (「verify-other.sh」)",
+        ],
+        seed=basebin_fixture(BASEBIN_CITATION),
+    )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        basebin_missing_fixture(root)
+        check(
+            "a citation naming a workflow the checkout does not hold fails",
+            run(root),
+            1,
+            [
+                "cites .github/workflows/basebin-absent.yml:7",
+                "this checkout holds no .github/workflows/basebin-absent.yml",
+            ],
+        )
+
+    # The opening-line rule, in all three shapes it decides. A range that holds a step boundary must
+    # open on one; a run-block range only has to open on code; a comment-only opening always fails.
+    # Each is pinned in both directions, so the rule cannot be reduced to "opening line is non-blank"
+    # without a case failing.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        drift_fixture(DRIFT_SPAN_CITATION)(root)
+        check("a run-block citation off a step boundary passes", run(root), 0, "Result: PASS")
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        drift_fixture(DRIFT_STEP_CITATION)(root)
+        check("a step citation that opens on its step passes", run(root), 0, "Result: PASS")
+        # Deleting the blank line above the step is the one-line shift: the range now opens on
+        # ``run: |`` and the next step's boundary moves inside it.
+        edit(root / BASEBIN_WORKFLOW, lambda text: text.replace("    steps:\n\n      - name", "    steps:\n      - name", 1))
+        check(
+            "a step citation whose step slid up by one line fails",
+            run(root),
+            1,
+            [
+                "cites .github/workflows/basebin-build.yml:8-18",
+                "the range holds a step boundary below its opening line, so a deleted line above it "
+                "moved the step up",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        drift_fixture(DRIFT_COMMENT_CITATION)(root)
+        check(
+            "a citation that opens on a comment-only line fails",
+            run(root),
+            1,
+            [
+                "cites .github/workflows/basebin-build.yml:11-12",
+                "the range opens on a blank or comment-only line, so the citation names no construct",
+            ],
+        )
+
+    # The bare file name goes through the same resolver, so an out-of-bounds number there must fail
+    # naming the resolved path. Without this case, deleting the bare branch of ``workflow_key`` leaves
+    # the suite green because nothing cites a bare name that has to fail.
+    case(
+        "a bare-name citation past the end of the workflow fails",
+        BASEBIN_DOC,
+        replace("`basebin-build.yml:7-21`", "`basebin-build.yml:7-99`"),
+        1,
+        [
+            "cites basebin-build.yml:7-99",
+            ".github/workflows/basebin-build.yml has 21 lines, so the range is out of bounds",
+            "Result: FAIL",
+        ],
+        seed=basebin_fixture(BASEBIN_BARE_CITATION),
+    )
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

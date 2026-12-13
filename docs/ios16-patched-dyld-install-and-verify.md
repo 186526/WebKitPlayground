@@ -269,7 +269,7 @@ WEBKIT_IMAGES=1
 
 装上 hook 之后，`Loader.cpp:558` 的 `originalPathIsOverridableInDyldCache` 变成真，`:565` 不再短路，`:623` 去 `stat()` 磁盘副本；缓存里已序列化的 PrebuiltLoader 走 `PrebuiltLoader::invalidateInIsolation`（`:630-655`）的另一条判定，由 `isAlwaysOverridablePath` 放行。这两处判定函数在本机 `gen/dyld` 里都是本地符号，四个调用点全是 `bl` 直调（`docs/dopamine-basebin-webkit-override.md` 第二节的「目标函数确实存在，且被直接调用」一小节，读的设备 `gen/dyld.orig`，本次读到同一份 `dyld.orig` 的 `sha256 7eb2e72f…`）。
 
-补丁本身在 `dopamine-basebin/0001-dyldhook-allow-framework-override.patch`，两个函数都是裸 `return true`。CI 在 `.github/workflows/basebin-build.yml:216-241` 对构建出的 hook 跑 `verify-dyldhook-merge.sh`，`:331` 断言 mangled 名字，`:344` 跑 `verify-merged-dyld.sh`。设备上 `basebin.tar` 里那份 hook 的 `dyldhook_merge.arm64e.iOS16-17.dylib` 是 75952 字节、判定 `1 1 1 1`，即已经带上两个新 hook。
+补丁本身在 `dopamine-basebin/0001-dyldhook-allow-framework-override.patch`，两个函数都是裸 `return true`。CI 在 `.github/workflows/basebin-build.yml:216-241` 对构建出的 hook 跑 `verify-dyldhook-merge.sh`，`.github/workflows/basebin-build.yml:377-379` 断言 mangled 名字 `_ZNK5dyld413ProcessConfig9DyldCache17isOverridablePathEPKc`，`.github/workflows/basebin-build.yml:391` 跑 `verify-merged-dyld.sh`。设备上 `basebin.tar` 里那份 hook 的 `dyldhook_merge.arm64e.iOS16-17.dylib` 是 75952 字节、判定 `1 1 1 1`，即已经带上两个新 hook。
 
 **本节写的是装之前的推演，装之后的结果见第四节。** 离线证据在当时指向「这条路是通的」：hook 产物在场、四个调用点可改、AMFI 已放行路径变量（`getAMFI` 被覆写成 `0xff`，本机 `gen/dyld` 的 `LC_UUID` 前缀是 `444F5041332E302E3133`，即 `DOPA3.0.13`）。当时缺的是一次安装与重启后的行为读数；设备在 2026-11-25 23:51–23:53 装上之后，4.2 节与 4.3 节都取得了通过态读数，这一推断得到确认。留这一节是为了保留「装之前根据什么判断值得装」，判断本身已由 4.2 的实测替换。
 

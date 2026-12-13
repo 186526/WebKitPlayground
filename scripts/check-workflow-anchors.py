@@ -23,16 +23,29 @@ For each manifest entry it checks three things:
     registration section only, not the rest of the document.
 
 Outside those sections a number is allowed, because the rest of a document may describe an earlier
-tip. Every full-path citation in docs/*.md of the form ``.github/workflows/build-webkit.yml:<N>`` is
-then checked against the workflow, every ``README.md:<N>`` citation against this checkout's README,
-and every ``docs/<file>.md:<N>`` citation against that document under docs/, by the same rule. Only
-those three forms are resolved: a bare ``:NNN`` elsewhere in a document, and a full-path citation
-outside docs/, are out of scope by design, because the first needs an antecedent the checker does not
-track and the second is another directory's own gate:
+tip. Every citation in docs/*.md of the form ``.github/workflows/<name>.yml:<N>`` or of the bare
+``<name>.yml:<N>`` that names one of those files is then checked against that workflow, every
+``README.md:<N>`` citation against this checkout's README, and every ``docs/<file>.md:<N>`` citation
+against that document under docs/. Only those forms are resolved: a bare ``:NNN`` with no file name,
+and a citation outside docs/, are out of scope by design, because the first needs an antecedent the
+checker does not track and the second is another directory's own gate.
 
   * the cited range lies inside the file and is not blank;
   * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,
     and at least one of those spans appears on the first line of the cited range.
+
+The first rule applies to every citable file. The second applies to a citation of the workflow the
+manifest describes and to one of the README. Both name a single construct, and the manifest pins the
+workflow construct by construct, so the first line of the range is the only line that can hold it. A
+document that cites another workflow by line names a step or a line inside one step's run block, and
+which one decides where the range has to open: a range that holds a ``^      - `` step boundary must
+open on one, because that is the line the step a sentence names starts on, and a range with no step
+boundary anywhere is a run-block citation whose opening has only to carry code. Either way the quoted
+span is looked for anywhere in the range, read on the code portion of each line, since code inside a
+``run:`` block sits many lines below the step that carries it. Blank lines inside such a range are
+ordinary — a shell step separates its blocks with them — and a blank or comment-only opening line
+always fails, since a citation that lands there names no construct. A citation of a workflow file the
+checkout does not hold fails naming that file.
 
 A citation of a workflow line or a README line names a construct, so a clause that carries no span
 fails: nothing ties the number to anything the checker can resolve. A docs cross-reference is
@@ -68,8 +81,8 @@ Usage:
   # exit 0: every cited construct resolves, every citation lands on the line it quotes, and every
   #         section is free of moving numbers
   # exit 1: a construct is gone or ambiguous, a section stopped citing it, a section quotes a line
-  #         number, a step position or a total, or a citation of the workflow, the README or another
-  #         document under docs/ points at a line that no longer holds the quoted construct
+  #         number, a step position or a total, or a citation of a workflow file, the README or
+  #         another document under docs/ points at a line that no longer holds the quoted construct
 """
 from __future__ import annotations
 
@@ -85,6 +98,10 @@ import yaml
 # time, so a number that an edit shifted fails at the citing sentence rather than going unnoticed.
 WORKFLOW_PATH = ".github/workflows/build-webkit.yml"
 README_PATH = "README.md"
+# A document may cite any workflow by its path from the repository root, so the prefix is what tells a
+# workflow citation apart from a docs one; the basename is the key under that prefix.
+WORKFLOW_PREFIX = ".github/workflows/"
+WORKFLOW_SUFFIX = ".yml"
 # A cross-reference between two documents carries the path from the repository root, so the same
 # spelling appears in the prose. Only the basename is used to find the file, under docs/.
 DOC_PREFIX = "docs/"
@@ -513,14 +530,16 @@ POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
 LINE_TOKEN = re.compile(r":\d+(?:-\d+)?(?![\d])")
 
 # A citation names a citable file and carries a line or a range. A bare ``:NNN`` needs an antecedent,
-# so only this form is resolved against the file. A docs cross-reference is written as
-# ``docs/<file>.md:<N>``; its basename is what locates the target under docs/. ``re.ASCII`` keeps the
-# lookbehind from treating a Han character as a word character: a citation written directly after one
-# is still a citation, and only an ASCII path character or letter continues the filename in front of
-# it. The lookbehind also rejects ``docs/a.md:12`` written after another path, so a citation embedded
-# in a longer path is not read as a cross-reference to docs/.
+# so only this form is resolved against the file. A workflow is cited either by its path from the
+# repository root or by its bare file name, whichever workflow it is; a docs cross-reference is
+# written as ``docs/<file>.md:<N>`` and its basename is what locates the target under docs/.
+# ``re.ASCII`` keeps the lookbehind from treating a Han character as a word character: a citation
+# written directly after one is still a citation, and only an ASCII path character or letter continues
+# the filename in front of it. The lookbehind also rejects ``docs/a.md:12`` written after another path,
+# so a citation embedded in a longer path is not read as a cross-reference to docs/, and it stops the
+# bare alternative from matching the ``basebin-build.yml`` inside ``.github/workflows/basebin-build.yml``.
 CITATION = re.compile(
-    r"(?<![\w./-])(\.github/workflows/build-webkit\.yml|README\.md|docs/[A-Za-z0-9._-]+\.md)"
+    r"(?<![\w./-])((?:\.github/workflows/)?[A-Za-z0-9._-]+\.yml|README\.md|docs/[A-Za-z0-9._-]+\.md)"
     r":(\d+)(?:-(\d+))?",
     re.ASCII,
 )
@@ -546,6 +565,10 @@ SPAN_WRAPPERS = "\"'“”‘’「」『』"
 # The title the line scanner gives a step that opens with neither ``name`` nor ``uses``. It cannot
 # collide with a registered title, because ``check_step`` compares titles exactly.
 UNNAMED_STEP = "(unnamed step)"
+
+# The line that opens a step. The scanner and the citation rule read the same expression, so a rule
+# that says "a range holding a step must open on one" cannot drift from the steps the scanner sees.
+STEP_BOUNDARY = re.compile(r"^      - ")
 
 
 def read_documents(repo_root: Path) -> dict[str, list[str]]:
@@ -630,12 +653,33 @@ def workflow_steps(lines: list[str]) -> list[tuple[int, str]]:
     """
     steps: list[tuple[int, str]] = []
     for number, line in enumerate(lines, 1):
-        match = re.match(r"^      - (.*)$", line)
-        if not match:
+        boundary = STEP_BOUNDARY.match(line)
+        if not boundary:
             continue
-        title = re.match(r"^(?:name|uses):\s*(.*)$", match.group(1))
+        title = re.match(r"^(?:name|uses):\s*(.*)$", line[boundary.end():])
         steps.append((number, title.group(1).strip() if title else UNNAMED_STEP))
     return steps
+
+
+def step_block_problem(cited: list[str]) -> str | None:
+    """Why a non-manifest workflow citation does not open where its own scope says it should.
+
+    A range that holds a step boundary is a citation of steps, and it has to open on one: the step a
+    sentence names sits on the line its ``- name:`` opens, so a range that opens on ``run: |`` while a
+    step boundary sits further down is what a deleted line above the step leaves behind. A range with
+    no step boundary anywhere cites code inside one run block, which opens wherever that code lives, so
+    its opening line only has to carry code. A comment-only opening always fails: a citation that lands
+    on the prose above the code names nothing.
+    """
+    opening = cited[0]
+    if any(STEP_BOUNDARY.match(line) for line in cited) and not STEP_BOUNDARY.match(opening):
+        return (
+            "the range holds a step boundary below its opening line, so a deleted line above it "
+            "moved the step up"
+        )
+    if not code_of(opening).strip():
+        return "the range opens on a blank or comment-only line, so the citation names no construct"
+    return None
 
 
 def workflow_size(workflow_path: Path) -> tuple[int, int]:
@@ -920,13 +964,43 @@ def cited_anchor(name: str, cited: list[str], spans: list[str]) -> bool:
     A workflow line is read on its code portion, so a comment above or beside the construct does not
     satisfy the lookup. A document line is read whole, because markdown has no trailing-comment rule.
     """
-    head = code_of(cited[0]) if name == WORKFLOW_PATH else cited[0]
+    head = code_of(cited[0]) if name.startswith(WORKFLOW_PREFIX) else cited[0]
     head = re.sub(r"\s+", " ", head)
     if head.lstrip().startswith("|"):
         cells = head.lstrip().split("|")
         if len(cells) > 2 and PATCH_CELL.fullmatch(cells[1].strip()):
             return bool(spans) and spans[0] == cells[1].strip().strip("`")
     return any(span in head for span in spans)
+
+
+def cited_in_step(cited: list[str], spans: list[str]) -> bool:
+    """Whether any code line of a cited step block holds what the citing clause quotes.
+
+    A document that cites a workflow it does not otherwise describe names a step rather than one line
+    of it: the hook is built, merged and asserted inside a single ``run:`` block, and the sentence
+    points at the block by the construct it carries wherever that construct sits inside it. Each line
+    is read on its code portion, so a comment inside the block cannot satisfy the lookup.
+    """
+    return any(
+        any(span in re.sub(r"\s+", " ", code_of(line)) for span in spans)
+        for line in cited
+    )
+
+
+def workflow_key(name: str, targets: dict[str, list[str]]) -> str | None:
+    """The workflow a citation names, or None when ``name`` does not name one.
+
+    A workflow is written either as a path from the repository root or as its bare file name. The bare
+    form is ambiguous on the page — ``UnifiedWebPreferences.yaml`` is a source-tree config file as
+    easily as a workflow — so it names a workflow only when the checkout the scan reads holds one under
+    .github/workflows/. The path form carries no such ambiguity: a citation of
+    ``.github/workflows/<name>.yml`` names that workflow whether or not it exists, which is why a
+    missing one is reported rather than skipped over.
+    """
+    if name.startswith(WORKFLOW_PREFIX):
+        return name
+    key = WORKFLOW_PREFIX + name
+    return key if key in targets else None
 
 
 def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str]]) -> list[str]:
@@ -938,11 +1012,27 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
     The text is looked up on the range's first line, since that is where the construct a sentence
     names — a row's patch or an entry's link — actually sits.
 
-    The lookup applies to a workflow and a README citation always, because such a citation names a
-    construct and a clause that quotes nothing is not tied to anything. A docs cross-reference is
-    read the same way once its clause carries a span; a clause that quotes nothing is accepted on
-    the bounds and blank-line checks alone, since cross-referencing prose points at a passage rather
-    than quoting it.
+    That first-line lookup applies to a citation of the workflow the manifest describes and to one of
+    the README, because such a citation names one construct. A citation of any other workflow file
+    names either a step or a line inside a step's run block, and which one decides where the range has
+    to open, so the rule is stated on the step boundary ``workflow_steps`` already knows:
+
+      * a range that contains a ``^      - `` line is a step citation, and it must open on one. This is
+        what fails when an edit deletes the line above the step: the range then opens on ``run: |`` and
+        its own steps slide one line up, so the title the sentence points at is no longer the line the
+        range opens on, while the step boundary is still inside it;
+      * a range with no step boundary anywhere is a run-block citation and opens wherever the code it
+        quotes lives, so any non-blank, non-comment opening line is accepted.
+
+    In both cases the quoted span is looked for across the range on the code portion of each line,
+    rather than on the opening line alone: code inside a ``run:`` block sits many lines below the step
+    that carries it. Blank lines inside such a range are ordinary — a shell step separates its blocks
+    with them, and ``:216-241`` of basebin-build.yml has two — and a comment-only opening line always
+    fails, since a citation that lands on prose above the code names nothing.
+
+    A docs cross-reference is read the first-line way once its clause carries a span; a clause that
+    quotes nothing is accepted on the bounds and blank-line checks alone, since cross-referencing prose
+    points at a passage rather than quoting it.
 
     ``targets`` maps each citable file to its lines. Each citation is read with the prose between it
     and its neighbours, so two citations in one clause cannot satisfy each other's lookup; a sentence
@@ -955,27 +1045,53 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
             citations = list(CITATION.finditer(text))
             for match in citations:
                 name = match.group(1)
-                target = targets.get(name)
+                key = workflow_key(name, targets)
+                if key is None:
+                    if name.endswith(".yml"):
+                        # A yaml file this checkout does not hold as a workflow is a citation of some
+                        # other tree's file, which no gate here can resolve.
+                        continue
+                    key = name
+                target = targets.get(key)
                 first = int(match.group(2))
                 last = int(match.group(3) or first)
                 where = f"{doc}:{line_of_offset(offsets, match.start())} cites {match.group(0)}"
                 if target is None:
-                    failures.append(f"{where}; there is no {name} under docs/, so the citation names no file")
+                    if key.startswith(WORKFLOW_PREFIX):
+                        failures.append(
+                            f"{where}; this checkout holds no {key}, so the citation names no workflow"
+                        )
+                    else:
+                        failures.append(
+                            f"{where}; there is no {key} under docs/, so the citation names no file"
+                        )
                     continue
                 if first < 1 or last > len(target):
                     failures.append(
-                        f"{where}; {name} has {len(target)} lines, so the range is out of bounds"
+                        f"{where}; {key} has {len(target)} lines, so the range is out of bounds"
                     )
                     continue
                 cited = target[first - 1 : last]
-                if any(not cited_line.strip() for cited_line in cited):
+                other_workflow = key.startswith(WORKFLOW_PREFIX) and key != WORKFLOW_PATH
+                if other_workflow:
+                    problem = step_block_problem(cited)
+                    if problem is not None:
+                        failures.append(f"{where}; {problem}")
+                        continue
+                elif any(not cited_line.strip() for cited_line in cited):
                     failures.append(f"{where}; at least one line in the range is blank")
                     continue
                 spans = code_spans(citation_segment(text, match, citations))
-                if not spans and name.startswith(DOC_PREFIX):
+                if not spans and key.startswith(DOC_PREFIX):
                     continue
-                if not cited_anchor(name, cited, spans):
-                    quoted = ", ".join(f"「{span}」" for span in spans) or "no code span"
+                quoted = ", ".join(f"「{span}」" for span in spans) or "no code span"
+                if other_workflow:
+                    if not cited_in_step(cited, spans):
+                        failures.append(
+                            f"{where}; no line of the cited range holds the code the sentence quotes "
+                            f"({quoted})"
+                        )
+                elif not cited_anchor(key, cited, spans):
                     failures.append(
                         f"{where}; the first line of the cited range does not hold the code the "
                         f"sentence quotes ({quoted})"
@@ -986,11 +1102,15 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
 def read_targets(repo_root: Path, workflow_path: Path) -> dict[str, list[str]]:
     """The files a document may cite by line, keyed by the citation's own spelling.
 
-    The workflow and the README are keyed by the literal path the prose writes. A docs
-    cross-reference is keyed by the same spelling the prose uses and resolved by its basename under
-    docs/, which is the directory ``read_citation_documents`` reads: a spelling that resolves to no
-    file there cannot be a citation of anything this checkout holds, and the miss is reported rather
-    than skipped.
+    The workflow the sections describe and the README are keyed by the literal path the prose writes.
+    Every other workflow under .github/workflows/ is keyed by its own path and read once, cited or
+    not: a document that cites two lines of one workflow must not reopen it, and a renamed file
+    surfaces as a citation of a missing file rather than as a load.
+
+    A docs cross-reference is keyed by the same spelling the prose uses and resolved by its basename
+    under docs/, which is the directory ``read_citation_documents`` reads: a spelling that resolves to
+    no file there cannot be a citation of anything this checkout holds, and the miss is reported
+    rather than skipped.
 
     A missing README is an error rather than a skip: the document that cites it would otherwise pass
     because the citation resolved to nothing.
@@ -1002,6 +1122,10 @@ def read_targets(repo_root: Path, workflow_path: Path) -> dict[str, list[str]]:
         WORKFLOW_PATH: workflow_path.read_text(encoding="utf-8").splitlines(),
         README_PATH: readme_path.read_text(encoding="utf-8").splitlines(),
     }
+    for path in sorted((repo_root / WORKFLOW_PREFIX).glob(f"*{WORKFLOW_SUFFIX}")):
+        key = WORKFLOW_PREFIX + path.name
+        if key not in targets:
+            targets[key] = path.read_text(encoding="utf-8").splitlines()
     for path in sorted((repo_root / DOC_PREFIX).glob(f"*{DOC_SUFFIX}")):
         targets[DOC_PREFIX + path.name] = path.read_text(encoding="utf-8").splitlines()
     return targets
