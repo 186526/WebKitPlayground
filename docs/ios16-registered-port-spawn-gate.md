@@ -132,8 +132,8 @@ pinned 与 actual 两个值、以及脚本绝对路径。按提示改常量并�
 
 ## 6. 工作流位置与本地命令
 
-`Refuse a registered-port patch that no longer matches its pins` 紧跟 `Check both secure coding macros follow their deployment-target clauses`，
-在 `Configure embedded development` 与 `Build` 之前，是 checker 组的最后一步。它不读 WebKit 工作树，只读仓库里的 `patches/`，
+`Refuse a registered-port patch that no longer matches its pins` 排在 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets`
+之后、`Configure embedded development` 之前。它不读 WebKit 工作树，只读仓库里的 `patches/`，
 所以不带 `apply_patch` 条件：补丁漂移是仓库自身的事实，跳过补丁的构建也要能发现它。
 
 本地复现：
@@ -149,7 +149,7 @@ python3 scripts/test-check-registered-port-spawn.py
 
 已验证：三张补丁的当前哈希与常量一致；`python3 scripts/check-registered-port-spawn.py` 返回 0，23 条回归用例全部被拒绝；
 `python3 scripts/test-check-registered-port-spawn.py` 返回 0，15 条用例全部通过；工作流 YAML 可被 `yaml.safe_load` 解析，
-该步骤排在最后一道 checker 门禁 `Check both secure coding macros follow their deployment-target clauses` 之后，
+该步骤排在 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets` 之后、
 `Configure embedded development` 与 `Build` 之前。
 
 未验证：区间检查不证明补丁在 626 树或 18.3.1 树上打过之后能编译；不证明 registered-port 启动在 16.1 设备上成功；
