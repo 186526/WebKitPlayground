@@ -165,6 +165,18 @@ jobs:
           llvm_nm="$(xcrun --find llvm-nm)"
           toolchain_bin="$(dirname "$llvm_nm")"
           export PATH="${toolchain_bin}:${coreutils_gnubin}:${PATH}"
+          # scripts/check-workflow-anchors.py imports yaml at module level, and neither macos-15
+          # nor xcode-27 is documented to ship PyYAML, so the suite would fail on a bare image.
+          # Probe first, so a runner that carries it pays nothing; otherwise install into a
+          # throwaway venv, which needs no sudo and leaves the image's python3 untouched.
+          # `pip install --user` is not an option: Homebrew Python is externally managed.
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            suite_venv="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/suite-venv"
+            python3 -m venv "${suite_venv}"
+            "${suite_venv}/bin/python3" -m pip install --quiet --disable-pip-version-check PyYAML
+            export PATH="${suite_venv}/bin:${PATH}"
+          fi
+          python3 -c "import yaml; print('PyYAML', yaml.__version__, 'from', yaml.__file__)"
           ran=0
           for suite in "${suites[@]}"; do
             case " $skipped " in
