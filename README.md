@@ -353,12 +353,12 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   window scene geometry reads are unreachable from the 16.1 build`, `Check the scroll indicator color
   sends are behind a capability test`, `Check the Liquid Glass scroll-pocket API is behind a 26.0
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
-  UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the UI glass effect
-  macro is off below an iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS
-  17.5`, `Check the CoreGraphics macros are off at an iOS 16 deployment target`, `Check the
-  CoreGraphics SPI names are gated in the legacy allowlists`, `Check both secure coding macros
-  follow their deployment-target clauses`, `Check the NSURL encoding initializer is unreachable
-  from the 16.1 build`, then `Assert iOS 16.1 deployment gates` over the built images.
+  UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the NSURL encoding
+  initializer is unreachable from the 16.1 build`, `Check the UI glass effect macro is off below an
+  iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the
+  CoreGraphics macros are off at an iOS 16 deployment target`, `Check the CoreGraphics SPI names are
+  gated in the legacy allowlists`, `Check both secure coding macros follow their deployment-target
+  clauses`, then `Assert iOS 16.1 deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
