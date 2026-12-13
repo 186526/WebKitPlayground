@@ -253,6 +253,51 @@ def case_missing_file() -> None:
     print("PASS a missing file fails instead of skipping")
 
 
+def case_unreadable_file() -> None:
+    """A file that exists and cannot be opened must answer 1 with the diagnostic, not a traceback.
+
+    The workflow's precheck loop now separates exit 1 from exit 3, so exit 1 is what stops the run;
+    a traceback would also exit 1 through the uncaught exception, but it would replace the one-line
+    message with a Python stack the log reader cannot match. The mode-000 file is the measured shape:
+    on the runner the tree belongs to the build user, so a permission bit is the way a source file
+    becomes unreadable.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "NetworkSessionCocoa.mm"
+        path.write_text(UNPATCHED, encoding="utf-8")
+        path.chmod(0o000)
+        try:
+            try:
+                path.open("rb").close()
+            except OSError:
+                pass
+            else:
+                # A uid that bypasses the permission bits (root on a container runner) cannot
+                # produce the case, and asserting on it would fail for the environment rather than
+                # for the checker.
+                print("SKIP an unreadable file: this uid reads through mode 000")
+                return
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--needs-guard", "--source", str(path)],
+                capture_output=True, text=True,
+            )
+        finally:
+            path.chmod(0o644)
+    combined = result.stdout + result.stderr
+    problems = []
+    if result.returncode != 1:
+        problems.append(f"exit {result.returncode}, expected 1")
+    if "Traceback" in combined:
+        problems.append("a traceback replaced the diagnostic")
+    if "cannot read" not in combined or "permission denied" not in combined.lower():
+        problems.append("the one-line read diagnostic is missing")
+    if problems:
+        failures.append(f"an unreadable file must fail with a diagnostic: {', '.join(problems)}"
+                        f"\n{combined}")
+        return
+    print("PASS an unreadable file fails with a diagnostic instead of a traceback")
+
+
 def main() -> int:
     try:
         patched = apply_patch(UNPATCHED)
@@ -422,6 +467,7 @@ def main() -> int:
          "void elsewhere(NSURLSessionConfiguration *c\n" + UNPATCHED, 0, "NEEDS GUARD:", "--needs-guard")
 
     case_missing_file()
+    case_unreadable_file()
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
