@@ -358,21 +358,22 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
   UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the NSURL encoding
   initializer is unreachable from the 16.1 build`, `Check the UI glass effect macro is off below an
-  iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the
-  CoreGraphics macros are off at an iOS 16 deployment target`, `Check the CoreGraphics SPI names are
-  gated in the legacy allowlists`, `Check both secure coding macros follow their deployment-target
-  clauses`, `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment
-  targets`, then `Assert iOS 16.1 deployment gates` over the built images.
+  iOS 26 deployment target`, `Check the AVAudioApplication API is behind a 17.0 iOS deployment target`,
+  `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the CoreGraphics macros are off at an
+  iOS 16 deployment target`, `Check the CoreGraphics SPI names are gated in the legacy allowlists`,
+  `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
+  CoreText and IOSurface switches are behind their deployment targets`, then `Assert iOS 16.1
+  deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 61 files: 59 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 62 files: 60 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 38 patches for the runtime differences a 16.1 UI process causes. The two message-number
+`ios16-*` — 39 patches for the runtime differences a 16.1 UI process causes. The two message-number
 translation files share one row because one file serves each tree shape:
 
 | Patch | Fault it prevents |
@@ -474,7 +475,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 46 records, grouped by what they answer.
+`docs/` holds 47 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -548,7 +549,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (17):
+Building (18):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
