@@ -281,8 +281,16 @@ esac
 say "Depends: $depends"
 
 say "== 10. 脱敏检查 =="
+# 退出码 1 是有命中，2 是检查本身没跑起来（根路径不存在或一个文件也没扫到）。两者都停
+# 构建，分开报是为了让人知道该清内容还是该修调用。
+scan_status=0
 python3 "$HERE/scan-secrets.py" "$HERE" "$REPO/pages" \
-  "$REPO/docs/webkit-override.md" "$REPO/docs/webkit-override-agent.md"
+  "$REPO/docs/webkit-override.md" "$REPO/docs/webkit-override-agent.md" || scan_status=$?
+case "$scan_status" in
+  0) ;;
+  1) die "脱敏检查命中，包没有建" ;;
+  *) die "脱敏检查没有跑起来（退出码 $scan_status），包没有建" ;;
+esac
 
 say ""
 say "包：$DEB"
