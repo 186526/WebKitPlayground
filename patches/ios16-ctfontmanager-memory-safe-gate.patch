@@ -1,0 +1,74 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..9325c13 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1369,7 +1369,20 @@
+ #define HAVE_HEIC 1
+ #endif
+ 
+-#if PLATFORM(COCOA)
++/* 626 opens this macro for every Cocoa port with no deployment-target test. A probe of the 16.1
++   device reports CTFontManagerCreateMemorySafeFontDescriptorFromData absent from CoreText while
++   the positive control CTFontManagerCreateFontDescriptorFromData is present. WebKitLibraries/SDKs
++   carries the paired private symbol only from iphoneos26.0-additions: iphoneos18.0-additions
++   exports _FPFontCopyPostScriptName, _FPFontCopySFNTData and _FPFontCreateFontsFromData, and
++   iphoneos26.0-additions adds _FPFontCreateMemorySafeFontsFromData, so the symbol arrived in
++   (18.0, 26.0] and 26.0 is the earliest version this tree can evidence. No upstream commit
++   records the introduction version. */
++#if !defined(HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA) \
++    && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(VISION) && __VISION_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 260000))
+ #define HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA 1
+ #endif
+ 
+diff --git a/Source/WebCore/Configurations/AllowedSPI-legacy.toml b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+index 8479510..3435486 100644
+--- a/Source/WebCore/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+@@ -586,7 +586,6 @@ symbols = [
+     "CTFontGetVerticalGlyphsForCharacters",
+     "CTFontIsAppleColorEmoji",
+     "CTFontIsSystemUIFont",
+-    "CTFontManagerCreateMemorySafeFontDescriptorFromData",
+     "CTFontShapeGlyphs",
+     "CTLineCreateWithUniCharProvider",
+     "CTParagraphStyleSetCompositionLanguage",
+@@ -894,3 +893,18 @@ symbols = [
+     "vk_cgImageRemoveBackgroundWithDownsizing",
+     "CFStringGetRangeOfCharacterClusterAtIndex",
+ ]
++
++[[legacy]]
++# CTFontManagerCreateMemorySafeFontDescriptorFromData has no upstream commit that records its
++# introduction version. The 16.1 device reports the symbol absent, and WebKitLibraries/SDKs carries
++# the paired private symbol _FPFontCreateMemorySafeFontsFromData only from
++# iphoneos26.0-additions, which places the pair in (18.0, 26.0], so the earliest version this tree
++# can evidence is 26.0. Both uses sit inside their own
++# #if HAVE(CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA) arm, which this patch raises to a
++# deployment-target test: the private FPFontCreateMemorySafeFontsFromData at
++# FontCustomPlatformDataCoreText.cpp:112 and CTFontManagerCreateMemorySafeFontDescriptorFromData at
++# :141.
++requires = [ "HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA" ]
++symbols = [
++    "CTFontManagerCreateMemorySafeFontDescriptorFromData",
++]
+diff --git a/Source/WebCore/Configurations/AllowedSPI.toml b/Source/WebCore/Configurations/AllowedSPI.toml
+index 2ec059e..03cbe40 100644
+--- a/Source/WebCore/Configurations/AllowedSPI.toml
++++ b/Source/WebCore/Configurations/AllowedSPI.toml
+@@ -115,6 +115,12 @@ symbols = [
+ ]
+ 
+ [[temporary-usage]]
++# FPFontCreateMemorySafeFontsFromData is the private pairing of
++# CTFontManagerCreateMemorySafeFontDescriptorFromData, and it appears in WebKitLibraries/SDKs only
++# from iphoneos26.0-additions. This name has one call site, FontCustomPlatformDataCoreText.cpp:112;
++# its public pair is called at :141, and each sits in its own
++# #if HAVE(CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA) arm.
++requires = [ "HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA" ]
+ request = "rdar://161402565"
+ cleanup = "rdar://161402756"
+ symbols = [

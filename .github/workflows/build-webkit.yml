@@ -644,6 +644,7 @@ jobs:
           ref_needs_coregraphics_spi_allowlist=0
           ref_needs_secure_coding_gates=0
           ref_needs_nsurl_encoding_gate=0
+          ref_needs_cgalphagate_gates=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1288,6 +1289,56 @@ jobs:
               exit 1
             fi
           fi
+
+          # The three patches ios16-cg-path-continuous-rounded-rect-gate.patch,
+          # ios16-ctfontmanager-memory-safe-gate.patch and
+          # ios16-iosurface-alpha-channel-mode-gate.patch close the same window for three more
+          # 626 macros:
+          #
+          #   PlatformHave.h:1695-1697  HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT
+          #   PlatformHave.h:1372-1374  HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA
+          #   PlatformHave.h:390-392    HAVE_IOSURFACE_ALPHA_CHANNEL_MODE
+          #
+          # Each is written as a bare PLATFORM(COCOA) test, so a 16.1 deployment target compiles
+          # the reference in. One probe of an iPad14,4 on 16.1 (Darwin 22.1.0) reported
+          # CGPathAddContinuousRoundedRect, CTFontManagerCreateMemorySafeFontDescriptorFromData
+          # and all three kIOSurfaceAlphaChannelMode constants absent, while the positive controls
+          # CGPathAddRoundedRect, CTFontManagerCreateFontDescriptorFromData and
+          # kIOSurfacePixelFormat in the same run were present. The thresholds differ because the
+          # evidence does: 18.0 comes from upstream 52716b6f551e, and the other two are 26.0
+          # because no upstream commit records their version.
+          #
+          # The allowlists matter as much as the header. AllowedSPI-legacy.toml lists the CG and CT
+          # names inside blocks with hundreds of other names and AllowedSPI.toml lists the three
+          # alpha constants with no condition, and the audit would report every one of them as an
+          # unused allowed symbol once the references preprocess out. Each patch splits the name
+          # into its own block with requires = [ "HAVE_X" ].
+          #
+          # The flag is the checker's --needs-gate answer: 0 when any of the three still needs its
+          # patch, 3 when all three already answer the way the table asks, 1 when the checker cannot
+          # read the tree. 18.3.1 defines none of the three macros and has no AllowedSPI*.toml, so it
+          # answers 3 and the three patches skip there.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            cgalphagate_status=0
+            cgalphagate_args=(
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+              --source-root WebKit/Source
+            )
+            if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI.toml ]; then
+              cgalphagate_args+=(--allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml)
+            fi
+            if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]; then
+              cgalphagate_args+=(--allowed-spi-legacy WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml)
+            fi
+            python3 scripts/check-cgalphagate-deployment-gates.py --needs-gate \
+              "${cgalphagate_args[@]}" || cgalphagate_status=$?
+            if [ "$cgalphagate_status" = 0 ]; then
+              ref_needs_cgalphagate_gates=1
+            elif [ "$cgalphagate_status" != 3 ]; then
+              echo "::error::check-cgalphagate-deployment-gates.py cannot decide for ${WEBKIT_REF}: exit ${cgalphagate_status}"
+              exit 1
+            fi
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -1374,6 +1425,7 @@ jobs:
           echo "the CoreGraphics SPI allowlist patch is required in ${WEBKIT_REF}: ${ref_needs_coregraphics_spi_allowlist}"
           echo "the secure coding deployment gate patches are required in ${WEBKIT_REF}: ${ref_needs_secure_coding_gates}"
           echo "the NSURL encoding initializer gate patch is required in ${WEBKIT_REF}: ${ref_needs_nsurl_encoding_gate}"
+          echo "the CoreGraphics, CoreText and IOSurface alpha gates are required in ${WEBKIT_REF}: ${ref_needs_cgalphagate_gates}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1851,6 +1903,20 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-cg-path-continuous-rounded-rect-gate.patch|ios16-ctfontmanager-memory-safe-gate.patch|ios16-iosurface-alpha-channel-mode-gate.patch)
+                  # One flag covers the three files because the checker answers one question about
+                  # all three: 0 when any of the macros, consumers or allowlist blocks still wants
+                  # its patch. A ref with no such macro (18.3.1) answers 3 and a skip is correct
+                  # there. A ref that still carries an open macro but whose PlatformHave.h or
+                  # allowlist no longer matches the hunks would fail 90 minutes into the build, so
+                  # it stops here instead.
+                  if [ "$ref_needs_cgalphagate_gates" != 1 ]; then
+                    echo "${WEBKIT_REF} has no CoreGraphics, CoreText or IOSurface deployment-target test to add: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 webkit_iOS_16.*)
                   # These two are the tag-specific worktree dumps: they record a whole worktree
                   # against one tag and match no other, so a skip is the designed outcome.
@@ -2148,6 +2214,32 @@ jobs:
               fi
             fi
           done
+          # The three CG/CT/IOSurface patches share one checker, which reads all three gates at
+          # once, so the proof runs here rather than inside the loop: a patch applied alone would
+          # see the other two still unpatched. When none of the three applied there is nothing to
+          # prove; when one did, the plain run over the patched tree requires each deployment-target
+          # case, every consumer inside its macro and each allowlist group in a block of its own
+          # with the matching requires clause.
+          cgalphagate_applied=0
+          for p in $applied_patches; do
+            case "$(basename "$p")" in
+              ios16-cg-path-continuous-rounded-rect-gate.patch|\
+              ios16-ctfontmanager-memory-safe-gate.patch|\
+              ios16-iosurface-alpha-channel-mode-gate.patch)
+                cgalphagate_applied=1
+                ;;
+            esac
+          done
+          if [ "$cgalphagate_applied" = 1 ]; then
+            if ! python3 scripts/check-cgalphagate-deployment-gates.py \
+                --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                --source-root WebKit/Source \
+                --allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml \
+                --allowed-spi-legacy WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml; then
+              echo "PATCH APPLIED BUT HAS NO EFFECT: the CG/CT/IOSurface deployment-target gates"
+              exit 1
+            fi
+          fi
           # git apply does not resolve includes, so a patch whose new header is on disk but whose
           # #include names a different file still applies and still passes every check above. The
           # compile is the first thing that objects, and it happens after the build has spent its
@@ -2725,6 +2817,37 @@ jobs:
           # unpatched tree.
           python3 scripts/check-secure-coding-deployment-gates.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+
+      - name: Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-cg-path-continuous-rounded-rect-gate.patch,
+          # ios16-ctfontmanager-memory-safe-gate.patch and
+          # ios16-iosurface-alpha-channel-mode-gate.patch are what keep a 16.1 build from importing
+          # CGPathAddContinuousRoundedRect, CTFontManagerCreateMemorySafeFontDescriptorFromData,
+          # FPFontCreateMemorySafeFontsFromData and the three kIOSurfaceAlphaChannelMode constants.
+          # One probe of an iPad14,4 on 16.1 reported every one of those names absent from the
+          # framework that would export it while CGPathAddRoundedRect,
+          # CTFontManagerCreateFontDescriptorFromData and kIOSurfacePixelFormat were present in the
+          # same run.
+          #
+          # This step runs whatever apply_patch says, because the run that skips the patches is the
+          # run that needs the answer most. When the tree defines none of the three macros (18.3.1)
+          # the checker prints SKIP and answers 0; when it defines one of them without a
+          # deployment-target test, or a reference sits outside the macro, or an allowlist block that
+          # lists the name lacks the matching requires clause, it answers 1.
+          args=(
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+            --source-root WebKit/Source
+          )
+          if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI.toml ]; then
+            args+=(--allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml)
+          fi
+          if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]; then
+            args+=(--allowed-spi-legacy WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml)
+          fi
+          python3 scripts/check-cgalphagate-deployment-gates.py "${args[@]}"
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true

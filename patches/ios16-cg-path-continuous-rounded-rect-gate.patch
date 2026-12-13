@@ -1,0 +1,59 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..119d808 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1692,7 +1692,17 @@
+ #define HAVE_X25519_ZERO_CHECKS 1
+ #endif
+ 
+-#if !defined(HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT) && PLATFORM(COCOA)
++/* 626 opens this macro for every Cocoa port with no deployment-target test, so a 16.1 build
++   imports CGPathAddContinuousRoundedRect. A probe of the 16.1 device reports the symbol absent
++   from CoreGraphics while the positive control CGPathAddRoundedRect is present. Upstream
++   52716b6f551e (bug 288127) states the same answer: iOS and macCatalyst 18.0, macOS 15, visionOS 2,
++   watchOS 11, tvOS 18. */
++#if !defined(HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT) \
++    && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 150000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000) \
++    || (PLATFORM(VISION) && __VISION_OS_VERSION_MIN_REQUIRED >= 20000) \
++    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 110000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 180000))
+ #define HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT 1
+ #endif
+ 
+diff --git a/Source/WebCore/Configurations/AllowedSPI-legacy.toml b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+index 8479510..a94695b 100644
+--- a/Source/WebCore/Configurations/AllowedSPI-legacy.toml
++++ b/Source/WebCore/Configurations/AllowedSPI-legacy.toml
+@@ -95,7 +95,6 @@ selectors = [
+ symbols = [
+     "CAIOSurfaceReloadColorAttributes",
+     "CGIOSurfaceContextInvalidateSurface",
+-    "CGPathAddContinuousRoundedRect",
+     "kCAFilterColorBlendMode",
+     "kCAFilterHueBlendMode",
+     "kCAFilterLuminosityBlendMode",
+@@ -103,6 +102,23 @@ symbols = [
+     "kCVPixelBufferPreferRealTimeCacheModeIfEveryoneDoesKey",
+ ]
+ 
++[[legacy]]
++# CGPathAddContinuousRoundedRect is iOS 18.0 / macOS 15 / visionOS 2 / watchOS 11 / tvOS 18. Its
++# only two uses sit inside #if HAVE(CG_PATH_CONTINUOUS_ROUNDED_RECT): the declaration at
++# CoreGraphicsSPI.h:512, which emits no symbol on its own, and the call at PathCG.cpp:245, which is
++# what makes WebCore import the name. This patch raises the macro to a deployment-target test on
++# those versions, so at a 16.1 deployment target the call preprocesses out and no compiled unit
++# imports the symbol; an unconditional entry would then be reported as
++# "allowed symbol ... is not used".
++# sdkdb.py materialises a requires clause into condition_chain and _query_allowed_imports keeps a
++# row only when allow_found > 0, so the entry stops reaching the unused-name report instead. The
++# clause is requires, not requires-os, because the audit reads HAVE_* from the -D arguments that
++# generate-platform-args writes into platform-enabled-swift-args.<arch>.resp.
++requires = [ "HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT" ]
++symbols = [
++    "CGPathAddContinuousRoundedRect",
++]
++
+ [[legacy]]
+ selectors = [
+     # In cross-platform cocoa code, but dead-stripped unless ENABLE_WEBXR is active.
