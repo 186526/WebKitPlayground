@@ -275,21 +275,22 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 ## 10. README 与索引
 
-`README.md:354` 说 `patches/` 有 41 个文件（39 张增量补丁加 2 份 worktree dump），`:358` 说 `ios16-*` 有 18 个，这两行与本文所在的树一致：
+`README.md:420` 说 `patches/` 有 62 个文件（60 张增量补丁加 2 份 worktree dump），`README.md:424` 说 `ios16-*` 有 39 个，这两个数与本文所在的树一致：
 
 ```bash
-cd /home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-74
-git ls-tree --name-only HEAD patches/ | wc -l                 # 41
-git ls-tree --name-only HEAD patches/ | grep -c ios16-        # 18
-git ls-tree --name-only HEAD patches/ | grep -c worktree      # 2
+cd <仓库根>
+git ls-tree --name-only HEAD patches/ | wc -l                                # 62
+git ls-tree --name-only HEAD patches/ | grep '\.patch$' | grep -vc worktree   # 60
+git ls-tree --name-only HEAD patches/ | grep -c worktree                     # 2
+git ls-tree --name-only HEAD patches/ | grep -c ios16-                       # 39
 ```
 
-本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 已由另一条提交写进 `patches/`，计数里已经包含它；本分支只增加 `README.md` 的一行表格与本文，不新增补丁文件。相对本分支的起点，多出来的那一个文件是 `patches/ios16-avsamplebuffer-video-renderer-gate.patch`，它由 main 上的合并 `b85f7d7` 带入（该文件由 `6e29e1c` 新增，M72 的 `ec354b1` 负责在 workflow 里按名注册它），所以合入 main 后两个计数从 40 与 17 变成 41 与 18。`:376` 在 `ios16-vector-data-private-callers` 之后按字母序插入本补丁的一行。
+本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 计入上面 `patches/` 的三个计数。它在补丁表里的那一行是 `README.md:464`，按字母序排在 `ios16-vector-data-private-callers` 与 `ios16-xpc-bootstrap-compat` 之间。
 
-`docs/` 索引那行在 M74 时写 `docs/ holds 34 records`，与当时磁盘上的 34 个 `.md` 一致；此后每新增一篇文档，这个数字与该文档所在的分组条目数一起增长。本次改动把四个此前未登记的文件补进了 `Building (5)` 这一组：`ios16-cm-tagged-buffer-group-gates.md`、`ios16-vector-data-private-data.md`、`ios16-avsamplebuffer-video-renderer-gate.md` 与本文。校验脚本按 `README.md` 里声明的数字、各分组条目数、链接条数三处核对：
+`docs/` 索引那行的声明在 `README.md:531`，写的是 `docs/` holds 51 records；本文在索引里的条目是 `README.md:638-640`。下面这段按声明数字、磁盘上的文件数与索引里的链接条数三处核对：
 
 ```bash
-cd /home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-74
+cd <仓库根>
 python3 - <<'PY'
 import re, os
 text = open('README.md', encoding='utf-8').read()
@@ -302,4 +303,4 @@ print("extra", sorted(set(linked) - set(on_disk)))
 PY
 ```
 
-读数是 `declared 34 on_disk 34 linked 34`，缺失与多余两组都是空列表。
+读数是 `declared 51 on_disk 51 linked 51`，缺失与多余两组都是空列表。
