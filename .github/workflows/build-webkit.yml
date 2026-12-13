@@ -131,9 +131,10 @@ jobs:
             fi
           done
           # Sorted, because glob order is the directory's and a stable log makes a failing suite
-          # easy to find. nullglob makes a zero-match expansion empty rather than the literal
-          # pattern, so a tree with no suite reaches the counter guard below instead of running
-          # python3 on a file name that still contains the asterisk.
+          # easy to find. nullglob is what keeps that sort from receiving the literal
+          # scripts/test-*.py as if it were a suite name when nothing matches. The guard that
+          # actually fires is the ran -eq 0 test after the loop, which catches a tree whose every
+          # match is on the skip list.
           shopt -s nullglob
           suites=(scripts/test-*.py)
           shopt -u nullglob
