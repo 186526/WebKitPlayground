@@ -18,6 +18,7 @@ Usage: python3 scripts/test-scan-secrets.py
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -134,6 +135,60 @@ def main() -> int:
         result = run(*[str(clean / tree) for tree in COVERED_ROOTS])
         check("a clean tree over the four roots passes and reports four files",
               result.returncode == 0 and "4 个文件" in result.stdout,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+        # A call that cannot actually check anything must fail, not report a clean pass. The four
+        # roots make these reachable: a renamed or missing docs/ used to scan nothing and exit 0.
+        missing = root / "does-not-exist"
+        result = run(str(missing))
+        check("a root that does not exist exits 2 and names the path",
+              result.returncode == 2 and str(missing) in result.stderr,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+        result = run("--help")
+        check("a root that is an option exits 2",
+              result.returncode == 2 and "--help" in result.stderr,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+        empty = root / "empty"
+        empty.mkdir()
+        result = run(str(empty))
+        check("a root with zero files exits 2 and prints the per-root reading",
+              result.returncode == 2
+              and "一个文件也没有扫到" in result.stderr
+              and str(empty) in result.stderr,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+        fifo = root / "fifo"
+        os.mkfifo(fifo)
+        result = run(str(fifo))
+        check("a root that is neither a directory nor a regular file exits 2",
+              result.returncode == 2 and str(fifo) in result.stderr,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+        result = run()
+        check("a call with no roots exits 2", result.returncode == 2,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+        # The zero-file failure prints one reading per root, and the pass line does too; a root
+        # that silently contributed nothing would still show as 0 here.
+        partial = root / "partial"
+        for tree in ("packaging", "docs"):
+            (partial / tree).mkdir(parents=True)
+            (partial / tree / "clean.md").write_text(CLEAN_LINES, encoding="utf-8")
+        result = run(str(partial / "packaging"), str(partial / "docs"))
+        check("the per-root breakdown names every root with its own count",
+              result.returncode == 0
+              and f"{partial / 'packaging'} 1" in result.stdout
+              and f"{partial / 'docs'} 1" in result.stdout,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+
+        # A file root is part of the contract, because the earlier root list passed two documents.
+        single = root / "single.md"
+        single.write_text(OFFENDING_LINE, encoding="utf-8")
+        result = run(str(single))
+        check("a file passed as the root is scanned",
+              covers_tree(result, single),
               f"exit {result.returncode}\n{result.stdout}{result.stderr}")
 
         # The real checkout, over the same roots the build script passes. This is what the
