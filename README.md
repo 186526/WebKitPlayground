@@ -368,6 +368,13 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
+`scripts/check-workflow-anchors.py` reads this file rather than a WebKit tree. It holds the line
+anchors the eleven registration sections of `docs/` cite and fails when an anchor no longer lands on
+the construct it names, when a section quotes a step or `run:` block count other than the file's 49
+and 44, or when a section gains a line anchor the manifest does not list. Run it after any edit to
+`build-webkit.yml`; a rewritten workflow moves every anchor below the edit, and the documents measure
+line numbers that only this checker keeps honest.
+
 ## Patches
 
 `patches/` holds 62 files: 60 incremental patches against a WebKit checkout and 2 worktree dumps. Each

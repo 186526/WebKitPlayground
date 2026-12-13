@@ -142,11 +142,11 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 读数是 `626 rc=0` 与 `183 rc=1`。`183` 侧的输出是 `错误：打补丁失败：Source/WebCore/platform/graphics/cocoa/WebMAudioUtilitiesCocoa.mm:394`。两条命令的 `git status --porcelain | wc -l` 随后都是 0，`--check` 不落盘。
 
-这里 `--unidiff-zero` 与工作流的应用命令（`.github/workflows/build-webkit.yml:1220` 的 `git -C WebKit apply --unidiff-zero -v`）保持一致。这条补丁不依赖该参数：去掉之后 626 树仍得 0、18.3.1 树仍得 1。区分两棵树的来源是 hunk 的长度。
+这里 `--unidiff-zero` 与工作流的应用命令（`.github/workflows/build-webkit.yml:1875` 的 `git -C WebKit apply --unidiff-zero -v`）保持一致。这条补丁不依赖该参数：去掉之后 626 树仍得 0、18.3.1 树仍得 1。区分两棵树的来源是 hunk 的长度。
 
 ## 7. 工作流的两个判定条件与各树的答案
 
-`.github/workflows/build-webkit.yml:882-888` 的 `ref_needs_vector_data_gates` 要求两个条件同时成立：
+`.github/workflows/build-webkit.yml:1029-1035` 的 `ref_needs_vector_data_gates` 要求两个条件同时成立：
 
 ```bash
 if grep -qF 'magicCookie.data()' \
@@ -171,7 +171,7 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && \
 
 读数为 `626 rc=0`、`183 rc=1`：626 树需要补丁，18.3.1 树跳过。两个条件都不看 ref 名，所以一个 tag 和一个 sha 对同一个问题给出同一个答案。
 
-flag 为 1 而 `git apply --check` 失败时，`ios16-vector-data-private-callers.patch` 的 case 臂（同一文件 `:1100-1115`）打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`；flag 为 0 时打印 `<ref> does not write a Vector through the private data()` 并跳过。run `48931727125` 里这条补丁没有出现在应用日志中，因为那次运行用的提交 `2c78fb2bd` 早于本补丁进入 `patches/`，这正是该 run 报出这个错误的原因。`ios16-platform-have-deployment-gates.patch` 在同一 run 里正常应用：`== patches/ios16-platform-have-deployment-gates.patch`、`APPLIED:` 与 flag `1` 这三行分别在该 run 的 GitHub Actions job log 第 1700、1710、1546 行，那份日志覆盖 `Fetch, patch, build` 各步；第 1 节引用的 `build.log` 只含 `Build` 这一步，两处行号不能混用。
+flag 为 1 而 `git apply --check` 失败时，`ios16-vector-data-private-callers.patch` 的 case 臂（同一文件 `:1615-1630`）打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`；flag 为 0 时打印 `<ref> does not write a Vector through the private data()` 并跳过。run `48931727125` 里这条补丁没有出现在应用日志中，因为那次运行用的提交 `2c78fb2bd` 早于本补丁进入 `patches/`，这正是该 run 报出这个错误的原因。`ios16-platform-have-deployment-gates.patch` 在同一 run 里正常应用：`== patches/ios16-platform-have-deployment-gates.patch`、`APPLIED:` 与 flag `1` 这三行分别在该 run 的 GitHub Actions job log 第 1700、1710、1546 行，那份日志覆盖 `Fetch, patch, build` 各步；第 1 节引用的 `build.log` 只含 `Build` 这一步，两处行号不能混用。
 
 ## 8. 全树扫描：16.1 下只有 `:397` 一处是活的
 
