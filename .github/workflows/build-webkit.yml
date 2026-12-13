@@ -639,6 +639,7 @@ jobs:
           ref_needs_uikit_scrollbar_color_gate=0
           ref_needs_content_swipe_gesture_recognizer_gate=0
           ref_needs_ui_glass_effect_gate=0
+          ref_needs_uitouch_rollangle_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1168,6 +1169,29 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-uitouch-rollangle-deployment-gate.patch adds an iOS 17.5 clause to
+          # HAVE_UITOUCH_ROLLANGLE, which 626 keys on the platform alone. At a 16.1 deployment
+          # target the unpatched block compiles `return touch.rollAngle;` at
+          # WKTouchEventsGestureRecognizer.mm:241 into the UI process, and -[UITouch rollAngle] is
+          # iOS 17.5 (UIKitCore.partial.sdkdb records it as introduced 17.5; the same macro also
+          # guards the ExposeRollAngleAsTwistEnabled preference at
+          # UnifiedWebPreferences.yaml:2154). The decision is the checker's, not a grep for the
+          # macro name: it preprocesses the block for each iOS and macCatalyst deployment target,
+          # so a ref that already keys the macro on a version answers 3 and is skipped, and a ref
+          # that never defines the macro (18.3.1, which has neither the macro nor a rollAngle
+          # reference) answers 3 as well. Exit 1 means the block could not be read, which must stop
+          # the run here instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            rollangle_status=0
+            python3 scripts/check-uitouch-rollangle-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || rollangle_status=$?
+            if [ "$rollangle_status" = 0 ]; then
+              ref_needs_uitouch_rollangle_gate=1
+            elif [ "$rollangle_status" != 3 ]; then
+              echo "::error::the UITouch rollAngle gate check could not read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-uitouch-rollangle-deployment-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -1249,6 +1273,7 @@ jobs:
           echo "the UIScrollView scrollbar colour SPI deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_uikit_scrollbar_color_gate}"
           echo "the content swipe gesture recognizer gate patch is required in ${WEBKIT_REF}: ${ref_needs_content_swipe_gesture_recognizer_gate}"
           echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
+          echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1624,6 +1649,20 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-uitouch-rollangle-deployment-gate.patch)
+                  # A ref whose HAVE_UITOUCH_ROLLANGLE block names the platform alone needs this
+                  # patch: at a 16.1 deployment target the read at
+                  # WKTouchEventsGestureRecognizer.mm:241 compiles in and sends -rollAngle to a
+                  # UITouch that does not implement it. 18.3.1 has neither the macro nor a
+                  # rollAngle reference, so it answers 3 and a skip there is correct. A ref whose
+                  # block was already gated also answers 3; the patched-file check below is what
+                  # proves the edit landed.
+                  if [ "$ref_needs_uitouch_rollangle_gate" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} has no ungated UITouch rollAngle read: $p"
+                  ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
@@ -1785,6 +1824,19 @@ jobs:
             # checker against the patched file is the proof it landed.
             if [ "$(basename "$p")" = ios16-advanced-privacy-protections-deployment-gate.patch ]; then
               if ! python3 scripts/check-advanced-privacy-protections-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The rollAngle gate has the same failure shape, and its precheck cannot rule it out
+            # either: a ref whose block was rewritten without a version clause reads as "nothing to
+            # gate" in neither direction, so the plain run against the patched file is the proof it
+            # landed. It requires every iOS and macCatalyst deployment target below 17.5 to evaluate
+            # the macro to 0, which a patch that applied to the wrong lines or landed without the
+            # clause cannot satisfy.
+            if [ "$(basename "$p")" = ios16-uitouch-rollangle-deployment-gate.patch ]; then
+              if ! python3 scripts/check-uitouch-rollangle-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
@@ -2337,6 +2389,30 @@ jobs:
           python3 scripts/check-ui-glass-effect-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
+
+      - name: Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-uitouch-rollangle-deployment-gate.patch is what keeps
+          # HAVE(UITOUCH_ROLLANGLE) off at a 16.1 deployment target. The 626 tree defines it for
+          # every PLATFORM(IOS), PLATFORM(MACCATALYST) and PLATFORM(VISION) build, so the read at
+          # WKTouchEventsGestureRecognizer.mm:241 -- `return touch.rollAngle;` inside
+          # rollAngleOrDefault -- compiles into the UI process. -[UITouch rollAngle] is iOS 17.5:
+          # UIKitCore.partial.sdkdb records the UITouch property as introduced 17.5, and the 16.1
+          # device probe lists 89 UITouch instance methods with neither rollAngle nor setRollAngle:
+          # among them. The same macro guards the ExposeRollAngleAsTwistEnabled preference at
+          # UnifiedWebPreferences.yaml:2154, so turning the macro off removes the setting too, which
+          # is the wanted shape: on 16.1 the setting could not do anything.
+          #
+          # This gate is a preprocessor macro, not an SPI-audit allowlist: the compiler reads
+          # PlatformHave.h directly, the workflow passes no -DHAVE_UITOUCH_ROLLANGLE, and nothing
+          # outside the preprocessor interprets the value. So the block is the only switch, and the
+          # exit code of the apply loop's --needs-gate cannot say the patch had an effect. This step
+          # runs whenever apply_patch is true, including a run whose apply loop skipped the patch,
+          # because that run skips the post-apply check too.
+          python3 scripts/check-uitouch-rollangle-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true

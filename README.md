@@ -354,18 +354,18 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   sends are behind a capability test`, `Check the Liquid Glass scroll-pocket API is behind a 26.0
   deployment target`, `Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0`, `Check the
   UIScrollView scrollbar colour SPI is behind a 26.0 deployment target`, `Check the UI glass effect
-  macro is off below an iOS 26 deployment target`, then
-  `Assert iOS 16.1 deployment gates` over the built images.
+  macro is off below an iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS
+  17.5`, then `Assert iOS 16.1 deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 50 files: 48 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 51 files: 49 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 26 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 27 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -391,6 +391,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-ui-window-scene-geometry-coordinate-space-gate` | puts an `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000` clause on `HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE`, so a 16.1 build takes the `#elif PLATFORM(IOS) || PLATFORM(MACCATALYST)` arm and records `CGSizeZero` instead of sending `coordinateSpace`, which neither `UIWindowSceneGeometry` nor `UIScene` implements on 16.1; it also adds a `respondsToSelector:` test in front of the `isInteractivelyResizing` read at `WKWebViewIOS.mm:1247`, which 16.1 does not implement either |
 | `ios16-uikit-scrollbar-color-spi-deployment-gate` | restores the deployment-target term upstream wrote for `HAVE_UIKIT_SCROLLBAR_COLOR_SPI` and the 626 tree dropped: the block is `b98f504bcb`'s three arms with the `260000` terms `2726e5dbb0` deleted alongside its 26.2 deployment floor, so at 16.1 all fourteen lines across the five UIKit sites compile out, including the six reads of the two indicator-colour getters that no runtime test covers; the same patch also gives the `ScrollingTreeScrollingNodeDelegateIOS.mm` sends the `respondsToSelector:` test `WKWebViewIOS.mm` already carries, inside the exception block that site already had, while `WKWebViewIOS.mm` keeps the test alone because an exception block in `-_updateScrollViewForTransaction:` would swallow unrelated failures |
 | `ios16-uiscrollview-scroll-indicator-color-guard` | wraps the four `-_setHorizontal/VerticalScrollIndicatorColor:` sends in `WKWebViewIOS.mm` behind one `respondsToSelector:` test on both setters; the 16.1 `UIScrollView` implements neither, and the block is not inside `BEGIN_BLOCK_OBJC_EXCEPTIONS`, so an ungated send throws uncaught |
+| `ios16-uitouch-rollangle-deployment-gate` | adds an iOS 17.5 clause to `HAVE_UITOUCH_ROLLANGLE`, which 626 keys on the platform alone; `-[UITouch rollAngle]` is 17.5 (`UIKitCore.partial.sdkdb` records the `UITouch` property as introduced `17.5`, and the 16.1 device lists 89 instance methods without `rollAngle` or `setRollAngle:`), so at a 16.1 target the unguarded block compiles `return touch.rollAngle;` at `WKTouchEventsGestureRecognizer.mm:241` into the UI process; the same macro also guards the `ExposeRollAngleAsTwistEnabled` preference at `UnifiedWebPreferences.yaml:2154`, so one macro edit removes the read and the setting together |
 | `ios16-vector-data-private-callers` | rewrites `magicCookie.data()` at `WebMAudioUtilitiesCocoa.mm:397` to `mutableSpan().data()`; 626 keeps `Vector::data()` in its private section while the deployment-target patch makes that line compile at 16.1 |
 | `ios16-webcore-unguarded-availability-downgrade` | appends `-Wno-error=unguarded-availability` to `Source/WebCore/Configurations/Base.xcconfig:90`, the same downgrade the two `ios27-*` patches make for ANGLE and WebGPU; 626 hands the group to every target as an error through `Configurations/CommonBase.xcconfig:119`, while 18.3.1 sets no such group at `:62` and logs 2839 diagnostics across 114 file:line sites with no error; the eight sites this patch is written for (`CoreMLSoftLink.h:32`/`:33`, `PassKitSoftLink.h:81`, `AVFoundationSPI.h:257`, `CDMInstanceFairPlayStreamingAVFObjC.mm:1637`, `GradientRendererCG.cpp:693`, `IOSurface.mm:620`, `VideoMediaSampleRenderer.mm:59`) all fire inside WebCore-target compilations at 18.3.1 and those WebCore instances are covered by the WebCore flag list; `PassKitSoftLink.h:81` also fires under `WebKit`, `WebKitPlatform` and `TestIPC`, and `AVFoundationSPI.h:257` under `PAL` and `WebKit`, and those non-WebCore instances are not covered because each target sets its own `WARNING_CFLAGS`; on 626 target `PAL` reports none of these diagnostics; the four soft-link headers wrap their declarations in `#if !__has_feature(modules)` and every PAL unit carries `-fmodules`, but a local clang drops `-fmodules` when `-fno-cxx-modules` appears on the same command line (626 PAL carries both), so the counts are recorded here without a confirmed cause |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
@@ -454,7 +455,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 40 records, grouped by what they answer.
+`docs/` holds 41 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -528,7 +529,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (11):
+Building (12):
 
 - [`ios16-advanced-privacy-protections-deployment-gate.md`](docs/ios16-advanced-privacy-protections-deployment-gate.md)
   — why `/usr/lib/libobjc.A.dylib` on 16.1 implements neither privacy selector, what the four send
@@ -548,6 +549,9 @@ Building (11):
 - [`ios16-avsamplebuffer-video-renderer-gate.md`](docs/ios16-avsamplebuffer-video-renderer-gate.md) —
   the three `-Wunguarded-availability-new` errors run 48939417381 stopped on, and why the patch
   conditions `HAVE_AVSAMPLEBUFFERVIDEORENDERER` on the deployment target.
+- [`ios16-uitouch-rollangle-gate.md`](docs/ios16-uitouch-rollangle-gate.md) — why
+  `HAVE_UITOUCH_ROLLANGLE` needs an iOS 17.5 clause, the three independent readings that date
+  `-[UITouch rollAngle]` to 17.5, and why the threshold is `170500` rather than `175000`.
 - [`ios16-webcore-unguarded-availability-downgrade.md`](docs/ios16-webcore-unguarded-availability-downgrade.md)
   — 626 promotes the group to an error for every target, and the patch downgrades it for the WebCore
   project alone.
