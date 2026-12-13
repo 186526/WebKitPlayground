@@ -13,6 +13,8 @@ proxy 那条采用的是正文「must-fix 一」的「修法」里第三条：`N
 
 两处都只是源码层修复，设备上现装的产物仍是修复前的二进制。复验要等下一次构建装到设备之后进行。
 
+本文正文里的设备读数取自 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1、Dopamine rootless，经 USB 端口转发或手机热点连接；文中的 `mobile@<hotspot-ip>` 是接手机热点时的写法，地址随网络变化，取不到时先看 `ip route` 的默认路由落在哪个网段。
+
 trait 那条补丁把 iOS 17 的发送点整段编译掉，选择器名与桩随代码一起从产物里消失。对象是设备上的 `/var/jb/Library/Frameworks/WebCore.framework/WebCore`（也可以把这个文件取回本机后对副本执行），下面这条输出从 2 变成 0：
 
 ```sh
@@ -165,7 +167,7 @@ WebKit            WebKit::WebProcessPool::platformInitializeWebProcess(...)
 必定 abort，机制与 trait 那条相同。本机设备实测：
 
 ```
-$ ssh mobile@172.20.10.1 '/var/jb/usr/bin/python3 /tmp/ct.py abort'
+$ ssh mobile@<hotspot-ip> '/var/jb/usr/bin/python3 /tmp/ct.py abort'
 cfg = 0x85084d870
 about to send setProxyConfigurations:
 -[NSURLSessionConfiguration setProxyConfigurations:]: unrecognized selector sent to instance 0x85084d870
@@ -243,7 +245,7 @@ if (![configuration respondsToSelector:@selector(setProxyConfigurations:)])
 **`setBouncesHorizontally:` / `setBouncesVertically:`：safe。** 构建日志报了 iOS 17.4（`WKScrollView.mm:481/:482`、`ScrollingTreeScrollingNodeDelegateIOS.mm:292/:293`），看起来最像缺陷，实际不是。运行时普查与实发消息都证明 16.1 有这两个方法：
 
 ```
-$ ssh mobile@172.20.10.1 '/var/jb/usr/bin/python3 /tmp/bt.py'
+$ ssh mobile@<hotspot-ip> '/var/jb/usr/bin/python3 /tmp/bt.py'
 UIScrollView instance: 0xa4003d400
 respondsToSelector setBouncesHorizontally: -> 1
 respondsToSelector setBouncesVertically:   -> 1
@@ -322,8 +324,8 @@ PY
 
 # 7. 设备运行时普查（实例方法 + 类方法）
 #    脚本写到设备再执行，输出 /tmp/impl2.json
-ssh mobile@172.20.10.1 '/var/jb/usr/bin/python3 /tmp/c2.py'
-scp mobile@172.20.10.1:/tmp/impl2.json /tmp/m55/impl2.json
+ssh mobile@<hotspot-ip> '/var/jb/usr/bin/python3 /tmp/c2.py'
+scp mobile@<hotspot-ip>:/tmp/impl2.json /tmp/m55/impl2.json
 
 # 8. 交叉：桩选择器里哪些在 16.1 上不存在
 python3 - <<'PY'
@@ -339,9 +341,9 @@ for s in ["traitCollectionByModifyingTraits:", "setProxyConfigurations:",
 PY
 
 # 9. 实发消息验证（会 abort，属预期；控制组用 HTTPAdditionalHeaders）
-ssh mobile@172.20.10.1 '/var/jb/usr/bin/python3 /tmp/ct.py safe'    # 正常返回
-ssh mobile@172.20.10.1 '/var/jb/usr/bin/python3 /tmp/ct.py abort'   # unrecognized selector
-ssh mobile@172.20.10.1 '/var/jb/usr/bin/python3 /tmp/bt.py'         # bounces 不 abort
+ssh mobile@<hotspot-ip> '/var/jb/usr/bin/python3 /tmp/ct.py safe'    # 正常返回
+ssh mobile@<hotspot-ip> '/var/jb/usr/bin/python3 /tmp/ct.py abort'   # unrecognized selector
+ssh mobile@<hotspot-ip> '/var/jb/usr/bin/python3 /tmp/bt.py'         # bounces 不 abort
 ```
 
 设备普查脚本 `c2.py` 的关键部分（完整版见本会话 `/tmp/m55/census2.py`）：

@@ -276,18 +276,6 @@ jobs:
             ccache-${{ inputs.webkit_commit || inputs.webkit_ref }}-${{ inputs.xcode }}-
             ccache-${{ inputs.webkit_commit || inputs.webkit_ref }}-
 
-      - name: Refuse a package that names a private address or a credential
-        run: |
-          set -euo pipefail
-          # The same four roots packaging/build-override-deb.sh scans at step 10, run on the
-          # checkout here so a private address or a pasted credential stops the job in seconds
-          # instead of after the build. The two documents are roots of their own because the call
-          # site names them: their coverage comes from the caller, not from a rule hitting inside.
-          # The scanner exits 2 when a root is missing or not scannable, so a renamed document
-          # fails this step rather than shrinking the scan silently.
-          python3 packaging/scan-secrets.py \
-            packaging pages docs/webkit-override.md docs/webkit-override-agent.md
-
       - name: Fetch WebKit source
         id: webkit-source
         env:
@@ -358,6 +346,17 @@ jobs:
             grep -E '^(MAJOR|MINOR|TINY)_VERSION' Source/WebKit/Configurations/Version.xcconfig || true
           du -sh .git || true
           df -h / || true
+
+      - name: Refuse a package that names a private address or a credential
+        run: |
+          set -euo pipefail
+          # The same four roots packaging/build-override-deb.sh scans at step 10: packaging/,
+          # pages/, scripts/ and docs/. scripts/test-scan-secrets.py parses this command and the
+          # build script's separately and fails when either copy drops a tree, so the two lists
+          # cannot drift apart.
+          # The scanner exits 2 when a root is missing or not scannable, so a renamed tree fails
+          # this step instead of shrinking the scan silently.
+          python3 packaging/scan-secrets.py packaging pages scripts docs
 
       - name: Refuse a build that would ship XPC services iOS never selects
         env:

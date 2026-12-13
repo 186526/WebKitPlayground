@@ -75,7 +75,7 @@
 && ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000)
 ```
 
-设备读数在 2026-12-13 于 iPad14,4（`mobile@192.168.2.135`，Darwin 22.1.0 即 iOS 16.1）上取得，用 `/var/jb/usr/bin/python3` 经 ctypes 调用 `/usr/lib/libobjc.A.dylib`：
+设备读数在 2026-12-13 于 iPad14,4（`mobile@<device-ip>`，Darwin 22.1.0 即 iOS 16.1）上取得，用 `/var/jb/usr/bin/python3` 经 ctypes 调用 `/usr/lib/libobjc.A.dylib`：
 
 | 查询 | 结果 |
 | --- | --- |

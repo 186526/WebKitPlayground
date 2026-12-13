@@ -340,9 +340,11 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `stat -c`, so the step installs `dpkg` and Homebrew `coreutils` and puts the GNU binaries ahead of
   the BSD ones on `PATH`; `llvm-nm` comes from the selected Xcode's toolchain.
 - `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
-  over `packaging`, `pages`, `docs/webkit-override.md` and `docs/webkit-override-agent.md` on the
-  checkout, before the source is fetched. The scanner exits 2 on a missing or unscannable root and on
-  a run that read zero files, so a renamed document stops the job instead of shrinking the scan.
+  over `packaging`, `pages`, `scripts` and `docs` on the checkout. The same run is the last step of
+  `packaging/build-override-deb.sh`. It sits after `Fetch WebKit source`, so it costs seconds rather
+  than a build, but a fetch that fails first means it never runs. Device LAN addresses and hotspot
+  addresses are written as the placeholders `<device-ip>` and `<hotspot-ip>`, never as literals; see
+  [`scan-secrets-gate.md`](docs/scan-secrets-gate.md).
 - `Refuse a build that would ship XPC services iOS never selects` — the service bundle identifiers of
   a ref whose `PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]` carries a `.Service` suffix.
 - `Link the additions SDK the deployment target derives` and `Provide the macOS SDK the additions tree
@@ -534,8 +536,8 @@ Using and installing the override (6):
   literals that must all resolve to `/var/jb/Library/WebKitOverride`.
 - [`device-deb-helper-spawn-check.md`](docs/device-deb-helper-spawn-check.md) — scanning a packaged
   binary for the helper-spawn markers before installing it.
-- [`scan-secrets-gate.md`](docs/scan-secrets-gate.md) — what `packaging/scan-secrets.py` rejects, the
-  three exit codes, and why a run that scanned zero files fails instead of passing.
+- [`scan-secrets-gate.md`](docs/scan-secrets-gate.md) — which four trees the pre-package scan covers,
+  the `<device-ip>` / `<hotspot-ip>` placeholders, and why the root list has its own test.
 
 The whole-18.3 route (5):
 

@@ -79,7 +79,7 @@ compile fault, and no `-Werror` setting catches it.
 zero of `isSafariViewService` and zero of `rdar://157669095`. The block is 626-only, so there is no
 upstream guard to copy; the comment at `:1245` marks it a fresh 626 change.
 
-**Device.** Measured 2026-12-13 on iPad14,4 at `mobile@192.168.2.135` (Darwin 22.1.0, iOS 16.1) with
+**Device.** Measured 2026-12-13 on iPad14,4 at `mobile@<device-ip>` (Darwin 22.1.0, iOS 16.1) with
 `/var/jb/usr/bin/python3` and ctypes against `/usr/lib/libobjc.A.dylib`, after loading
 `/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore`:
 

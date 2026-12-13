@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""扫描 packaging/ 与 pages/ 等根路径，不允许出现内网地址或真实凭据。
+"""扫描 packaging/、pages/、scripts/ 与 docs/，不允许出现内网地址或真实凭据。
+
+这四个目录是仓库里会随包与文档一起发布的全部文本树，门禁由
+packaging/build-override-deb.sh 的第 10 步统一调用一次。docs/ 按整个目录扫，
+docs/webkit-override.md 与 docs/webkit-override-agent.md 因此不再单独列入根路径；
+旧版把这两份文档列为根路径，但当时的扫描器对非目录的根直接跳过，它们从未被读过。
+
+不覆盖的树：tools/、ct/、dopamine-basebin/、patches/ 与仓库根文件。前三个是设备侧
+工具与上游检出，patches/ 是上游源码的补丁，都不随 deb 发布；根文件不在任何
+根路径之下，门禁不读它们。
 
 根路径可以是目录，也可以是单个文件。根路径不存在、既不是目录也不是普通文件、
 或者以 - 开头（`--help` 之类）时，本脚本把事情报到 stderr 并以 2 退出，不当成
 通过；所有根路径加起来一个文件也没读到时同样以 2 退出。命中规则以 1 退出。
 
 退出码：0 读到文件且没有命中，1 有命中，2 调用本身有问题。
-构建脚本在包已经打出并读回路径与权限之后调用它（packaging/build-override-deb.sh 的第 10 步）；
+构建脚本在第 10 步、出包之后调用；命中时 deb 已经写出，由失败信息点明路径。
 规则写在代码里而不是命令行上，避免规则字面量被自己扫到。
 """
 
@@ -24,6 +33,11 @@ RULES = [
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules"}
 SKIP_SUFFIX = {".pyc", ".deb", ".png", ".jpg", ".woff", ".woff2"}
+
+# The scanner's own file is exempt because its RULES list spells every pattern out. The exemption
+# is by exact path, not by suffix: a suffix match also hides scripts/test-scan-secrets.py, which
+# carries a planted address on purpose and must therefore be scanned like any other file.
+SELF = os.path.abspath(__file__)
 
 
 def bad_root(root):
@@ -74,7 +88,7 @@ def scan_root(root):
     count = 0
     found = []
     for path in files_under(root):
-        if path.endswith("scan-secrets.py"):
+        if os.path.abspath(path) == SELF:
             continue
         try:
             with open(path, "r", errors="replace") as handle:

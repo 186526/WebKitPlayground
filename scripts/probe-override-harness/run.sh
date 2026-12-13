@@ -64,7 +64,7 @@ new_case() {
 }
 
 run_probe() {
-    "${PROBE}" --ssh-target mobile@192.168.2.1 --log-dir "${CASE_DIR}/log" \
+    "${PROBE}" --ssh-target mobile@device.invalid --log-dir "${CASE_DIR}/log" \
         >"${CASE_DIR}/stdout.txt" 2>&1
     CASE_STATUS=$?
 }

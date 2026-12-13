@@ -274,7 +274,7 @@ WebKit 全树的命名 XPC 服务调用点如下，没有一处位于 UI 进程�
 
 ## 附录 A：本文引用的实测读数
 
-塔在 `192.168.2.135` 上的只读读数（2026-11-25；该地址此后失效，现报 `No route to host`，2026-11-26 00:53Z 复核时设备在 `192.168.2.136`）：
+塔在 iPad14,4（iPadOS 16.1，Dopamine rootless）上的只读读数（2026-11-25；记录时的 LAN 地址此后失效，现报 `No route to host`，2026-11-26 00:53Z 复核时设备已经换到另一个 LAN 地址）：
 
 - 覆盖目录不存在时 Safari 域（pid 69370）`services = {` 六条：`com.apple.accessibility.BrailleTranslation.BrailleTranslationService`、`com.apple.WebKit.WebContent`、`com.apple.MTLCompilerService`、`com.apple.WebKit.GPU`、`com.apple.WebKit.Networking`、`com.apple.WebKit.WebContent.CaptivePortal`。
 - **2026-11-25 20:41 CST 复核，同一口径在 Chrome pid 626 上：`services = {` 段 14 行、去重后基础名 12 个，其中 WebKit 名下 4 个（`WebContent`、`GPU`、`Networking`、`WebContent.CaptivePortal`）。按行 `grep -cE` 得 9，其中 5 条是带 UUID 后缀的页面实例。上面那条「六条」与 `build-state.md` 的「8」都是采样值，不是常量；判据用去重后的基础名。**
