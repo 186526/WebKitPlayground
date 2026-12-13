@@ -826,6 +826,7 @@ jobs:
           ref_needs_cgalphagate_gates=0
           ref_needs_imageio_hdr_gate=0
           ref_needs_avaudioapplication_gate=0
+          ref_needs_passkit_deferred_payments_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1659,6 +1660,31 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-passkit-deferred-payment-gate.patch moves HAVE_PASSKIT_DEFERRED_PAYMENTS
+          # out of the HAVE(PASSKIT_FRAMEWORK) block and onto a deployment-target test. The 626 tree
+          # defines it for every iOS build, and PKDeferredPaymentRequest is iOS 16.4 API: the SDK's
+          # PassKit/PKDeferredPaymentRequest.h marks the @interface API_AVAILABLE(ios(16.4)), which
+          # pal/spi/cocoa/PassKitSPI.h imports under the macro, so PassKitSoftLink.h:84 compiles the
+          # class reference at a 16.1 target and clang reports -Wunguarded-availability-new, which
+          # Configurations/CommonBase.xcconfig:119 promotes to an error. Run 49144090972 stopped on
+          # it in WebKitPlatform, and the 18.3.1 measurements also recorded it in WebCore, WebKit
+          # and TestIPC, plus PAL in the M73 finding. The existing WebCore-only -Wno-error downgrade
+          # reaches none of those four target projects, so the macro is the switch to gate (readings
+          # in docs/ios16-passkit-deferred-payment-gate.md). 18.3.1 carries the same bare define and
+          # needs the patch too, so it answers 0; a ref with no macro at all answers 3, as does one
+          # whose block is already gated. Exit 1 means the block could not be read, which must stop
+          # the run here instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            passkit_deferred_payments_gate_status=0
+            python3 scripts/check-passkit-deferred-payments-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h || passkit_deferred_payments_gate_status=$?
+            if [ "$passkit_deferred_payments_gate_status" = 0 ]; then
+              ref_needs_passkit_deferred_payments_gate=1
+            elif [ "$passkit_deferred_payments_gate_status" != 3 ]; then
+              echo "::error::check-passkit-deferred-payments-gate.py cannot read WebKit/Source/WTF/wtf/PlatformHave.h, so whether ${WEBKIT_REF} needs patches/ios16-passkit-deferred-payment-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-ipc-message-number-translation.patch is keyed by the job environment, and
           # the full explanation of that gate lives with the decision in the step above. Here the
           # value is only consumed: the loop has to stop when the patch stops applying to a ref the
@@ -1691,6 +1717,7 @@ jobs:
           echo "the Liquid Glass deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_liquid_glass_gate}"
           echo "the UIScrollView scrollbar colour SPI deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_uikit_scrollbar_color_gate}"
           echo "the AVAudioApplication deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_avaudioapplication_gate}"
+          echo "the PassKit deferred payments deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_passkit_deferred_payments_gate}"
           echo "the content swipe gesture recognizer gate patch is required in ${WEBKIT_REF}: ${ref_needs_content_swipe_gesture_recognizer_gate}"
           echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
           echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
@@ -2173,6 +2200,24 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-passkit-deferred-payment-gate.patch)
+                  # A ref whose PlatformHave.h defines HAVE_PASSKIT_DEFERRED_PAYMENTS without a
+                  # deployment-target term needs this patch: PAL, WebKitPlatform, WebKit and TestIPC
+                  # each compile PassKitSoftLink.h, whose :84 names PKDeferredPaymentRequest while
+                  # the class is iOS 16.4 API, so a 16.1 build stops on -Wunguarded-availability-new
+                  # in whichever of the four compiles first (run 49144090972 in WebKitPlatform).
+                  # Both measured trees carry the bare define, so both answer 0 and need it; a ref
+                  # with no such macro, or one whose block is already gated, answers 3 and a skip is
+                  # correct. What must not pass silently is a ref the checker calls ungated whose
+                  # header no longer matches the hunk: that ref fails exactly the way run
+                  # 49144090972 did.
+                  if [ "$ref_needs_passkit_deferred_payments_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} already keys HAVE_PASSKIT_DEFERRED_PAYMENTS on a deployment target: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
@@ -2544,6 +2589,19 @@ jobs:
             # platform the original block left out to still answer 0.
             if [ "$(basename "$p")" = ios16-avaudioapplication-deployment-gate.patch ]; then
               if ! python3 scripts/check-avaudioapplication-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The PassKit deferred payments gate has the same failure shape: a header whose block was
+            # rewritten around the macro reads as "already gated", so --needs-gate answers 3, the
+            # loop skips the patch, and the four target projects keep compiling the class reference.
+            # When the patch does apply, the plain run over the patched header is the proof it
+            # landed: it requires 16.1 and 16.3 to answer 0, 16.4 and later to answer 1, visionOS to
+            # keep its arm, and macCatalyst, watchOS and tvOS to stay out.
+            if [ "$(basename "$p")" = ios16-passkit-deferred-payment-gate.patch ]; then
+              if ! python3 scripts/check-passkit-deferred-payments-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
@@ -3111,6 +3169,28 @@ jobs:
           # with no HAVE_AVAUDIOAPPLICATION at all (18.3.1) has nothing to gate and the checker
           # prints SKIP.
           python3 scripts/check-avaudioapplication-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+
+      - name: Check HAVE(PASSKIT_DEFERRED_PAYMENTS) is off below iOS 16.4
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-passkit-deferred-payment-gate.patch moves HAVE_PASSKIT_DEFERRED_PAYMENTS
+          # onto a deployment-target test, which is what keeps a 16.1 build from compiling the
+          # PKDeferredPaymentRequest declaration in pal/cocoa/PassKitSoftLink.h:84. The class is
+          # iOS 16.4 API, the SDK's PassKit/PKDeferredPaymentRequest.h marks the @interface
+          # API_AVAILABLE(ios(16.4)), and the 626 tree defines the macro for every iOS build, so
+          # clang reports -Wunguarded-availability-new and Configurations/CommonBase.xcconfig:119
+          # makes that an error. Run 49144090972 stopped on it in WebKitPlatform; WebCore, WebKit
+          # and TestIPC compile the same declaration, and the WebCore-only
+          # -Wno-error=unguarded-availability downgrade cannot reach any of the four (readings in
+          # docs/ios16-passkit-deferred-payment-gate.md).
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's post-apply check too, and that is the run that needs the answer most. A ref
+          # with no such macro has nothing to gate and the checker prints SKIP; a ref whose block is
+          # already gated passes the same ten cases.
+          python3 scripts/check-passkit-deferred-payments-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
 
       - name: Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5
