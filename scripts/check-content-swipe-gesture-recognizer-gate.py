@@ -49,9 +49,10 @@ Usage:
     --source-root WebKit/Source
 
   # exit 0: every case answers as iOS 26 asks and both sends sit behind the macro, or the tree never
-  #         defines the macro (SKIP)
-  # exit 1: a case disagrees, a send is unguarded, the block cannot be read, or PlatformHave.h or a
-  #         send source is missing or unreadable
+  #         defines the macro (SKIP); a send source that does not exist is skipped too, because the
+  #         18.3.1 tree has no such caller and a renamed file is caught by the compile
+  # exit 1: a case disagrees, a send is unguarded, the block cannot be read, PlatformHave.h is
+  #         missing or cannot be read, or a send source exists and cannot be read
 
   scripts/check-content-swipe-gesture-recognizer-gate.py --needs-gate --platform-have ... --source-root ...
 

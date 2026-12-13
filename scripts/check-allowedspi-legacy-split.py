@@ -63,8 +63,9 @@ split one of them back out of the gate.
 
 Exit codes:
   0  every requirement holds, or the ref has no AllowedSPI-legacy.toml (the 18.3.1 tree)
-  1  a requirement fails, so a run that stops in Audit SPI use would ship, or the file cannot be
-     read as the flat [[legacy]] table array this checker understands
+  1  a requirement fails, so a run that stops in Audit SPI use would ship, the file cannot be
+     read as the flat [[legacy]] table array this checker understands, or it exists and cannot be
+     opened at all
   3  --needs-patch was asked and the file already satisfies every requirement, so a skip is correct
 
 --needs-patch exists for the workflow's pre-apply gate, the way check-asc-selector-guards.py
@@ -219,7 +220,13 @@ def occurrences(block: Block, name: str) -> list[str]:
 
 
 def inspect(toml: Path) -> tuple[list[str], list[Block]]:
-    """Return the failures against every requirement, and the parsed blocks."""
+    """Return the failures against every requirement, and the parsed blocks.
+
+    An OSError from the read is left to propagate: main() catches it and answers 1, the code this
+    script documents for a file it cannot read. Folding it into the failure list would be wrong in
+    --needs-patch mode, where a failure list means "the patch is needed" (exit 0) and an unreadable
+    file means "neither answer is known".
+    """
     try:
         blocks = parse_blocks(toml.read_text(encoding="utf-8").splitlines())
     except ValueError as error:
@@ -314,7 +321,14 @@ def main() -> int:
         print(f"SKIP: {args.toml} does not exist at this ref, so this tag runs no WebCore SPI audit")
         return 0
 
-    failures, blocks = inspect(args.toml)
+    try:
+        failures, blocks = inspect(args.toml)
+    except OSError as error:
+        print(f"cannot read {args.toml}: {error.strerror or error}", file=sys.stderr)
+        if args.needs_patch:
+            print("neither answer is known, so the precheck loop must not read this as a skip "
+                  "(exit 3 would mean that)", file=sys.stderr)
+        return 1
     gated = sum(1 for block in blocks if block.requires_os == [GATE])
     print(f"{args.toml}: {len(blocks)} [[legacy]] block(s), {gated} with requires-os = [{GATE!r}]")
 
