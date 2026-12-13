@@ -544,12 +544,12 @@ class CommandLine(unittest.TestCase):
     def test_platform_is_not_guessed_off_a_device(self):
         """Without --assume-ios the dylib choice has no honest answer off a device.
 
-        This host is Linux in CI, where libSystem is absent and kern.osproductversion
-        cannot be read at all; a macOS host reads the key successfully, and the value
-        is that Mac's own macOS version, which is not an iOS version and names a
-        dylib the device does not run. Both hosts must reach the same refusal, so the
-        case pins the refusal's wording rather than which host it runs on, and the
-        two cases below present each host's readings explicitly.
+        In CI this runs on a macOS runner, where libSystem is present and the key
+        answers with the host's macOS version; on a Linux host libSystem is absent
+        and the key cannot be read. Both must reach a refusal naming
+        kern.osproductversion, which is the substring this case pins: the two hosts
+        word the refusal differently, so the case pins what they share, not which
+        host it ran on. The two cases below present each host's readings explicitly.
         """
         result = self.invoke(*(), assume_ios=False)
         self.assertEqual(result.returncode, 1)
