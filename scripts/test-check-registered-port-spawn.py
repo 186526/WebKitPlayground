@@ -138,7 +138,8 @@ def main() -> int:
     result = run(patched_checker, paths[UI], paths[HELPER], paths[XPC_MAIN])
     output = result.stdout + result.stderr
     record("a refreshed digest alone does not pass an edited patch",
-           result.returncode == 1 and "SHA-256" not in output and "Result: FAIL" in output,
+           result.returncode == 1 and "does not match the bytes pinned" not in output
+           and "expected '" in output and "Result: FAIL" in output,
            f"rc={result.returncode}, output {output.strip()[:400]!r}", output)
 
     case("a registered-port spawn that does not return fails", 1,
