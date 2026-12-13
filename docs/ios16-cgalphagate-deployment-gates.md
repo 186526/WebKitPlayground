@@ -106,12 +106,14 @@ $ clang -c call.cpp -o call.o && nm -u call.o        # call.cpp 含调用
 
 上游没有任何提交记录这个名字的引入版本，`bf2bd2f72c62` 只是使用方。可用的证据是 `WebKitLibraries/SDKs/` 下的 additions SDK：
 
-- `iphoneos18.0-additions.sdk/System/Library/PrivateFrameworks/FontParser.framework/libFontParser.tbd` 导出 `_FPFontCopyPostScriptName`、`_FPFontCopySFNTData`、`_FPFontCreateFontsFromData` 三个符号。
+- `iphoneos18.0-additions.sdk/System/Library/PrivateFrameworks/FontServices.framework/libFontParser.tbd` 导出 `_FPFontCopyPostScriptName`、`_FPFontCopySFNTData`、`_FPFontCreateFontsFromData` 三个符号。
 - `iphoneos26.0-additions.sdk` 的同名 tbd 增加 `_FPFontCreateMemorySafeFontsFromData`。
 
 `FPFontCreateMemorySafeFontsFromData` 是 `CTFontManagerCreateMemorySafeFontDescriptorFromData` 的私有配对，两者一起出现。所以这对符号进入的区间是 (18.0, 26.0]，本树能证明的最早版本是 26.0，补丁取 26.0。
 
 取 26.0 而不是 18.0 的理由是方向安全：26.0 只在已知可用的版本上打开，18.0 会在 18.0 到 25.x 上打开，而这一段没有任何证据支持。
+
+风险 2 只在锁定模式的字体解析策略放行时才可达：`Source/WebKit/WebProcess/WebPage/WebPage.cpp:5376-5383` 在 `HAVE(CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA)` 成立且 `settings.lockdownFontParserEnabled()` 为真时才把 `downloadableBinaryFontTrustedTypes` 置为 `SafeFontParser`，而 `Source/WebKit/GPUProcess/graphics/RemoteRenderingBackend.cpp:752-759` 的 `shouldUseLockdownFontParser()` 是 `:494` 那处 `FontCustomPlatformData::tryMakeFromSerializationData` 唯一调用所传的开关，为真时才走 `createMemorySafe`，两处都只说明放行条件，不涉及该策略默认值的方向。
 
 ### 4.3 `HAVE_IOSURFACE_ALPHA_CHANNEL_MODE`：26.0，无上游记录
 
