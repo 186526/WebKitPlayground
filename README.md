@@ -368,14 +368,14 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
-`scripts/check-workflow-anchors.py` reads this file rather than a WebKit tree. It holds the
-constructs the eleven registration sections of `docs/` cite — flag assignments, checker invocations,
-log messages, `case` arms, patch-name rechecks and step titles — and fails when a construct is gone
-from the workflow or matches more than one line, when a section stops citing a construct the
-manifest lists, or when a section quotes a workflow line number, a step position or an absolute step
-or `run:` block total. None of those numbers is stored: a line and a step position both move with
-every step added above them, so the sections name the construct and the checker resolves it at run
-time. Run it after any edit to `build-webkit.yml`.
+`scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` rather than a WebKit
+tree. It holds the constructs the eleven registration sections of `docs/` cite — flag assignments,
+checker invocations, log messages, `case` arms, patch-name rechecks and step titles — and fails when a
+construct is gone from the non-comment lines of the workflow or matches more than one of them, when a
+section stops citing a construct the manifest lists, or when a section quotes a workflow line number,
+a step position or an absolute step or `run:` block total. None of those numbers is stored: a line and
+a step position both move with every step added above them, so the sections name the construct and the
+checker resolves it at run time. Run it after any edit to `build-webkit.yml`.
 
 ## Patches
 

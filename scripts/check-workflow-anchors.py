@@ -13,12 +13,14 @@ manifest is keyed on it and the checker resolves each entry against the file at 
 
 For each entry it checks three things:
 
-  * the construct appears in the workflow exactly once, so a construct deleted by an edit or
-    duplicated by a careless merge fails here instead of after a 90-minute build;
+  * the construct appears in exactly one non-comment line of the workflow, so a construct deleted by
+    an edit or duplicated by a careless merge fails here instead of after a 90-minute build, and a
+    gate disabled by a leading ``#`` no longer resolves;
   * the section still carries the text that cites the construct, so a document edited to describe
     something else cannot pass against a stale manifest;
   * the section carries no workflow line number, no step position and no absolute step or run-block
-    total, because each of those is wrong after the next merge.
+    total, because each of those is wrong after the next merge. These three scans read the
+    registration section only, not the rest of the document.
 
 The workflow size is measured from the parsed YAML and only reported; nothing is asserted against it.
 
@@ -462,6 +464,10 @@ POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 LINE_TOKEN = re.compile(r":\d+(?:-\d+)?(?![\d])")
 
+# The title the line scanner gives a step that opens with neither ``name`` nor ``uses``. It cannot
+# collide with a registered title, because ``check_step`` compares titles exactly.
+UNNAMED_STEP = "(unnamed step)"
+
 
 def read_documents(repo_root: Path) -> dict[str, list[str]]:
     texts: dict[str, list[str]] = {}
@@ -499,17 +505,34 @@ def section_text(lines: list[str], heading: str) -> str | None:
     return "\n".join(lines[bounds[0] : bounds[1]])
 
 
+def section_lines(lines: list[str], heading: str) -> list[tuple[int, str]] | None:
+    """The section's lines with their one-based document numbers, so a finding can point at one."""
+    bounds = section_bounds(lines, heading)
+    if bounds is None:
+        return None
+    start, end = bounds
+    return [(index + 1, lines[index]) for index in range(start, end)]
+
+
 def flatten(text: str) -> str:
     """Collapse the line breaks a wrapped paragraph introduces, so a citation can be searched."""
     return re.sub(r"\s+", " ", text)
 
 
 def workflow_steps(lines: list[str]) -> list[tuple[int, str]]:
+    """The steps the line scanner sees, keyed by their title.
+
+    A step may open without a ``name`` or ``uses`` key — ``- run: echo ...`` is a legal step — so the
+    scanner takes every list item at the step indentation. ``main`` compares its length against the
+    parsed YAML, and an unnamed step must not shorten the list.
+    """
     steps: list[tuple[int, str]] = []
     for number, line in enumerate(lines, 1):
-        match = re.match(r"^      - (?:name|uses):\s*(.*)$", line)
-        if match:
-            steps.append((number, match.group(1).strip()))
+        match = re.match(r"^      - (.*)$", line)
+        if not match:
+            continue
+        title = re.match(r"^(?:name|uses):\s*(.*)$", match.group(1))
+        steps.append((number, title.group(1).strip() if title else UNNAMED_STEP))
     return steps
 
 
@@ -548,7 +571,14 @@ def check_registration(entry: Registration, workflow: list[str], texts: dict[str
             f"{entry.doc} §{entry.section}: the section no longer cites 「{entry.cite}」"
         )
 
-    hits = [number for number, line in enumerate(workflow, 1) if re.search(entry.pattern, line)]
+    # A commented-out construct is not a registration. The workflow carries comments that quote the
+    # same text as the gate they explain, so scanning them would report an ambiguity that is not
+    # there, and a gate disabled by a leading ``#`` would still resolve.
+    hits = [
+        number
+        for number, line in enumerate(workflow, 1)
+        if not line.lstrip().startswith("#") and re.search(entry.pattern, line)
+    ]
     if not hits:
         failures.append(
             f"{entry.doc} §{entry.section}: 「{entry.cite}」 matches no line of the workflow, so the "
@@ -594,33 +624,46 @@ def check_counts(texts: dict[str, list[str]]) -> list[str]:
     The workflow grows whenever a gate lands, so a section that says "now 52 steps" is wrong after the
     next merge. The checker measures the real size at run time for its report; the sections carry no
     number, so nothing has to be edited when the workflow grows.
+
+    The scan is limited to the registration section, as ``check_line_tokens`` is: a total quoted
+    elsewhere in the document is not this checker's subject.
     """
     failures: list[str] = []
     # An ordinal such as 「第 28 个步骤」 names a position, not a total; strip it before scanning so
     # it is reported once, by check_positions, rather than twice.
     strip_ordinal = re.compile(r"第\s*\d+\s*个步骤")
-    for doc, _ in SECTIONS:
-        for number, line in enumerate(texts[doc], 1):
+    for doc, heading in SECTIONS:
+        lines = section_lines(texts[doc], heading)
+        if lines is None:
+            # A missing section is reported once, by check_registration, which needs it anyway.
+            continue
+        for number, line in lines:
             line = strip_ordinal.sub("", line)
             for pattern in COUNT_PATTERNS:
                 for match in pattern.finditer(line):
                     failures.append(
-                        f"{doc}:{number}: states an absolute count 「{match.group(0)}」; a section must "
-                        f"not quote a total that the next workflow addition invalidates"
+                        f"{doc}:{number}: §{heading} states an absolute count 「{match.group(0)}」; a "
+                        f"section must not quote a total that the next workflow addition invalidates"
                     )
     return failures
 
 
 def check_positions(texts: dict[str, list[str]]) -> list[str]:
-    """Reject a step position, which moves whenever a step is added above it."""
+    """Reject a step position, which moves whenever a step is added above it.
+
+    Limited to the registration section, like ``check_counts``.
+    """
     failures: list[str] = []
-    for doc, _ in SECTIONS:
-        for number, line in enumerate(texts[doc], 1):
+    for doc, heading in SECTIONS:
+        lines = section_lines(texts[doc], heading)
+        if lines is None:
+            continue
+        for number, line in lines:
             for pattern in POSITION_PATTERNS:
                 for match in pattern.finditer(line):
                     failures.append(
-                        f"{doc}:{number}: states a step position 「{match.group(0)}」; adding a step above "
-                        f"it moves the number, so a section cites the step title instead"
+                        f"{doc}:{number}: §{heading} states a step position 「{match.group(0)}」; adding a "
+                        f"step above it moves the number, so a section cites the step title instead"
                     )
     return failures
 
