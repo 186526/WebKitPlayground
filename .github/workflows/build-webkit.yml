@@ -1836,8 +1836,8 @@ jobs:
                   # 16.1, the audit reports each name as "allowed symbol ... is not used" and stops
                   # PhaseScriptExecution "Audit SPI use". 18.3.1 has neither file, so it answers 3
                   # and a skip there is correct. This file sorts after
-                  # ios16-spi-audit-legacy-allowlist-split.patch because its hunks are computed
-                  # against the file that patch leaves, and --unidiff-zero matches exact lines.
+                  # ios16-spi-audit-legacy-allowlist-split.patch because its second WebCore hunk takes the
+                  # block split appends as context, not @@ lines; its WebKit hunks need no imageio.
                   if [ "$ref_needs_coregraphics_spi_allowlist" = 1 ]; then
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
                     exit 1
