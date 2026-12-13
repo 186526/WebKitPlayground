@@ -361,17 +361,18 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   iOS 26 deployment target`, `Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5`, `Check the
   CoreGraphics macros are off at an iOS 16 deployment target`, `Check the CoreGraphics SPI names are
   gated in the legacy allowlists`, `Check both secure coding macros follow their deployment-target
-  clauses`, then `Assert iOS 16.1 deployment gates` over the built images.
+  clauses`, `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment
+  targets`, then `Assert iOS 16.1 deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
 
 ## Patches
 
-`patches/` holds 57 files: 55 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 60 files: 58 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 33 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 36 patches for the runtime differences a 16.1 UI process causes:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -381,6 +382,7 @@ from the checkout says the ref needs nothing from it.
 | `ios16-avfoundation-softlink-availability` | annotates `allocAVSampleBufferVideoRendererInstance` (iOS 17.0) and `allocAVVideoPerformanceMetricsInstance` (iOS 17.4) in both `AVFoundationSoftLink` files; bare, clang rejects their iOS 17 return types with `-Wunguarded-availability-new` while compiling PAL at 16.1 |
 | `ios16-avsamplebuffer-layer-arm-conversion` | fences the `AcceleratedVideoMode::Layer` arm of `AudioVideoRendererAVFObjC.mm` behind `HAVE(AVSAMPLEBUFFERVIDEORENDERER)`: once `ios16-avsamplebuffer-video-renderer-gate` sets the macro to 0 at 16.1, the category that makes the `RetainPtr<AVSampleBufferVideoRenderer>` to `RetainPtr<WebSampleBufferVideoRendering>` assignment viable is not declared, so the conversion at `:1648` has no candidate constructor and the compile stops there as run 48982199805 recorded |
 | `ios16-avsamplebuffer-video-renderer-gate` | turns the 626 tree's unconditional `HAVE_AVSAMPLEBUFFERVIDEORENDERER` into a deployment-target condition, so a 16.1 build stops naming `AVSampleBufferVideoRenderer` (iOS 17.0), `AVVideoPerformanceMetrics` (iOS 17.4) and `-isReadyForDisplay` (iOS 17.4) under `-Werror,-Wunguarded-availability-new`; the remaining references sit inside `ALLOW_NEW_API_WITHOUT_GUARDS` or an `@available(iOS 17.4, *)` check |
+| `ios16-cg-path-continuous-rounded-rect-gate` | conditions `HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT` on an 18.0 deployment target so the `CGPathAddContinuousRoundedRect` call at `PathCG.cpp:245` preprocesses out and the `#else` arm paints a plain rounded rect; 626 opens the macro for every iOS build and the 16.1 `CoreGraphics` framework does not export the symbol, which upstream bug 288127 fixed in `52716b6f551e`; the `AllowedSPI-legacy.toml` name moves into a block of its own with `requires` |
 | `ios16-cgstyle-colormatrix-blur-gate` | 626 defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` for every `PLATFORM(COCOA)`, so `GraphicsContextCG.cpp:1175` sends `CGStyleCreateColorMatrix` for every page using `filter: saturate()` or `filter: hue-rotate()`; the 16.1 device implements neither that nor `CGStyleCreateGaussianBlur`. The patch restores the 18.3.1 five-platform version clause |
 | `ios16-cm-tagged-buffer-group-decode` | puts the VideoToolbox multi-image decode path behind `HAVE(CM_TAGGED_BUFFER_GROUP)`, whose two functions are iOS 17.0; below 17.0 it decodes through `VTDecompressionSessionDecodeFrameWithOutputHandler` and hands the handler a null group |
 | `ios16-cm-tagged-buffer-group-gate` | wraps the iOS 17.0 `CMTag` and `CMTaggedBufferGroupRef` declarations in `CoreMediaSoftLink` behind `HAVE(CM_TAGGED_BUFFER_GROUP)`; bare, clang rejects 19 lines in `pal/cf/CoreMediaSoftLink.h` with `-Wunguarded-availability-new`, and the non-optional soft links abort at `dlsym` on 16.1 |
@@ -388,7 +390,9 @@ from the checkout says the ref needs nothing from it.
 | `ios16-content-swipe-gesture-recognizer-deployment-gate` | puts a `__IPHONE_OS_VERSION_MIN_REQUIRED >= 260000` test on the iOS arm of `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER`; 626 keys it on the platform alone, so a 16.1 build compiles the two `contentSwipeGestureRecognizer` sends in `ViewGestureControllerIOS.mm:86-89`, which `setAllowsBackForwardNavigationGestures:` reaches through `installSwipeHandler`, and the getter raises `doesNotRecognizeSelector:` because the 16.1 UIKit has no such selector on `_UINavigationInteractiveTransitionBase` |
 | `ios16-corecrypto-curve25519-inline` | keeps WebCore from referencing `cccurve25519_make_*` externally, which 16.1 does not export and which makes the WebCore image fail to `dlopen` with `Symbol not found` |
 | `ios16-coregraphics-pdf-area-of-interest-gate` | 626 defines `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT` for every `PLATFORM(COCOA)`, so `UnifiedPDFPlugin.mm:2086` calls `CGPDFPageLayoutGetAreaOfInterestAtPoint` for every tagged PDF; 16.1 lacks that function while it has `CGPDFPageGetBoxRect`. The patch restores the 18.3.1 clause and keeps the `!defined` guard |
+| `ios16-ctfontmanager-memory-safe-gate` | conditions `HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA` on a 26.0 deployment target so the two calls at `FontCustomPlatformDataCoreText.cpp:112` and `:141` preprocess out; the 16.1 `CoreText` framework exports neither the public descriptor initializer nor the private `FPFontCreateMemorySafeFontsFromData` it calls, the `AllowedSPI-legacy.toml` name and the `AllowedSPI.toml` private-pair name each gain a `requires` clause |
 | `ios16-extensionkit-termination-compile-fix` | widens the `terminateWithReason` declaration to `#if !USE(EXTENSIONKIT)` so the watchdog compiles when the flag is 0; 626 only, skipped on 18.3.1 |
+| `ios16-iosurface-alpha-channel-mode-gate` | conditions `HAVE_IOSURFACE_ALPHA_CHANNEL_MODE` on a 26.0 deployment target on every platform but watchOS, where the macro already stays off; the 16.1 `IOSurface` framework exports none of the three `kIOSurfaceAlphaChannelMode` constants, and the block that lists them in `AllowedSPI.toml` gains `requires` in place |
 | `ios16-ipc-message-number-translation` | the cross-generation message renumbering described above; the bare name serves the 18.3.1 tree and `-626` the 626 tree, since the hunks are anchored on each tree's own lines |
 | `ios16-liquid-glass-deployment-gate` | conditions `HAVE_LIQUID_GLASS` on a 26.0 deployment target on all five platforms, fences the twelve scroll-pocket sends behind it, and wraps the four unguarded `isLiquidGlassEnabled()` callers in `WKFormAccessoryView.mm` and `WebPreferencesDefaultValuesCocoa.mm` so the macro-off build compiles; 626 opens the macro for every iOS build, so a 16.1 target compiles `topEdgeEffect`, `_setPocketColor:forEdge:` and `_setPrefersSolidColorHardPocket:forEdge:`, each of which raises `doesNotRecognizeSelector:` on a 16.1 device |
 | `ios16-local-current-trait-collection-guard` | `traitCollectionByModifyingTraits:` is iOS 17; unguarded, 16.1 aborts in `RenderThemeIOS::cssValueToSystemColorMap` |
@@ -467,7 +471,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 44 records, grouped by what they answer.
+`docs/` holds 45 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -541,7 +545,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (15):
+Building (16):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -593,6 +597,10 @@ Building (15):
   `WK_SECURE_CODING_*` macros 626 leaves on for every Cocoa platform, the tail block at
   `PlatformHave.h:1841` that defeats the protection-space version clause, and the checker's
   six states.
+- [`ios16-cgalphagate-deployment-gates.md`](docs/ios16-cgalphagate-deployment-gates.md) — the four
+  CoreGraphics, CoreText and IOSurface symbols a 16.1 device does not export and the three
+  `PlatformHave.h` switches that have to stay off until 18.0 or 26.0, with the allowlist
+  `requires` clauses the same patches add.
 
 ## Known limitations and troubleshooting
 

@@ -1,0 +1,45 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 9e37a33..d48dbfa 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -387,7 +387,18 @@
+ #define HAVE_RUBBER_BANDING 1
+ #endif
+ 
+-#if PLATFORM(COCOA) && !PLATFORM(WATCHOS)
++/* 626 opens this macro for every Cocoa port except watchOS with no deployment-target test. A probe
++   of the 16.1 device reports all three kIOSurfaceAlphaChannelMode constants absent from IOSurface
++   while the positive control kIOSurfacePixelFormat is present, and the 16.2 SDK's IOSurface.tbd
++   exports none of them. Upstream 3e12766ced21 added the macro, the three extern declarations and
++   the three allowlist names together with no version test, so no upstream commit records the
++   introduction version; 26.0 is the earliest version this tree can evidence. The allowlist edit
++   is one clause on the block that already lists all three names; nothing moves between blocks. */
++#if !defined(HAVE_IOSURFACE_ALPHA_CHANNEL_MODE) \
++    && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(VISION) && __VISION_OS_VERSION_MIN_REQUIRED >= 260000) \
++    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= 260000))
+ #define HAVE_IOSURFACE_ALPHA_CHANNEL_MODE 1
+ #endif
+ 
+diff --git a/Source/WebCore/Configurations/AllowedSPI.toml b/Source/WebCore/Configurations/AllowedSPI.toml
+index 2ec059e..d2bf238 100644
+--- a/Source/WebCore/Configurations/AllowedSPI.toml
++++ b/Source/WebCore/Configurations/AllowedSPI.toml
+@@ -34,6 +34,16 @@ symbols = [
+ ]
+ 
+ [[temporary-usage]]
++# The three kIOSurfaceAlphaChannelMode constants are absent from the 16.1 device and from the 16.2
++# SDK's IOSurface.tbd. Upstream 3e12766ced21 added the macro, the extern declarations and these
++# three names together with no version test, so no upstream commit records the introduction
++# version; 26.0 is the earliest version this tree can evidence. Every read sits inside
++# #if HAVE(IOSURFACE_ALPHA_CHANNEL_MODE), which this patch raises to a deployment-target test, so
++# an ungated entry would be reported as an unused name at a 16.1 deployment target. Unlike the
++# other two gates, no name moves: this clause lands on the block that already lists all three and
++# already carries request = rdar://186571377, so the symbols stay in one block and only gain the
++# condition.
++requires = [ "HAVE_IOSURFACE_ALPHA_CHANNEL_MODE" ]
+ request = "rdar://186571377"
+ cleanup = "rdar://186571467"
+ symbols = [
