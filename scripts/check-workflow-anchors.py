@@ -511,8 +511,11 @@ def check_anchor(anchor: Anchor, workflow: list[str], texts: dict[str, list[str]
             continue
         line = workflow[number - 1]
         if not re.search(pattern, line):
+            elsewhere = [index for index, candidate in enumerate(workflow, 1) if re.search(pattern, candidate)]
+            nearest = min(elsewhere, key=lambda index: abs(index - number)) if elsewhere else None
+            hint = f"; the nearest match is workflow:{nearest}" if nearest else "; the construct is gone"
             failures.append(
-                f"{anchor.token}: workflow:{number} does not match /{pattern}/: {line.strip()[:100]}"
+                f"{anchor.token}: workflow:{number} does not match /{pattern}/{hint} (found: {line.strip()[:100]})"
             )
     return failures
 
