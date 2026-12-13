@@ -23,8 +23,9 @@ README at `tools/idevice-webkit/` that writes `docs/rewrite-payload.md` means
 the root README.md, so that shape reaches this script through its unit test rather than through
 the scan; the resolver and the scan are deliberately independent so widening the scan cannot
 change how a citation that already resolves is read. A line range or anchor after a citation
-(`docs/x.md:888-898`) is not part of the path, and a glob (`scripts/*.sh`) is not a citation:
-neither names a file.
+(`docs/x.md:888-898`) is not part of the path, and a glob is not a citation, whether it starts
+with the wildcard (`scripts/*.sh`) or with a literal prefix (`scripts/test-*.py`): neither names
+a file.
 
 Two kinds of exception exist, and both are declared at the citation rather than listed here:
 
@@ -59,9 +60,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ("docs/*.md", "README.md")
 HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 # The line range or anchor that follows a citation (docs/x.md:888-898, scripts/y.sh:329-342) is not
-# part of the path, and neither is a glob (scripts/*.sh, scripts/**). The path therefore stops at
-# the first character that cannot appear in one, and a match needs a real basename so a bare
-# directory prefix never counts on its own.
+# part of the path. The path therefore stops at the first character that cannot appear in one, and
+# a match needs a real basename so a bare directory prefix never counts on its own.
+#
+# A glob is not a citation either, and the character class alone does not settle it: it starts a
+# match after any letter prefix, so `scripts/test-*.py` would be read as the truncated path
+# `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. A match is dropped when a glob
+# metacharacter sits immediately after it or inside it.
+GLOB = "*?["
 CITATION = re.compile(
     r"(?<![\w/.:$-])"
     r"(?:\.\.?/)*"
@@ -92,6 +98,9 @@ def document_and_line(text: str, offset: int) -> tuple[int, bool]:
 def citations_in(text: str, source: str) -> list[Citation]:
     found = []
     for match in CITATION.finditer(text):
+        tail = text[match.end():match.end() + 1]
+        if tail in GLOB or any(character in match.group(1) for character in GLOB):
+            continue
         line, marked = document_and_line(text, match.start())
         found.append(Citation(match.group(1), source, line, marked))
     return found

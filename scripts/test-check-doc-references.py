@@ -119,6 +119,34 @@ def case_range_and_glob() -> None:
          0, ("1 citation(s)", "OK: every cited path resolves"))
 
 
+def case_glob_after_literal_prefix() -> None:
+    """A glob whose first segment is literal still names no file.
+
+    `scripts/test-*.py` starts a match at `scripts/test-` and `scripts/foo[0-9].py` at
+    `scripts/foo`; read literally each becomes a truncated path that does not exist, so the
+    checker must drop the match rather than report the prefix as missing.
+    """
+    case("a glob with a letter prefix is not a citation",
+         {"docs/present.md": "# present\n",
+          "docs/citing.md": "Runs every `scripts/test-*.py` suite, see `docs/present.md`.\n"},
+         0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
+    case("a glob with a character class is not a citation",
+         {"docs/present.md": "# present\n",
+          "docs/citing.md": "Runs `scripts/foo[0-9].py` and `scripts/a?.py`, see `docs/present.md`.\n"},
+         0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
+
+
+def case_missing_path_next_to_glob() -> None:
+    """Skipping a glob must not swallow the real citation beside it."""
+    case("a missing path beside a glob still fails",
+         {"docs/citing.md": "Runs `scripts/test-*.py`, then `docs/gone.md`.\n"},
+         1, "FAIL: docs/citing.md:1 cites docs/gone.md, which does not exist")
+    case("a real script beside a glob still resolves",
+         {"scripts/real.py": "",
+          "docs/citing.md": "Runs `scripts/test-*.py` and `scripts/real.py`.\n"},
+         0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
+
+
 def case_range_on_missing() -> None:
     """Stripping the range must not turn a missing file into a passing citation."""
     case("a line range does not hide a missing document",
@@ -223,6 +251,8 @@ def main() -> int:
     case_marker_on_existing_path()
     case_marked_and_resolving_not_double_counted()
     case_range_and_glob()
+    case_glob_after_literal_prefix()
+    case_missing_path_next_to_glob()
     case_range_on_missing()
     case_parent_relative()
     case_full_tools_path_in_docs()
