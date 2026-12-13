@@ -372,7 +372,8 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 37 patches for the runtime differences a 16.1 UI process causes:
+`ios16-*` — 38 patches for the runtime differences a 16.1 UI process causes. The two message-number
+translation files share one row because one file serves each tree shape:
 
 | Patch | Fault it prevents |
 | --- | --- |
