@@ -254,6 +254,18 @@ for (const table of TABLES) {
     `${defaulted.status}/${defaulted.compared}`,
     "exact/8"
   );
+
+  // 上面那条区分不开默认值：8 项零差异在 1 到 8 的任何下限下都答 exact，把默认值改成 1 也照样通过。
+  // 能测出默认值的是 7 项：默认 8 时低于下限答 insufficient，默认被改小到 7 或更低就变成 exact。
+  const thinDefaulted = match(observed(COVER.slice(0, 7)), catalog[table], catalog.probes, {
+    groups: ALL_GROUPS,
+    webObservable: true
+  });
+  check(
+    `${table} 省略 minCompared 时 7 项探针低于默认下限`,
+    `${thinDefaulted.status}/${thinDefaulted.compared}`,
+    "insufficient/7"
+  );
 }
 
 /* ---------------- segments：只合并相邻且整行特征相同的版本 ---------------- */
@@ -290,6 +302,17 @@ for (const table of TABLES) {
   );
   check(`${table} 首段从 9 开始`, segs[0].versions.join(","), FIRST_SEGMENT[table]);
   check(`${table} 末段是 27.3`, segs[segs.length - 1].versions.join(","), "27.3");
+
+  // 真实 catalog 里没有「首尾向量相同、中间不同」的相邻排列，只靠上面的 24 段测不出「只合并相邻」
+  // 与「按 key 全局合并」的区别：两种实现在真实表上答案相同。这里把 9、17.5、9 三行依次喂进去，
+  // 全局合并的实现在首尾两行上会并成一段，正确答案是三段且顺序不变。
+  checkJson(
+    `${table} 首尾同行中间不同时不跨过中间行合并`,
+    segments([rowOf(table, "9"), rowOf(table, "17.5"), rowOf(table, "9")], catalog.probes).map(
+      (seg) => seg.versions.join(",")
+    ),
+    ["9", "17.5", "9"]
+  );
 }
 
 /* ---------------- match：none 的最近邻排序 ---------------- */

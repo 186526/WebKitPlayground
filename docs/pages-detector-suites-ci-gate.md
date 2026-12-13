@@ -75,21 +75,19 @@
 
 ## 5. `test-matcher.mjs` 钉住什么
 
-这一套钉住 `pages/matcher.js` 的三态判定、分组过滤、`minCompared` 下限、区间合并与最近邻排序，共 81 项检查，用时不到 0.1 秒。输入一律取真实的 `pages/catalog.json`：63 个 probe（js 40、wasm 8、web 15），`safari` 与 `safariIos` 各 51 行。需要特定零差异组合的地方，也从真实 probe 里取字段拼成行，行里的 `group` 因此就是页面调用时的同一份分组数据。
+这一套钉住 `pages/matcher.js` 的三态判定、分组过滤、`minCompared` 下限、区间合并与最近邻排序，共 85 项检查，用时不到 0.1 秒。输入一律取真实的 `pages/catalog.json`：63 个 probe（js 40、wasm 8、web 15），`safari` 与 `safariIos` 各 51 行。需要特定零差异组合的地方，也从真实 probe 里取字段拼成行，行里的 `group` 因此就是页面调用时的同一份分组数据。
 
-| 检查 | 钉住的行为 |
-| --- | --- |
-| 两张表各 51 行，每行写全 63 个 probe | catalog 没有被换成更小的表；先把这一点钉住，下面的行号与段数才有意义 |
-| 51 行逐行自比 | 每一行的实测向量精确命中它自己所在的那一段，`compared` 为 63，`intervals` 只有这一段；页面之外的任何一行读错都会在这里失败 |
-| `compare()` 的 null 两侧各一条 | 参考侧为 `null`、实测侧为 `null` 都使 `compared` 不增；`fetch` 在 9 上是 `false`、在 17.5 上是 `true`，这两行是现成对照 |
-| `compare()` 的 `false` 两侧各两条 | 参考 `false` 对着实测 `false` 计一项、零差异；参考 `true` 对着实测 `false` 计一项差异，并写出两边的值。一条实测 `null` 让 `compared` 少 1，一条实测 `false` 不让 `compared` 少 |
-| `compare()` 的分组过滤六条 | 全组 63、js 40、wasm 8、web 15、js+wasm 48；`groups` 为 `null` 时不过滤 |
-| `webObservable=false` 四条 | 比对数落到 48；三组各翻一项时三项差异只剩 js 与 wasm 两项，web 组一项不剩 |
-| `match()` 的空输入四条 | 空对象与全 `null` 实测值在两张表上都返回 `insufficient`、`compared` 0、`intervals` 与 `neighbors` 为空 |
-| `match()` 的下限两侧六条 | 8 项探针（`shadowRoot`、`asyncFunction`、`arrayFlat`、`abortController`、`promiseAllSettled`、`optionalChaining`、`arrayBufferTransfer`、`viewTransition`）在两张表里都唯一确定 `17.4–17.6`；7 项就只够缩到九个候选段，返回 `insufficient`。省略 `minCompared` 时取下限 8 |
-| `segments()` 的七条 | 每表 24 段；各段版本按原顺序拼回整张表；段内整行特征相同、相邻段不同；`from`/`to` 取段首段尾；首段为 `9,9.1`（Safari）与 `9,9.3`（iOS），末段为 `27.3` |
-| 最近邻排序四条 | 差异数升序、同差异数按 `compared` 降序、最多两段；真实 catalog 上全反实测值时两个最近邻的差异数按升序排列 |
-| `insufficient` 里的区间三条 | 见下一节 |
+| 检查 | 条数 | 钉住的行为 |
+| --- | --- | --- |
+| catalog 形状：probe 数与三个分组计数，加上两张表各 4 条 | 12 | catalog 没有被换成更小的表；每行写全 63 个 probe；51 行逐行自比时每一行都精确命中自己所在的那一段，`compared` 为 63，`intervals` 只有这一段。先把这一点钉住，下面的行号与段数才有意义 |
+| `compare()` 的三态 | 9 | 参考侧为 `null`、实测侧为 `null` 都使 `compared` 不增；参考 `false` 对着实测 `false` 计一项、零差异；参考 `true` 对着实测 `false` 计一项差异，并写出两边的值。一条实测 `null` 让 `compared` 少 1，一条实测 `false` 不让 `compared` 少。`fetch` 在 9 上是 `false`、在 17.5 上是 `true`，这两行是现成对照 |
+| `compare()` 的分组过滤与 `webObservable` | 11 | 全组 63、js 40、wasm 8、web 15、js+wasm 48；`groups` 为 `null` 时不过滤。`webObservable=false` 时比对数落到 48，三组各翻一项时三项差异只剩 js 与 wasm 两项，web 组一项不剩 |
+| `match()` 的空输入（每表 2 条） | 4 | 空对象与全 `null` 实测值在两张表上都返回 `insufficient`、`compared` 0、`intervals` 与 `neighbors` 为空 |
+| `match()` 的下限两侧（每表 9 条） | 18 | 8 项探针（`shadowRoot`、`asyncFunction`、`arrayFlat`、`abortController`、`promiseAllSettled`、`optionalChaining`、`arrayBufferTransfer`、`viewTransition`）在两张表里都唯一确定 `17.4–17.6`；7 项就只够缩到九个候选段，返回 `insufficient`。省略 `minCompared` 时取下限 8：8 项零差异答 `exact`，这一条区分不开下限，所以另有 7 项零差异在省略 `minCompared` 时答 `insufficient`，默认值被改小到 7 或更低时它失败 |
+| `segments()`（每表 9 条） | 18 | 每表 24 段；各段版本按原顺序拼回整张表；段内整行特征相同、相邻段不同；`from`/`to` 取段首段尾；首段为 `9,9.1`（Safari）与 `9,9.3`（iOS），末段为 `27.3`。真实 catalog 里没有首尾相同、中间不同的相邻排列，另一条把 `9`、`17.5`、`9` 三行依次喂进去要求三段，按 key 全局合并的实现在这里会并成两段 |
+| 最近邻排序 | 7 | 差异数升序、同差异数按 `compared` 降序、最多两段、`none` 不带精确区间；真实 catalog 上全反实测值时状态为 `none`，两个最近邻的差异数按升序排列 |
+| `insufficient` 里的区间 | 6 | 见下一节 |
+| 合计 | 85 | `node scripts/test-matcher.mjs` 的输出行数与这一列相等 |
 
 ## 6. `insufficient` 结果的 `intervals` 只收达到下限的段
 
@@ -116,7 +114,7 @@
 ```bash
 node scripts/test-detectors-platform.mjs   # 44 项 ok，结尾「全部通过」，rc 0
 node scripts/test-detectors-wasm.mjs       # 9 项 ok、1 项 skip，结尾「全部通过（9 项检查，1 项跳过）」，rc 0
-node scripts/test-matcher.mjs              # 81 项 ok，结尾「全部通过」，rc 0
+node scripts/test-matcher.mjs              # 85 项 ok，结尾「全部通过」，rc 0
 ```
 
 三套在 node 24.15.0 上依次运行，退出码都是 0，`test-matcher.mjs` 用时约 0.06 秒。
