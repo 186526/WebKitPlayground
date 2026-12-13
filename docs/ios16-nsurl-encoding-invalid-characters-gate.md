@@ -174,12 +174,12 @@ checker 在 `.github/workflows/build-webkit.yml` 里出现六次，与已合并�
 
 | 位置 | 行 | 作用 |
 | --- | --- | --- |
-| 每 ref 的默认值 | `:638` | `ref_needs_nsurl_encoding_gate=0` |
-| 预检 | `:941-964` | 调用 `--needs-gate`，0 记 1，3 视为跳过，其余退出码打 `::error::` 并终止 |
-| 回显 | `:1175` | 打印该 ref 是否需要本补丁 |
-| 应用循环的跳过分支 | `:1370-1385` | 补丁不套用且 flag 为 1 时打 `REQUIRED PATCH DOES NOT APPLY` 并退出 1 |
-| 应用成功后的复检 | `:1688-1695` | 补丁套上但没有实际效果时打 `PATCH APPLIED BUT HAS NO EFFECT` 并退出 1 |
-| 独立 gate 步骤 | `:2068-2085` | `Check the NSURL encoding initializer is unreachable from the 16.1 build`，条件为 `if: inputs.apply_patch == 'true'` |
+| 每 ref 的默认值 | `:641` | `ref_needs_nsurl_encoding_gate=0` |
+| 预检 | `:944-967` | 调用 `--needs-gate`，0 记 1，3 视为跳过，其余退出码打 `::error::` 并终止 |
+| 回显 | `:1252` | 打印该 ref 是否需要本补丁 |
+| 应用循环的跳过分支 | `:1447-1462` | 补丁不套用且 flag 为 1 时打 `REQUIRED PATCH DOES NOT APPLY` 并退出 1 |
+| 应用成功后的复检 | `:1854-1861` | 补丁套上但没有实际效果时打 `PATCH APPLIED BUT HAS NO EFFECT` 并退出 1 |
+| 独立 gate 步骤 | `:2308-2325` | `Check the NSURL encoding initializer is unreachable from the 16.1 build`，条件为 `if: inputs.apply_patch == 'true'` |
 
 预检与复检都要求 `PlatformHave.h` 与 `PlatformPasteboardIOS.mm` 同时存在，因为 checker 两个文件都读。
 
@@ -190,5 +190,5 @@ checker 在 `.github/workflows/build-webkit.yml` 里出现六次，与已合并�
 本文的读数来自源码、预处理器求值与 checker 退出码，没有做真实构建，也没有在设备上复跑那批 selector
 探测（那批读数是 tower 提供的）。
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 42 个步骤，其中 37 个带 `run:` 块，
-37 个全部通过 `bash -n`。没有触发真实的 GitHub Actions 运行。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 45 个步骤，其中 40 个带 `run:` 块，
+40 个全部通过 `bash -n`。没有触发真实的 GitHub Actions 运行。
