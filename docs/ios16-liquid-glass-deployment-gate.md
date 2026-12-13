@@ -1,6 +1,6 @@
 # 626 树把 Liquid Glass 的滚动口袋 API 编进 16.1 产物，以及给 `HAVE_LIQUID_GLASS` 加 26.0 版本门、补齐四个调用点保护的补丁
 
-`patches/ios16-liquid-glass-deployment-gate.patch` 把 `Source/WTF/wtf/PlatformHave.h` 的 `HAVE_LIQUID_GLASS` 从「所有 iOS 构建都为 1」改成「部署目标到 26.0 才为 1」，在四个文件里把十二个发送点放进 `#if HAVE(LIQUID_GLASS)`，并给 `isLiquidGlassEnabled()` 的四个未保护调用点补上同一个宏。本文记录这十二个发送点在 16.1 UIKit 上为什么会让进程终止、四个调用点为什么在宏关闭后编译失败、门槛为什么定在 26.0、`AllowedSPI.toml` 的条目为什么不报未使用、以及工作流按什么条件跳过这条补丁。
+`patches/ios16-liquid-glass-deployment-gate.patch` 把 `Source/WTF/wtf/PlatformHave.h` 的 `HAVE_LIQUID_GLASS` 从「所有 iOS 构建都为 1」改成「部署目标到 26.0 才为 1」，在三个文件里把十二个发送点放进 `#if HAVE(LIQUID_GLASS)`，并给 `isLiquidGlassEnabled()` 的四个未保护调用点补上同一个宏。本文记录这十二个发送点在 16.1 UIKit 上为什么会让进程终止、四个调用点为什么在宏关闭后编译失败、门槛为什么定在 26.0、`AllowedSPI.toml` 的条目为什么不报未使用、以及工作流按什么条件跳过这条补丁。
 
 行号取自两棵未打补丁的检出：`/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树，HEAD `2c78fb2b07`）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）。
 
@@ -103,7 +103,7 @@ iOS 与 macCatalyst 共用 `__IPHONE_OS_VERSION_MIN_REQUIRED`。
 
 这两处的 `#else` 主体不碰 `_impl`，改成 `#elif HAVE(LIQUID_GLASS)` 后，宏关闭时整个函数体为空，`#endif` 之后也没有剩余代码，语义完整。
 
-`_updateHiddenScrollPocketEdges`（`:3769` 起）不行。它的 `#else` 分支是 `_impl->updateScrollPocket()`，而 `updateScrollPocket()` 只声明在 `Source/WebKit/UIProcess/mac/WebViewImpl.h:890`，该头文件的整个主体在 `:32` 的 `#if PLATFORM(MAC)` 到 `:1300` 的 `#endif // PLATFORM(MAC)` 之间；`Source/WebKit/UIProcess/API/Cocoa/WKWebViewInternal.h:407` 也只在 `PLATFORM(MAC)` 下声明 `_impl` 成员。所以 iOS 编译单元即使 import 了那份头，也看不到这两个名字，宏一关就落到这个分支会直接编译失败。补丁因此保留平台分派，只把宏放进 iOS 分支内部：
+`_updateHiddenScrollPocketEdges`（`:3770` 起）不行。它的 `#else` 分支是 `_impl->updateScrollPocket()`，而 `updateScrollPocket()` 只声明在 `Source/WebKit/UIProcess/mac/WebViewImpl.h:890`，该头文件的整个主体在 `:32` 的 `#if PLATFORM(MAC)` 到 `:1300` 的 `#endif // PLATFORM(MAC)` 之间；`Source/WebKit/UIProcess/API/Cocoa/WKWebViewInternal.h:407` 也只在 `PLATFORM(MAC)` 下声明 `_impl` 成员。所以 iOS 编译单元即使 import 了那份头，也看不到这两个名字，宏一关就落到这个分支会直接编译失败。补丁因此保留平台分派，只把宏放进 iOS 分支内部：
 
 ```
 #if PLATFORM(IOS_FAMILY)
@@ -246,13 +246,13 @@ requires = ["HAVE_LIQUID_GLASS"]
 
 14 条用例覆盖 iOS 16.1/17.0/18.4/25.0（期望 0）、iOS 26.0（期望 1）、macCatalyst 16.1（0）与 26.0（1）、macOS 15（0）与 26（1）、visionOS 26.0（1）、tvOS 25（0）与 26（1）、watchOS 25（0）与 26（1）。
 
-**第二件：调用点的门。** `unguarded_sends()` 逐行扫描 `SEND_SOURCES` 列出的文件，维护 `#if/#elif/#else/#endif` 的分支栈；分支栈里没有任何一个分支既提到 `HAVE(LIQUID_GLASS)`/`HAVE_LIQUID_GLASS`、又不是以否定形式打开时，出现该文件的 token 就报一条失败。token 列表按文件写死：`WKWebView.mm` 七个滚动口袋 selector、`WKWebViewIOS.mm` 与 `WKContentViewInteraction.mm` 各一个 `_usesHardTopScrollEdgeEffect`，另外六个文件是 `isLiquidGlassEnabled()` 或 `setLiquidGlassEnabled(` 的消费者。
+**第二件：调用点的门。** `unguarded_sends()` 逐行扫描 `SEND_SOURCES` 列出的文件，维护 `#if/#elif/#else/#endif` 的分支栈；分支栈里没有任何一个分支既提到 `HAVE(LIQUID_GLASS)`/`HAVE_LIQUID_GLASS`、又不是以否定形式打开时，出现该文件的 token 就报一条失败。token 列表按文件写死：`WKWebView.mm` 七个滚动口袋 selector、`WKWebViewIOS.mm` 与 `WKContentViewInteraction.mm` 各一个 `_usesHardTopScrollEdgeEffect`，另外七个文件是 `isLiquidGlassEnabled()` 或 `setLiquidGlassEnabled(` 的消费者。
 
-判据的极性由 `fences()` 决定。分支以 `#if !HAVE(LIQUID_GLASS)`、`#if !HAVE_LIQUID_GLASS`、`#if !defined(HAVE_LIQUID_GLASS)`、`#ifndef HAVE_LIQUID_GLASS`、`#elif !HAVE(LIQUID_GLASS)` 这类否定形态打开时不算门，因为那正是宏为 0 的分支，发送照样进编译。只是因为宏名出现就算门的裸匹配会把这种分支误判成已保护。裸拼写 `HAVE_LIQUID_GLASS` 必须和前两种一起列进否定形态：`GUARD` 接受这种拼写，漏掉它时 `#if !HAVE_LIQUID_GLASS` 会同时被当成门。`#if HAVE(LIQUID_GLASS) && ENABLE(...)` 仍算门：只读第一个项，后面 `||` 连接的条件只能扩大正分支，不会把宏关掉。正分支里的 `#else` 也仍算门：分支栈里保留着同一层的 `#if HAVE(LIQUID_GLASS)`，`#else` 自身不含宏名，不会单独匹配。
+判据的极性由 `fences()` 决定。分支以 `#if !HAVE(LIQUID_GLASS)`、`#if !HAVE_LIQUID_GLASS`、`#if !defined(HAVE_LIQUID_GLASS)`、`#ifndef HAVE_LIQUID_GLASS`、`#elif !HAVE(LIQUID_GLASS)`、`#if !(HAVE(LIQUID_GLASS))`、`#if HAVE(LIQUID_GLASS) == 0`、`#if 0 == HAVE(LIQUID_GLASS)` 这类否定形态打开时不算门，因为那正是宏为 0 的分支，发送照样进编译。只是因为宏名出现就算门的裸匹配会把这种分支误判成已保护。裸拼写 `HAVE_LIQUID_GLASS` 必须和其它一种一起列进否定形态：`GUARD` 接受这种拼写，漏掉它时 `#if !HAVE_LIQUID_GLASS` 会同时被当成门。取反号与括号之间、`defined` 与操作数之间允许有空白。比较式只认与 0 比较的两种顺序，`#if HAVE(LIQUID_GLASS) == 1` 与 `#if 1 == HAVE(LIQUID_GLASS)` 仍算门。`#if HAVE(LIQUID_GLASS) && ENABLE(...)` 仍算门：只读第一个项，后面 `||` 连接的条件只能扩大正分支。正分支里的 `#else` 也仍算门：分支栈里保留着同一层的 `#if HAVE(LIQUID_GLASS)`，`#else` 自身不含宏名，不会单独匹配。
 
 `SEND_SOURCES` 里 `WKWebView.mm` 的 SPI setter 词元是 `_setPrefersSolidColorHardPocket:useSolidColor`，与 `:3766` 的真实行一致。`_setPrefersSolidColorHardPocket:forEdge:` 这种写法在该行里从不出现，用它作词元会让「getter 在宏内、setter 在宏外」的树通过检查。
 
-否定形态的合成用例实测过：修复前 `#if !HAVE(LIQUID_GLASS)` 里的调用返回 `Result: PASS`（rc=0），修复后返回 rc=1 并逐行点名；五种否定形态各一条，全部命中。正向形态（`#if HAVE(...)`、`#if HAVE(...) && ...`、正分支 `#elif`、正分支 `#else`、`#ifdef`）仍返回 rc=0。setter 同理：旧词元下 getter 内 / setter 外的树返回 rc=0，新词元下返回 rc=1 并点名 setter 所在行。这些用例落在 `scripts/test-check-liquid-glass-gate.py`。
+否定形态的合成用例实测过：修复前 `#if !HAVE(LIQUID_GLASS)` 里的调用返回 `Result: PASS`（rc=0），修复后返回 rc=1 并逐行点名；九种否定形态各一条，全部命中。正向形态（`#if HAVE(...)`、`#if HAVE(...) == 1`、`#if 1 == HAVE(...)`、`#if HAVE(...) && ...`、正分支 `#elif`、正分支 `#else`、`#ifdef`）仍返回 rc=0。setter 同理：旧词元下 getter 内 / setter 外的树返回 rc=0，新词元下返回 rc=1 并点名 setter 所在行。这些用例落在 `scripts/test-check-liquid-glass-gate.py`，共 18 例。
 
 退出码：`0` 需要门、`1` 无法判断、`3` 不需要。`--needs-gate` 时 0 与 3 的含义互换。
 

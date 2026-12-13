@@ -256,19 +256,28 @@ CONDITIONAL = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 # The macro may be spelled HAVE(LIQUID_GLASS) or HAVE_LIQUID_GLASS; Platform.h expands the first to
 # the second, and a patch is free to write either inside an #if or an #elif arm.
 GUARD = re.compile(r"HAVE\s*\(\s*" + MACRO.removeprefix("HAVE_") + r"\s*\)|\b" + MACRO + r"\b")
-# The same two spellings behind a leading negation open the arm where the macro is off, which is
-# exactly the arm that compiles the sends on a 16.1 target, so such an arm must not fence. The bare
-# HAVE_LIQUID_GLASS spelling is matched too, because GUARD accepts it and otherwise an arm opens
-# with `!HAVE_LIQUID_GLASS` while still reading as a gate. Only the first term is read: a later
-# `|| !HAVE(...)` widens a positive arm instead of turning it off.
+# The macro can be turned off in more than one syntax, and every one of them opens the arm where the
+# macro is 0 — the arm that compiles the sends on a 16.1 target — so every one must stop the branch
+# from fencing. The forms are a leading negation with the argument bare (`!HAVE_LIQUID_GLASS`), with
+# the argument parenthesised (`!(HAVE(LIQUID_GLASS))`), or behind `defined`
+# (`!defined(HAVE_LIQUID_GLASS)`, `!defined HAVE_LIQUID_GLASS`), and a comparison against zero in
+# either order (`HAVE(LIQUID_GLASS) == 0`, `0 == HAVE(LIQUID_GLASS)`). The bare HAVE_LIQUID_GLASS
+# spelling is covered by the same feature group because GUARD accepts it. Only the first term is
+# read: a later `|| !HAVE(...)` widens a positive arm instead of turning it off.
+_FEATURE = "(?:" + GUARD.pattern + ")"
 NEGATED_GUARD = re.compile(
-    r"^#(?:if|elif)\s*!\s*(?:HAVE\s*\(\s*"
-    + MACRO.removeprefix("HAVE_")
-    + r"\s*\)|defined\s*\(?\s*"
+    r"^#(?:if|elif)\b\s*\(*\s*(?:"
+    r"!\s*\(*\s*(?:defined\s*\(?\s*"
     + MACRO
     + r"\b|"
-    + MACRO
-    + r"\b)"
+    + _FEATURE
+    + r")\s*\)*"
+    r"|"
+    + _FEATURE
+    + r"\s*==\s*0\b"
+    r"|0\s*==\s*"
+    + _FEATURE
+    + r")"
 )
 
 
