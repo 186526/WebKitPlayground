@@ -373,11 +373,14 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   iOS 16 deployment target`, `Check the CoreGraphics SPI names are gated in the legacy allowlists`,
   `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
   CoreText and IOSurface switches are behind their deployment targets`,
+  `Refuse a registered-port patch that no longer matches its pins`,
   `Check the isInteractivelyResizing read keeps its capability test and polarity`.
   `Refuse a build that ships 18.3 without the message number translation` carries no `apply_patch`
   condition, so on such a ref `apply_patch=false` fails instead of quietly shipping a deb that leaves
   every page blank under 16.1. The SPI audit one carries no `apply_patch` condition either, because
-  the run that skips the patch is the run that most needs to know the allowlist is still ungated.
+  the run that skips the patch is the run that most needs to know the allowlist is still ungated. The
+  registered-port one carries none either, because it pins `patches/` as committed and the drift
+  lives in the repository rather than in a checkout.
 - `Refuse a document that cites a file this repository does not hold` — resolves every `docs/`,
   `scripts/` and `tools/` path cited by `docs/*.md` and this file, from the repository root first
   and from the citing document's own directory second, and stops the run on one that does not
@@ -472,7 +475,12 @@ target 16.1:
 soon as it writes its first JIT page: `ios18-xpc-registered-port-helper` is the helper-side client,
 bootstrap reply and timeout logging; `ios18-xpc-registered-port-ui` is `launchWithRegisteredPort` on
 the UI side, using `posix_spawnattr_set_registered_ports_np` and marking the helper debugged. Both are
-generated against the 626 tree, and the apply loop has no `case` for this family.
+generated against the 626 tree, and the apply loop has no `case` for this family. The third patch
+these two rely on, `ios18-public-sdk-xpc-main`, is listed under `ios18-public-sdk-*` above.
+`scripts/check-registered-port-spawn.py` pins all three by whole-file SHA-256 and by golden text, and
+`Refuse a registered-port patch that no longer matches its pins` runs it before the build; see
+[`ios16-registered-port-spawn-gate.md`](docs/ios16-registered-port-spawn-gate.md) for what each pin
+proves and why a digest has to move with any edit.
 
 `ios27-*` — 2 patches for a warning group the 626 tree made fatal in the targets that inherit it:
 
@@ -503,7 +511,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 48 records, grouped by what they answer.
+`docs/` holds 49 records, grouped by what they answer.
 
 Using and installing the override (5):
 
@@ -577,7 +585,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (19):
+Building (20):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -636,6 +644,10 @@ Building (19):
   has no exception block, the proof that the merged window-scene geometry gate already carries the
   `respondsToSelector:` guard, why no second patch can exist beside it, and the polarity hole
   `check-interactive-resize-guard.py` closes.
+- [`ios16-registered-port-spawn-gate.md`](docs/ios16-registered-port-spawn-gate.md) — the three
+  registered-port patches `scripts/check-registered-port-spawn.py` pins by digest and golden text,
+  what each pinned region proves, the `#if USE(EXTENSIONKIT)` enclosure the pin cannot cover, and why
+  a digest has to move with any edit to those patches.
 
 - [`ios16-secure-coding-deployment-gates.md`](docs/ios16-secure-coding-deployment-gates.md) — the two
   `WK_SECURE_CODING_*` macros 626 leaves on for every Cocoa platform, the tail block at
