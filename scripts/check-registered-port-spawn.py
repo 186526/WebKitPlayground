@@ -1,8 +1,34 @@
 #!/usr/bin/env python3
 # 黄金文本检查比较补丁原文，不能证明运行时控制流。
 # 补丁文件另以 SHA-256 整体校验。区间检查负责定位差异，哈希负责证明没有
-# 未被区间覆盖的改动。改补丁必须同时更新脚本里的哈希与对应区间常量。
-"""Check named-XPC fallback and XPC connection cleanup in the registered-port patches."""
+# 未被区间覆盖的改动。改补丁必须同时更新本脚本里的哈希与对应区间常量，
+# 否则哈希先失败，失败信息会点明要改哪个常量。
+"""Check the registered-port spawn contract and XPC cleanup in three patches.
+
+Each patch is pinned twice: one SHA-256 over the whole file, and the golden text of the regions
+that carry the contract. The digest is the outer gate, so an edit anywhere in a pinned patch fails
+here, and the message names the constant to update in this script. The region checks then say
+where the text moved.
+
+  ios18-xpc-registered-port-ui.patch
+    `launchWithRegisteredPort` spawns the helper through a registered Mach port and returns false,
+    so the caller falls through to named XPC, when the port or the spawn is unavailable;
+    `markHelperDebuggable` runs before the child can reach its first JIT page; every temporary
+    listener is cancelled before it is released.
+  ios18-xpc-registered-port-helper.patch
+    The helper adopts the connection from the designated registered slot, releases every right
+    `mach_ports_lookup` returned, and runs the main run loop instead of `dispatch_main`.
+  ios18-public-sdk-xpc-main.patch
+    The named-listener arm stops calling `xpc_main` and drives that same run loop.
+
+Open boundary in the UI patch: the registered-port block is compared as the hunk it is written in,
+which begins at its own `#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)`. The `#else` of
+`#if USE(EXTENSIONKIT)` that encloses the block is context this patch no longer carries, because
+commit f21c874 re-anchored the hunk for the 626 tree. The check therefore proves the guard as
+written, the order of the statements under it, and that named XPC follows it; it does not prove
+which arm of `USE(EXTENSIONKIT)` the hunk lands in. The device evidence for that enclosure is in
+docs/ios16-registered-port-spawn-gate.md.
+"""
 
 import argparse
 from hashlib import sha256
@@ -16,13 +42,16 @@ PATCHES = Path(__file__).resolve().parents[1] / "patches"
 UI_PATCH = PATCHES / "ios18-xpc-registered-port-ui.patch"
 HELPER_PATCH = PATCHES / "ios18-xpc-registered-port-helper.patch"
 XPC_MAIN_PATCH = PATCHES / "ios18-public-sdk-xpc-main.patch"
-UI_PATCH_SHA256 = "f8f1a3ad3506f029ff4fd6d136a29f1695842dc5b9aa6dc7f175b8b9fe37e801"
-HELPER_PATCH_SHA256 = "fc8c07cad82e9b0a90e6d2680e3098f1a7496362615c7207020ee185ce0e7907"
-XPC_MAIN_PATCH_SHA256 = "3558e61c0e1bf5f81d82bb8c15424ce98d3f11eddd5e9fb8f71d0a95537f0946"
-LAUNCH_BLOCK = '''     launchWithExtensionKit(*this, m_launchOptions.processType, m_client, WTFMove(handler));
- #else
-     auto name = serviceName(m_launchOptions, m_client);
-+#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)
+UI_PATCH_SHA256 = "8f91eb3992612a62b620eaf91d86f214cb88c4809cb63242b0c4dd2f1f4e4b5e"
+HELPER_PATCH_SHA256 = "32dcc933f4c0b84b54429f0092474072266c90599a07b11ebea44f249685d5c3"
+XPC_MAIN_PATCH_SHA256 = "d1775e843819b492a8a2f6cde9cb84dd73e3e84db92e6513a8e0a04bbb79d103"
+# The hunk that makes registered-port spawn the default in launchProcess. It is compared whole, so
+# the guard, the opt-out test, the spawn attempt, the fallback log and the named-XPC lines after it
+# are one unit. The guard reads `#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)` and not
+# `&& !USE(EXTENSIONKIT)` because f21c874 re-anchored this hunk on text both the 18.3 and 626 trees
+# carry. The enclosing `#else` of `#if USE(EXTENSIONKIT)` is therefore context this patch no longer
+# has, and this region cannot prove which arm the block lands in; see the module docstring.
+LAUNCH_BLOCK = '''+#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)
 +    // Registered-port spawn is the default; set WK_HELPER_SPAWN=launchd to use named XPC.
 +    if (auto mode = getenv("WK_HELPER_SPAWN"); !mode || strcmp(mode, "launchd")) {
 +        if (registeredPortsFunction() && launchWithRegisteredPort(name))
@@ -32,7 +61,8 @@ LAUNCH_BLOCK = '''     launchWithExtensionKit(*this, m_launchOptions.processType
 +#endif
      m_xpcConnection = adoptOSObject(xpc_connection_create(name, nullptr));
      finishLaunchingProcess(name);
- #endif'''
+ #endif
+ }'''
 LAUNCH_FUNCTION = '''bool ProcessLauncher::launchWithRegisteredPort(ASCIILiteral name)
 {
     ASSERT(RunLoop::isMain());
@@ -408,11 +438,16 @@ def check_regression(check, patch, description, replacements):
 
 
 def check_regressions(ui_patch, helper_patch):
-    service_name = "     auto name = serviceName(m_launchOptions, m_client);\n"
-    finish_launch = "     finishLaunchingProcess(name);\n #endif"
+    # f21c874 re-anchored the registered-port hunk, so the old `serviceName` context lines are
+    # gone. The property under test is unchanged: an `if (false)` that spans the registered-port
+    # selection and the named-XPC fallback leaves neither path reachable. The mutation is applied
+    # to the hunk as it now stands, opening before the guard and closing before the function's
+    # final `#endif`, so it is a well-formed edit of the current patch rather than of the old one.
+    launch_guard = "+#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)\n+    // Registered-port spawn is the default"
+    launch_tail = "     finishLaunchingProcess(name);\n #endif\n }"
     check_regression(check_ui, ui_patch, "if (false) wrapping registered-port selection and named-XPC fallback", [
-        (service_name, service_name + "+    if (false) {\n"),
-        (finish_launch, "     finishLaunchingProcess(name);\n+    }\n #endif"),
+        (launch_guard, "+    if (false) {\n" + launch_guard),
+        (launch_tail, "     finishLaunchingProcess(name);\n+    }\n #endif\n }"),
     ])
     spawn_failure = "+    if (auto error = spawnHelperWithRegisteredPort(helperPID, name, listenerPort)) {\n"
     restore_port = "+        *endpointPort = placeholderPort;"
@@ -476,10 +511,16 @@ def check_regressions(ui_patch, helper_patch):
     ])
 
 
-def check_patch_sha256(content, expected, path):
+def check_patch_sha256(content, expected, path, constant):
     actual = sha256(content).hexdigest()
     if actual != expected:
-        raise ValueError(f"{path}: SHA-256 mismatch: expected {expected}, got {actual}")
+        raise ValueError(f"{path} does not match the bytes pinned in {Path(__file__).name}.\n"
+                         f"  pinned   {constant} = \"{expected}\"\n"
+                         f"  actual   {actual}\n"
+                         f"If the edit to {path.name} was intended, set {constant} in "
+                         f"{Path(__file__).resolve()} to the actual value and re-derive the golden "
+                         f"text regions in that script to match; a digest that moves alone means the "
+                         f"region constants were not reviewed.")
 
 
 def check_hash_regression(helper_bytes):
@@ -488,11 +529,18 @@ def check_hash_regression(helper_bytes):
         raise ValueError("expected one helper #else insertion anchor")
     mutated = helper_bytes.replace(anchor, b" #else\n+    return 0;\n+    // The deb defaults", 1)
     try:
-        check_patch_sha256(mutated, HELPER_PATCH_SHA256, HELPER_PATCH.name)
+        check_patch_sha256(mutated, HELPER_PATCH_SHA256, HELPER_PATCH, "HELPER_PATCH_SHA256")
     except ValueError as error:
-        print(f"OK: regression rejected return 0 after helper #else ({error})")
+        print(f"OK: regression rejected return 0 after helper #else ({str(error).splitlines()[0]})")
         return
     raise ValueError("regression accepted: return 0 after helper #else")
+
+
+PINNED = (
+    (UI_PATCH_SHA256, "UI_PATCH_SHA256", "patch"),
+    (HELPER_PATCH_SHA256, "HELPER_PATCH_SHA256", "helper_patch"),
+    (XPC_MAIN_PATCH_SHA256, "XPC_MAIN_PATCH_SHA256", "xpc_main_patch"),
+)
 
 
 def main():
@@ -501,16 +549,13 @@ def main():
     parser.add_argument("--helper-patch", type=Path, default=HELPER_PATCH)
     parser.add_argument("--xpc-main-patch", type=Path, default=XPC_MAIN_PATCH)
     args = parser.parse_args()
+    paths = {"patch": args.patch, "helper_patch": args.helper_patch, "xpc_main_patch": args.xpc_main_patch}
     try:
-        ui_bytes = args.patch.read_bytes()
-        helper_bytes = args.helper_patch.read_bytes()
-        xpc_main_bytes = args.xpc_main_patch.read_bytes()
-        check_patch_sha256(ui_bytes, UI_PATCH_SHA256, args.patch)
-        check_patch_sha256(helper_bytes, HELPER_PATCH_SHA256, args.helper_patch)
-        check_patch_sha256(xpc_main_bytes, XPC_MAIN_PATCH_SHA256, args.xpc_main_patch)
-        ui_patch = ui_bytes.decode("utf-8")
-        helper_patch = helper_bytes.decode("utf-8")
-        xpc_main_patch = xpc_main_bytes.decode("utf-8")
+        contents = {key: paths[key].read_bytes() for key in paths}
+        for expected, constant, key in PINNED:
+            check_patch_sha256(contents[key], expected, paths[key], constant)
+        ui_patch, helper_patch, xpc_main_patch = (contents[key].decode("utf-8")
+                                                  for key in ("patch", "helper_patch", "xpc_main_patch"))
         check_ui(ui_patch)
         check_helper(helper_patch)
         check_xpc_main(xpc_main_patch)
@@ -521,7 +566,7 @@ def main():
         check_regression(check_xpc_main, xpc_main_patch, "dispatch_main in shared main-loop driver", [
             ("+    CFRunLoopRun();", "+    dispatch_main();"),
         ])
-        check_hash_regression(helper_bytes)
+        check_hash_regression(contents["helper_patch"])
     except (OSError, ValueError) as error:
         print(f"FAIL: {args.patch}, {args.helper_patch}, {args.xpc_main_patch}: {error}\n\nResult: FAIL", file=sys.stderr)
         return 1
