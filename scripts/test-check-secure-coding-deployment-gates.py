@@ -125,9 +125,9 @@ def case(label: str, header_text: str, expected_status: int,
 def main() -> int:
     patched = REQUEST_PATCHED + PROTECTION_SPACE_CLAUSE
 
-    # The patched shape passes, and a second run skips. Each pass asserts a boundary line as well as
-    # the trailer: the skip path prints "Result: PASS (skipped)", which contains the bare trailer, so
-    # the trailer alone would hold for a header the checker never found the macro in.
+    # The patched shape passes, and a second run skips. A header that defines neither macro draws a
+    # SKIP line per macro and then the ordinary "\nResult: PASS", with no ok line, so the trailer
+    # cannot tell a pass from a skip and each positive case pins the boundary lines as well.
     request_line = f"ok   iOS 16.1: {REQUEST} is 0"
     protection_space_line = f"ok   iOS 16.1: {PROTECTION_SPACE} is 0"
     passed = "\nResult: PASS\n"
