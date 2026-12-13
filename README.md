@@ -330,10 +330,18 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 
 - `Run every checker test suite before the build starts` — runs every `scripts/test-*.py` suite
   discovered from the tree, so a suite a later mission adds is picked up without editing the step,
-  before anything is cloned or built, so a checker that has stopped noticing its defect stops the run
-  in its first minute rather than at its end. The step fails when no suite ran, either because the
-  tree holds none or because every match is on the skip list, and when a name on that skip list is no
-  longer on disk. `scripts/test-check-translation-switch.py` is the one
+  and then the one shell suite it names outright, `scripts/test-check-ios-deployment-gates.sh`. Both
+  run before anything is cloned or built, so a checker that has stopped noticing its defect stops the
+  run in its first minute rather than at its end. The shell suite has its own list, counter and
+  guard because the `scripts/test-*.py` glob cannot match a `.sh` file, and because that loop runs
+  every match through `python3`, which would fail on a shell suite rather than execute it. The shell
+  suite pins `scripts/check-ios-deployment-gates.sh`, which `Assert iOS 16.1 deployment gates` and
+  `Verify the packaged deb and its source` both call: it builds synthetic Mach-O fixtures, so it
+  needs no WebKit checkout, and it reads them with the `lipo` and `llvm-objdump` the selected Xcode
+  provides through `xcrun`, plus the `dpkg-deb` the same step installs before the python loop. The
+  step fails when no python suite ran, either because the tree holds none or because every match is
+  on the skip list, when a name on that skip list is no longer on disk, and when the shell suite is
+  missing from disk or its counter reaches zero. `scripts/test-check-translation-switch.py` is the one
   entry on that list: it stays where it was, inside the translation-switch step, because it takes
   about ten minutes. The two packaging suites run the maintainer scripts
   `scripts/package-webkit-device-deb.sh` generates, and those call the GNU `realpath -m` and
@@ -392,13 +400,18 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   and from the citing document's own directory second, and stops the run on one that does not
   exist. It reads no WebKit tree, so it costs seconds there instead of after the build. A path that
   is deliberately historical carries `<!-- doc-reference: historical -->` on its citation line.
-- `Check that pages/detectors.js still answers every probe the published page reports` — the last of
-  the pre-build test steps, running `scripts/test-detectors-platform.mjs` and
+- `Check that pages/detectors.js still answers every probe the published page reports` — the last
+  test step before `Build`, running `scripts/test-detectors-platform.mjs` and
   `scripts/test-detectors-wasm.mjs`, the only two things that execute the `pages/detectors.js` the
-  published site ships. `actions/setup-node` pins `node-version` 24.22.3 in the step before it: the
+  published site ships. The checker suites that guard this repository's own scripts run earlier, in
+  `Run every checker test suite before the build starts`, before the WebKit clone; this one needs
+  nothing from that clone either, but it sits here because `actions/setup-node` is what provides the
+  interpreter. `actions/setup-node` pins `node-version` 24.22.3 in the step before it: the
   image default 22.23.5 carries no `WebAssembly.promising`, so the wasm suite's positive JSPI case
   fails there. Both steps carry no `apply_patch` condition.
-- `Assert iOS 16.1 deployment gates` runs last, over the built images.
+- `Assert iOS 16.1 deployment gates` is the first step after `Build`, reading the images it just
+  produced with `scripts/check-ios-deployment-gates.sh --build-dir`; the same checker runs again in
+  `Verify the packaged deb and its source`, this time in `--deb` mode over the packaged archive.
 
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` rather than a WebKit
 tree. It holds the constructs the eleven registration sections of `docs/` cite — flag assignments,
