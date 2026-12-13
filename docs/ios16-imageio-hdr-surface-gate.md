@@ -171,16 +171,25 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 ## 9. 工作流里的注册
 
-`.github/workflows/build-webkit.yml` 有六处：
+`.github/workflows/build-webkit.yml` 里五处注册点，另有一个独立步骤。每处按它在文件里的文本定位，不按行号：新增任何一条门禁都会把下方所有行号推开，而定位文本不随编辑移动。
 
-1. **flag 初始化**（`:648`）`ref_needs_imageio_hdr_gate=0`，在 CoreGraphics、CoreText、IOSurface 三条 alpha 门禁的 flag 之后。
-2. **检测块**（`:1343-1373`）`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本；退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。
-3. **回显**（`:1461`）。
-4. **跳过分支**（`:1953-1970`）`git apply --check` 失败时进 `case` 臂：flag 不为 1 打印 `<ref> has no open HAVE_SUPPORT_HDR_DISPLAY block to gate` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
-5. **应用后检查**（`:2267-2284`）补丁应用成功后以普通模式重跑检查脚本，失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。
-6. **独立门禁步骤**（`:2732-2757`，`Check the ImageIO HDR surface is compiled out below its deployment target`）`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
+| 注册点 | 内容 |
+| --- | --- |
+| 标志初始化 | `ref_needs_imageio_hdr_gate=0`，在 CoreGraphics、CoreText、IOSurface 三条 alpha 门禁的标志之后 |
+| 预检 | 先判 `[ -f WebKit/Source/WTF/wtf/PlatformHave.h ]`，再跑 `check-imageio-hdr-surface-gate.py --needs-gate`；退出码 0 置标志，3 保持 0，其它值打印 `::error::check-imageio-hdr-surface-gate.py cannot decide for ${WEBKIT_REF}: exit ${imageio_hdr_gate_status}` 并 `exit 1` |
+| 回显 | `the ImageIO HDR surface gate patch is required in ${WEBKIT_REF}: ${ref_needs_imageio_hdr_gate}`，与其余 `ref_*` 标志的回显放在一起 |
+| `case` 臂 | `ios16-imageio-hdr-surface-gate.patch)`；`git apply --check` 失败时进这个臂：标志不为 1 打印 `${WEBKIT_REF} has no open HAVE_SUPPORT_HDR_DISPLAY block to gate: $p` 并跳过，标志为 1 打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1` |
+| 应用后复检 | `basename "$p")" = ios16-imageio-hdr-surface-gate.patch` 命中时以普通模式跑同一个脚本（不用 `--needs-gate`），失败打印 `PATCH APPLIED BUT HAS NO EFFECT: $p` 并 `exit 1` |
 
-整份工作流的 YAML 用 `yaml.safe_load` 解析通过（1 个 job、52 个 step），47 个 `run:` 块逐个 `bash -n` 全部通过。
+一个独立步骤：
+
+| 标题 | 条件 |
+| --- | --- |
+| `Check the ImageIO HDR surface is compiled out below its deployment target` | `if: success()` |
+
+这个步骤以普通模式跑同一个脚本，不看 `apply_patch` 的结果，因为跳过补丁的那次运行最需要这个答案：补丁没打上时，只有这一步会指出十六个 ImageIO 名与七个 CoreGraphics 名仍在编译单元里。
+
+整份工作流的 YAML 用 `yaml.safe_load` 解析通过，每个 `run:` 块逐个 `bash -n` 全部通过。
 
 ## 10. 没有执行的部分
 
