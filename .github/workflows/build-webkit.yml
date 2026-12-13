@@ -3044,8 +3044,9 @@ jobs:
         run: |
           set -euo pipefail
           # docs/ is the record of what was measured on the device, and a path in a sentence is
-          # the only thread from a claim back to its evidence. Sixteen sentences cited files whose
-          # `git log --all` returns no commit, so a reader following the thread reached nothing.
+          # the only thread from a claim back to its evidence. At the time of writing, 16
+          # (document, path) pairs cited files whose `git log --all` returns no commit, so a
+          # reader following the thread reached nothing.
           # The checker resolves every docs/, scripts/ and tools/ path a document names, from the
           # repository root first and from the citing document's own directory second, and fails
           # on the ones that do not exist. A deliberately historical path carries

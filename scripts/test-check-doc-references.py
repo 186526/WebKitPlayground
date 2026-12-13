@@ -147,6 +147,26 @@ def case_missing_path_next_to_glob() -> None:
          0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
 
 
+def case_markup_around_citation() -> None:
+    """Markdown emphasis and footnote markers wrap a complete path, not a truncated glob prefix.
+
+    Only a match whose tail is a glob metacharacter *and* which does not end in a file extension
+    is a glob; `**docs/gone.md**`, `_docs/gone.md_`, `docs/gone.md[^1]` and `docs/gone.md?` all
+    carry an extension, so each must still be checked. Every tree also cites a real file so the
+    run cannot pass by claiming no citation was found.
+    """
+    anchor = {"docs/anchor.md": "# anchor\n"}
+    for label, line in (
+            ("bold", "See **docs/gone.md** here.\n"),
+            ("italic", "See *docs/gone.md* here.\n"),
+            ("underscore", "See _docs/gone.md_ here.\n"),
+            ("footnote", "See docs/gone.md[^1].\n"),
+            ("question", "See docs/gone.md? here.\n")):
+        case(f"a missing path wrapped in {label} markup still fails",
+             {**anchor, "docs/citing.md": "See `docs/anchor.md`.\n" + line},
+             1, "FAIL: docs/citing.md:2 cites docs/gone.md, which does not exist")
+
+
 def case_citation_ends_file_without_newline() -> None:
     """A citation at end of file has an empty tail, and "" is a substring of every string.
 
@@ -268,6 +288,7 @@ def main() -> int:
     case_range_and_glob()
     case_glob_after_literal_prefix()
     case_missing_path_next_to_glob()
+    case_markup_around_citation()
     case_citation_ends_file_without_newline()
     case_range_on_missing()
     case_parent_relative()

@@ -25,7 +25,8 @@ the scan; the resolver and the scan are deliberately independent so widening the
 change how a citation that already resolves is read. A line range or anchor after a citation
 (`docs/x.md:888-898`) is not part of the path, and a glob is not a citation, whether it starts
 with the wildcard (`scripts/*.sh`) or with a literal prefix (`scripts/test-*.py`): neither names
-a file.
+a file. A path wrapped in markdown emphasis (`**docs/x.md**`, `_docs/x.md_`) or followed by a
+footnote marker (`docs/x.md[^1]`) is a citation, because the path itself is complete.
 
 Two kinds of exception exist, and both are declared at the citation rather than listed here:
 
@@ -61,24 +62,30 @@ SOURCES = ("docs/*.md", "README.md")
 HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 # The line range or anchor that follows a citation (docs/x.md:888-898, scripts/y.sh:329-342) is not
 # part of the path. The path therefore stops at the first character that cannot appear in one, and
-# a match needs a real basename so a bare directory prefix never counts on its own.
+# a match needs a real basename so a bare directory prefix never counts on its own. `_` is a word
+# character to `\w` but not part of a path here: in `_docs/gone.md_` it is markdown emphasis, so it
+# is kept out of both boundaries and the path inside reads as the citation it is.
 #
 # A glob is not a citation either, and the character class alone does not settle it: it starts a
 # match after any letter prefix, so `scripts/test-*.py` would be read as the truncated path
-# `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. A match is dropped when a glob
-# metacharacter sits immediately after it. The tail must be non-empty: at end of file it is "",
-# and "" is a substring of every string, so a citation that ends the file with no trailing
-# newline would be dropped instead of checked.
+# `scripts/test-` and `scripts/foo[0-9].py` as `scripts/foo`. A glob metacharacter right after a
+# match settles those truncated forms, but not a path wrapped in markdown emphasis: in
+# `**docs/gone.md**` and `docs/gone.md[^1]` the metacharacter follows a complete path. A match is
+# therefore dropped only when the tail is a glob metacharacter and the match itself does not end
+# in a file extension. The tail must be non-empty: at end of file it is "", and "" is a substring
+# of every string, so a citation that ends the file with no trailing newline would be dropped
+# instead of checked.
 GLOB = "*?["
+EXTENSION = re.compile(r"\.[A-Za-z0-9]+$")
 CITATION = re.compile(
-    r"(?<![\w/.:$-])"
+    r"(?<![A-Za-z0-9/.:$-])"
     r"(?:\.\.?/)*"
     r"("
     r"docs/[A-Za-z0-9_.-]+\.md"
     r"|scripts/[A-Za-z0-9_@+][A-Za-z0-9_./@+-]*"
     r"|tools/[A-Za-z0-9_@+][A-Za-z0-9_./@+-]*"
     r")"
-    r"(?![\w/.-])"
+    r"(?![A-Za-z0-9/.-])"
 )
 
 
@@ -101,7 +108,7 @@ def citations_in(text: str, source: str) -> list[Citation]:
     found = []
     for match in CITATION.finditer(text):
         tail = text[match.end():match.end() + 1]
-        if tail and tail in GLOB:
+        if tail and tail in GLOB and not EXTENSION.search(match.group(1)):
             continue
         line, marked = document_and_line(text, match.start())
         found.append(Citation(match.group(1), source, line, marked))
