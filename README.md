@@ -329,24 +329,24 @@ dynamic library, and reject symlinks among the required files and their parent d
 Gates worth knowing before changing a patch, in the order a run meets them:
 
 - `Run every checker test suite before the build starts` — runs every `scripts/test-*.py` suite
-  discovered from the tree, so a suite a later mission adds is picked up without editing the step,
-  and then the one shell suite it names outright, `scripts/test-check-ios-deployment-gates.sh`. Both
-  run before anything is cloned or built, so a checker that has stopped noticing its defect stops the
-  run in its first minute rather than at its end. The shell suite has its own list, counter and
-  guard because the `scripts/test-*.py` glob cannot match a `.sh` file, and because that loop runs
-  every match through `python3`, which would fail on a shell suite rather than execute it. The shell
-  suite pins `scripts/check-ios-deployment-gates.sh`, which `Assert iOS 16.1 deployment gates` and
-  `Verify the packaged deb and its source` both call: it builds synthetic Mach-O fixtures, so it
-  needs no WebKit checkout, and it reads them with the `lipo` and `llvm-objdump` the selected Xcode
-  provides through `xcrun`, plus the `dpkg-deb` the same step installs before the python loop. The
-  step fails when no python suite ran, either because the tree holds none or because every match is
-  on the skip list, when a name on that skip list is no longer on disk, and when the shell suite is
-  missing from disk or its counter reaches zero. `scripts/test-check-translation-switch.py` is the one
-  entry on that list: it stays where it was, inside the translation-switch step, because it takes
-  about ten minutes. The two packaging suites run the maintainer scripts
-  `scripts/package-webkit-device-deb.sh` generates, and those call the GNU `realpath -m` and
-  `stat -c`, so the step installs `dpkg` and Homebrew `coreutils` and puts the GNU binaries ahead of
-  the BSD ones on `PATH`; `llvm-nm` comes from the selected Xcode's toolchain.
+  discovered from the tree, so a new suite needs no edit here, then the three it names outright:
+  `scripts/test-check-ios-deployment-gates.sh`, `tools/basebin-restore/test-rebuild-gen-dyld.py` and
+  `tools/basebin-persist/test_restore_basebin.py`. All run before anything is cloned or built, so a
+  checker that stopped noticing its defect fails in the first minute, not the last. The shell suite
+  has its own list, counter and guard because the python glob cannot match `.sh` and its loop pipes
+  each match into `python3`. The basebin two sit under `tools/`, which that glob never reads, and a
+  glob widened to `tools/*/test*.py` would sweep in helpers that are not suites. Every named suite
+  must be on disk, so a rotted name fails rather than dropping coverage silently. The step also stops
+  when no python suite ran, when a skip-list name is gone, and when a named suite's counter reaches
+  zero. `scripts/test-check-translation-switch.py` is that list's one entry, kept in its own step
+  because it takes ten minutes. The shell suite pins `scripts/check-ios-deployment-gates.sh`, which
+  `Assert iOS 16.1 deployment gates` and `Verify the packaged deb and its source` both call:
+  synthetic Mach-O fixtures, no WebKit checkout, read with the `lipo` and `llvm-objdump` the selected
+  Xcode provides through `xcrun`, plus the `dpkg-deb` installed here. The basebin suites need only
+  `python3`, so they run here rather than in `basebin-build.yml`, whose job clones Dopamine to build
+  `basebin.tar`. The packaging suites run the `scripts/package-webkit-device-deb.sh` maintainer
+  scripts, which need GNU `realpath -m` and `stat -c`, so the step installs `dpkg` and Homebrew
+  `coreutils` and puts them, plus the selected Xcode's `llvm-nm`, ahead of the BSD tools on `PATH`.
 - `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
   over `packaging`, `pages`, `scripts` and `docs` on the checkout. The same run is the last step of
   `packaging/build-override-deb.sh`. It sits after `Fetch WebKit source`, so it costs seconds rather
