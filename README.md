@@ -363,10 +363,15 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   iOS 16 deployment target`, `Check the CoreGraphics SPI names are gated in the legacy allowlists`,
   `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
   CoreText and IOSurface switches are behind their deployment targets`,
-  `Check the isInteractivelyResizing read keeps its capability test and polarity`, then `Assert iOS 16.1
-  deployment gates` over the built images.
+  `Check the isInteractivelyResizing read keeps its capability test and polarity`.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated.
+- `Refuse a document that cites a file this repository does not hold` — resolves every `docs/`,
+  `scripts/` and `tools/` path cited by `docs/*.md` and this file, from the repository root first
+  and from the citing document's own directory second, and stops the run on one that does not
+  exist. It reads no WebKit tree, so it costs seconds there instead of after the build. A path that
+  is deliberately historical carries `<!-- doc-reference: historical -->` on its citation line.
+- `Assert iOS 16.1 deployment gates` runs last, over the built images.
 
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` rather than a WebKit
 tree. It holds the constructs the eleven registration sections of `docs/` cite — flag assignments,
