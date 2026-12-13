@@ -3116,7 +3116,7 @@ jobs:
           # went stale. Nothing ran the script, so nothing noticed, and a run would have spent its
           # hours building before any later step could have said the checker was red. The pins are
           # repository text, so this step needs no WebKit checkout and no apply_patch condition: it
-          # reads patches/ as committed, which is exactly what the apply loop below will apply.
+          # reads patches/ as committed, which is exactly what the apply loop applies.
           #
           # Its own cases run here too. They mutate the patch text in memory and require each
           # mutation to be rejected, so a checker that has stopped noticing a dropped
