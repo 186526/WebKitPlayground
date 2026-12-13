@@ -37,13 +37,15 @@ checker does not track and the second is another directory's own gate.
 The first rule applies to every citable file. The second applies to a citation of the workflow the
 manifest describes and to one of the README. Both name a single construct, and the manifest pins the
 workflow construct by construct, so the first line of the range is the only line that can hold it. A
-document that cites another workflow by line names a step or its run block, and the quoted construct
-sits wherever inside that block it lives — five lines below the ``- name:`` that opens the step, past
-a blank line that separates two shell blocks — so a first-line lookup would reject a correct range.
-Such a citation is accepted when the quoted span appears anywhere in the range, read on the code
-portion of each line. A range's opening line is where its identity sits, so a citation that opens on
-a blank line fails; blank lines further inside are ordinary in a shell block and do not. A citation
-of a workflow file the checkout does not hold fails naming that file.
+document that cites another workflow by line names a step or a line inside one step's run block, and
+which one decides where the range has to open: a range that holds a ``^      - `` step boundary must
+open on one, because that is the line the step a sentence names starts on, and a range with no step
+boundary anywhere is a run-block citation whose opening has only to carry code. Either way the quoted
+span is looked for anywhere in the range, read on the code portion of each line, since code inside a
+``run:`` block sits many lines below the step that carries it. Blank lines inside such a range are
+ordinary — a shell step separates its blocks with them — and a blank or comment-only opening line
+always fails, since a citation that lands there names no construct. A citation of a workflow file the
+checkout does not hold fails naming that file.
 
 A citation of a workflow line or a README line names a construct, so a clause that carries no span
 fails: nothing ties the number to anything the checker can resolve. A docs cross-reference is
@@ -564,6 +566,10 @@ SPAN_WRAPPERS = "\"'“”‘’「」『』"
 # collide with a registered title, because ``check_step`` compares titles exactly.
 UNNAMED_STEP = "(unnamed step)"
 
+# The line that opens a step. The scanner and the citation rule read the same expression, so a rule
+# that says "a range holding a step must open on one" cannot drift from the steps the scanner sees.
+STEP_BOUNDARY = re.compile(r"^      - ")
+
 
 def read_documents(repo_root: Path) -> dict[str, list[str]]:
     texts: dict[str, list[str]] = {}
@@ -647,12 +653,33 @@ def workflow_steps(lines: list[str]) -> list[tuple[int, str]]:
     """
     steps: list[tuple[int, str]] = []
     for number, line in enumerate(lines, 1):
-        match = re.match(r"^      - (.*)$", line)
-        if not match:
+        boundary = STEP_BOUNDARY.match(line)
+        if not boundary:
             continue
-        title = re.match(r"^(?:name|uses):\s*(.*)$", match.group(1))
+        title = re.match(r"^(?:name|uses):\s*(.*)$", line[boundary.end():])
         steps.append((number, title.group(1).strip() if title else UNNAMED_STEP))
     return steps
+
+
+def step_block_problem(cited: list[str]) -> str | None:
+    """Why a non-manifest workflow citation does not open where its own scope says it should.
+
+    A range that holds a step boundary is a citation of steps, and it has to open on one: the step a
+    sentence names sits on the line its ``- name:`` opens, so a range that opens on ``run: |`` while a
+    step boundary sits further down is what a deleted line above the step leaves behind. A range with
+    no step boundary anywhere cites code inside one run block, which opens wherever that code lives, so
+    its opening line only has to carry code. A comment-only opening always fails: a citation that lands
+    on the prose above the code names nothing.
+    """
+    opening = cited[0]
+    if any(STEP_BOUNDARY.match(line) for line in cited) and not STEP_BOUNDARY.match(opening):
+        return (
+            "the range holds a step boundary below its opening line, so a deleted line above it "
+            "moved the step up"
+        )
+    if not code_of(opening).strip():
+        return "the range opens on a blank or comment-only line, so the citation names no construct"
+    return None
 
 
 def workflow_size(workflow_path: Path) -> tuple[int, int]:
@@ -987,10 +1014,21 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
 
     That first-line lookup applies to a citation of the workflow the manifest describes and to one of
     the README, because such a citation names one construct. A citation of any other workflow file
-    names a step or a run block, so the quoted span is looked for across the range instead; the range
-    must still open on a non-blank line, since that is where a citation lands when an edit deleted the
-    step above it and every number below moved up by one. Blank lines inside such a range are ordinary:
-    a shell step separates its blocks with them, and the cited range below has two.
+    names either a step or a line inside a step's run block, and which one decides where the range has
+    to open, so the rule is stated on the step boundary ``workflow_steps`` already knows:
+
+      * a range that contains a ``^      - `` line is a step citation, and it must open on one. This is
+        what fails when an edit deletes the line above the step: the range then opens on ``run: |`` and
+        its own steps slide one line up, so the title the sentence points at is no longer the line the
+        range opens on, while the step boundary is still inside it;
+      * a range with no step boundary anywhere is a run-block citation and opens wherever the code it
+        quotes lives, so any non-blank, non-comment opening line is accepted.
+
+    In both cases the quoted span is looked for across the range on the code portion of each line,
+    rather than on the opening line alone: code inside a ``run:`` block sits many lines below the step
+    that carries it. Blank lines inside such a range are ordinary — a shell step separates its blocks
+    with them, and ``:216-241`` of basebin-build.yml has two — and a comment-only opening line always
+    fails, since a citation that lands on prose above the code names nothing.
 
     A docs cross-reference is read the first-line way once its clause carries a span; a clause that
     quotes nothing is accepted on the bounds and blank-line checks alone, since cross-referencing prose
@@ -1036,10 +1074,9 @@ def check_citations(documents: dict[str, list[str]], targets: dict[str, list[str
                 cited = target[first - 1 : last]
                 other_workflow = key.startswith(WORKFLOW_PREFIX) and key != WORKFLOW_PATH
                 if other_workflow:
-                    if not cited[0].strip():
-                        failures.append(
-                            f"{where}; {key}:{first} is blank, so the range opens off any construct"
-                        )
+                    problem = step_block_problem(cited)
+                    if problem is not None:
+                        failures.append(f"{where}; {problem}")
                         continue
                 elif any(not cited_line.strip() for cited_line in cited):
                     failures.append(f"{where}; at least one line in the range is blank")
