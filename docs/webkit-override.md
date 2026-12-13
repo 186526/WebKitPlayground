@@ -153,7 +153,7 @@ sudo launchctl print system | sed -n '/environment = {/,/}/p'
 
 | 文件 | 作用 |
 | --- | --- |
-| `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与脱敏检查 |
+| `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与脱敏检查（覆盖 `packaging/`、`pages/`、`scripts/`、`docs/` 四个树，见 [`scan-secrets-gate.md`](scan-secrets-gate.md)） |
 | `packaging/test-override-deb.sh` | 隔离根里的入口 × action 回归，六个案例 |
 | `packaging/override/payload/usr/libexec/sunoaki/override_merge.py` | 规则唯一实现：默认值、生效名单、写 `basebin`、写 Polyfills 键 |
 | `packaging/override/payload/usr/libexec/sunoaki/app_scanner.py` | 应用扫描，运行中进程与静态枚举两路 |

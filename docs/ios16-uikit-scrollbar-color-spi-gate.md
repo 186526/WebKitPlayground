@@ -29,7 +29,7 @@ the macro is set. The six reads are the two getters, each sent twice by a ternar
 
 ## The device readings
 
-Measured 2026-12-13 on iPad14,4 at `mobile@192.168.2.135` (Darwin 22.1.0, iOS 16.1) with
+Measured 2026-12-13 on iPad14,4 at `mobile@<device-ip>` (Darwin 22.1.0, iOS 16.1) with
 `/var/jb/usr/bin/python3` and ctypes against `/usr/lib/libobjc.A.dylib`:
 
 ```

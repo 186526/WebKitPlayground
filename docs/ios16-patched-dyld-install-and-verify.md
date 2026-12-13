@@ -12,7 +12,7 @@
 
 本文的结论分三档标注，与 `docs/ios16-launchd-xpc-resolution-gap.md` 的约定一致：**已确证**（附设备读数原文）、**有源码支撑**（能指出代码位置，但没有设备行为读数）、**假设**（无直接读数）。一条论断的强度取它最弱的一环。
 
-读数全部取自 2026-11-25 至 2026-11-26 01:49 的 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1（20B82）、Dopamine 3.0.13 rootless，设备地址 `mobile@192.168.2.136`，只读连接。文件写入只发生在设备 `/tmp` 与 `/var/jb/tmp` 下，测试文件已删除。
+读数全部取自 2026-11-25 至 2026-11-26 01:49 的 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1（20B82）、Dopamine 3.0.13 rootless，设备地址 `mobile@<device-ip>`，只读连接。文件写入只发生在设备 `/tmp` 与 `/var/jb/tmp` 下，测试文件已删除。
 
 **设备在 2026-11-26 01:03 被还原过一次，所以本文的读数分属两个状态。** 标注为「补丁态」的读数取自 2026-11-25 23:51 至 2026-11-26 00:34，那时 `gen/dyld` 是 974608 `[1,1,1,1]`、`dyldhook_merge` 是 75952、`systemhook` 是 234336；01:03 之后设备回到未打补丁态——`gen/dyld` 974016 `486620f0` `[1,0,0,1]`、`gen/dyld.old` 消失、`dyldhook_merge` 74352 `1e90c5a3`、`systemhook` 233520 `6f16c545`、与出厂 tar 比对 `same=25 diff=2`（只剩两个 `LaunchDaemons` plist）。`/var/jb/Library/WebKitOverride` 与其中五条 framework 链接、以及作为真目录的 `usr`（内含 `lib -> /var/jb/usr/lib`）不受还原影响，仍在原位。还原的成因与它不是本 mission 所做，写在第六节。凡读到「当前」「装补丁之后」一类措辞，先看它旁边有没有这一句状态标注；没有标注的才是 01:03 之后仍然成立的读数。
 
@@ -632,7 +632,7 @@ WebCore   LOAD_WEAK    /System/Library/PrivateFrameworks/WebCore.framework/Frame
 ### 第 1 步：记录现状（不需要 root）
 
 ```sh
-ssh mobile@192.168.2.136 /var/jb/usr/bin/bash -s <<'EOS'
+ssh mobile@<device-ip> /var/jb/usr/bin/bash -s <<'EOS'
 export PATH=/var/jb/usr/bin:$PATH
 mkdir -p /var/mobile/Documents/m121-backup
 cd /var/mobile/Documents/m121-backup

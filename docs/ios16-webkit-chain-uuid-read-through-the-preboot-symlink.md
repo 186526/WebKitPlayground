@@ -2,7 +2,7 @@
 
 本文回答一个问题：`com.websafe.idevice.plist` 里七步全部 `loaded=true`，为什么每步 `uuid` 都是空字符串。答案是 `src/load_chain.c` 的 `image_header_at` 用字符串相等比较了两条指向同一个文件、字面量却不同的路径。修复方式、为什么字面量比较必然失败、设备实测读数，以及主机测试覆盖的用例都在本文里。
 
-读数来自 2026-12-03 的 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1（20B82）、Dopamine 3.0.13 rootless，设备地址 `192.168.2.136`，越狱根 `/var/jb`。本轮只读、只构建、只装一个 dylib；没有重启，没有改 `/var/jb/basebin`，没有改越狱状态。
+读数来自 2026-12-03 的 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1（20B82）、Dopamine 3.0.13 rootless，设备地址 `<device-ip>`，越狱根 `/var/jb`。本轮只读、只构建、只装一个 dylib；没有重启，没有改 `/var/jb/basebin`，没有改越狱状态。
 
 证据强度按本仓库既有三档标注：**已确证**指有设备读数原文；**有源码支撑**指能指出代码位置但没有该行为在设备上的直接读数；**假设**指只有间接推断。一条论断的强度取它最弱的一环。
 
@@ -230,7 +230,7 @@ live 的 sha256 与本节末尾「原文件备份」那一行逐位相同，也�
 安装命令（`<密码>` 由执行人输入、不落盘）：
 
 ```sh
-ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documents/m262/sign/WebSafeWebKitFilter.fat.dylib /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chown root:wheel /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chmod 755 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib'
+ssh mobile@<device-ip> 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documents/m262/sign/WebSafeWebKitFilter.fat.dylib /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chown root:wheel /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chmod 755 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib'
 ```
 
 原文件备份（已执行、已核对 sha256 逐位相同）：
@@ -243,7 +243,7 @@ f4340c9ccb6358cbcd6b92ddbb35f91d5ca99c81cae47bd76905f7d3138ccd5a
 回滚就是把备份拷回去，再重复 `chown root:wheel` 与 `chmod 755`：
 
 ```sh
-ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documents/webSafe-1796245529.dylib /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chown root:wheel /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chmod 755 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib'
+ssh mobile@<device-ip> 'echo "<密码>" | sudo -S -p "" cp /var/mobile/Documents/webSafe-1796245529.dylib /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chown root:wheel /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib && echo "<密码>" | sudo -S -p "" chmod 755 /var/jb/usr/lib/TweakInject/WebSafeWebKitFilter.dylib'
 ```
 
 ### 5.3 读数：修复后七步的 uuid

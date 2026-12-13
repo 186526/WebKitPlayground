@@ -25,7 +25,7 @@ because one rewrite removes every line at once. The respondsToSelector: arm M85 
 WKWebViewIOS.mm block stays as a second line of defence for a tree that forces the macro on; this
 checker accepts either form and reports which one each send carries.
 
-Measured 2026-12-13 on iPad14,4 at mobile@192.168.2.135 (Darwin 22.1.0, iOS 16.1) with
+Measured 2026-12-13 on iPad14,4 at mobile@<device-ip> (Darwin 22.1.0, iOS 16.1) with
 /var/jb/usr/bin/python3 and ctypes against /usr/lib/libobjc.A.dylib:
 
   -[UIScrollView _setHorizontalScrollIndicatorColor:]   respondsToSelector: false,

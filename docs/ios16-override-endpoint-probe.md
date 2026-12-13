@@ -69,12 +69,12 @@ M63 附录 A 与 `build-state.md` 第四轮的读数都缺第 3、4 项，所以
 
 ```sh
 cd WebKitPlayground && DEVICE_SUDO_PASSWORD='...' scripts/probe-webkit-override-endpoints.sh \
-  --ssh-target mobile@192.168.2.136
+  --ssh-target mobile@<device-ip>
 ```
 
 可选参数：`--ssh-target <[user@]host>`、`--log-dir <dir>`（默认 `$TMPDIR` 下带时间戳的目录）、`--wait <秒>`（每次拉起后等多久，默认 5）。环境变量 `PROBE_SSH_TARGET`、`PROBE_LOG_DIR`、`PROBE_WAIT_SECONDS` 等价。**`--ssh-target` 这里不写默认值**，理由见下一段。
 
-**脚本给的默认地址不是这台设备现在的地址，`--ssh-target` 必须显式传。** 默认值写在 `scripts/probe-webkit-override-endpoints.sh:48` 的 `SSH_TARGET=${PROBE_SSH_TARGET:-mobile@192.168.2.135}`，`mobile@192.168.2.135` 在 2026-11-26 00:53Z 复核时已报 `No route to host`；设备在 `192.168.2.136`（`uname -r` 返回 `22.1.0`），脚本的 usage 文本（同文件 `:171`）也写 `.135`。换脚本属于 `scripts/**` 的范围，本文不动它，只在这里写明：在没有 `--ssh-target` 也没有 `PROBE_SSH_TARGET` 时，第一次 `ssh` 就会失败。
+**脚本的默认值是一个占位符，`--ssh-target` 必须显式传。** 默认值写在 `scripts/probe-webkit-override-endpoints.sh:48` 的 `SSH_TARGET=${PROBE_SSH_TARGET:-mobile@<device-ip>}`，`<device-ip>` 不是可用的主机名，在 2026-11-26 00:53Z 复核时记录的 LAN 地址已经报 `No route to host`；设备当时在另一个 LAN 地址（`uname -r` 返回 `22.1.0`），脚本的 usage 文本（同文件 `:171`）也写同一个占位符。换脚本属于 `scripts/**` 的范围，本文不动它，只在这里写明：在没有 `--ssh-target` 也没有 `PROBE_SSH_TARGET` 时，第一次 `ssh` 就会失败。
 
 退出码：`0` 读到 A 或 B，`4` UNKNOWN，`3` 图形会话缺失（SpringBoard 未运行，需重启），`2` 用法或环境错误。`gui/501` 的读数不参与退出码。
 
@@ -147,7 +147,7 @@ M63 的实测与 `AGENTS.md` 记过设备缺哪些工具：没有 `plutil`、`st
 ## 六、局限
 
 - **完整七步仍未在真机上跑过。** 编写期间设备不可达（`No route to host`）。所有分支都是在主机侧用一个假 `ssh` 覆盖出来的，那个假 `ssh` 模仿真 `ssh` 读走 stdin 的行为：29 个场景、132 条断言，场景与断言都在 `scripts/probe-override-harness/`，可以随时重跑（`bash scripts/probe-override-harness/run.sh`），覆盖 A 的三种机制、B、每一条 UNKNOWN 理由、三个 `while read` 循环在两种 sudo 模式下都跑满、同一 helper 两份 framework 与行序无关、残留 helper、回滚、拒绝安装、图形会话缺失中止、空 `gui/501` 不中止、覆盖目录带与不带 `XPCServices` 两种形态（以及读不到时结论 withheld），以及崩溃排除的五条路径（读不出正文、after 列表失败、before 列表失败因而没有基线、读窗口外的报告只记不拦、读窗口内缺基线时连 A 也不给），外加两个理由的优先级（缺基线而 after 成功时取基线那一条，同一步 before 与 after 都失败时取另一条），每条断言检查退出码或日志里的关键行。
-- **前置闸门已在真机上单独验证过，七步里的其余六步没有。** 2026-11-25 20:41 CST 把脚本里 `read_gui_domain_facts`、`read_springboard_facts`、`graphics_session_healthy`、`abort_graphics_session_missing` 四个函数的原文抽出来，对着 `192.168.2.136` 运行：旧判据（`gui/501` 非空且退出 0）判定中止，新判据判定通过，说明这条修正是真的改变了结论而不是措辞。四个失败形态（SpringBoard job 缺失、`state = not running`、`state = exited`、`user/501` 域缺失）在主机侧用贴写读数逐一验证退出码为 3。第 2 至 6 步在真机上没有执行，因为第 2 步会写覆盖目录。
+- **前置闸门已在真机上单独验证过，七步里的其余六步没有。** 2026-11-25 20:41 CST 把脚本里 `read_gui_domain_facts`、`read_springboard_facts`、`graphics_session_healthy`、`abort_graphics_session_missing` 四个函数的原文抽出来，对着 iPad14,4（iPadOS 16.1）运行：旧判据（`gui/501` 非空且退出 0）判定中止，新判据判定通过，说明这条修正是真的改变了结论而不是措辞。四个失败形态（SpringBoard job 缺失、`state = not running`、`state = exited`、`user/501` 域缺失）在主机侧用贴写读数逐一验证退出码为 3。第 2 至 6 步在真机上没有执行，因为第 2 步会写覆盖目录。
 - `bash -n` 通过。`shellcheck` 在本机不可用（`which shellcheck` 无输出），**没有跑**，所以本节不声称它通过。
 - 因此下列事实只有 `AGENTS.md` 的间接依据，没有实测：`ps -Ao pid,ppid,comm` 在 iPadOS 16.1 上是否接受 ppid 列；`sudo lldb` 附着 helper 是否被允许；`image list -o -f` 的实际行格式（脚本按「路径是行末字段、可含空格」解析）。
 - 一个 helper 也可能在 lldb 附着前就退出。此时 framework 路径读不到，A 与 B 都不可达，脚本会给出对应的 `..._no_helper_framework_path_read` 而不是猜。

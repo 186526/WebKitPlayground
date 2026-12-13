@@ -28,7 +28,7 @@
 # Usage:
 #   DEVICE_SUDO_PASSWORD='...' scripts/probe-webkit-override-endpoints.sh
 #   DEVICE_SUDO_PASSWORD='...' scripts/probe-webkit-override-endpoints.sh \
-#       --ssh-target mobile@192.168.2.135 --log-dir /tmp/wk-probe
+#       --ssh-target mobile@<device-ip> --log-dir /tmp/wk-probe
 #
 # Host requirements: bash 3.2 or newer, ssh, and the usual sed, awk, grep, sort,
 # comm, wc, tee. Works on macOS and Linux host bash alike.
@@ -45,7 +45,10 @@
 #
 set -u
 
-SSH_TARGET=${PROBE_SSH_TARGET:-mobile@192.168.2.135}
+# The LAN address of the test device is deliberately not a default: it changes with the network,
+# and a stale literal here is what made every run without --ssh-target fail at the first ssh.
+# An empty default turns that into the usage error further down, which names --ssh-target.
+SSH_TARGET=${PROBE_SSH_TARGET:-}
 WAIT_SECONDS=${PROBE_WAIT_SECONDS:-5}
 LOG_DIR=${PROBE_LOG_DIR:-}
 DEVICE_SUDO_PASSWORD=${DEVICE_SUDO_PASSWORD:-}
@@ -165,10 +168,10 @@ else on the device.
 Usage:
   DEVICE_SUDO_PASSWORD='...' scripts/probe-webkit-override-endpoints.sh
   DEVICE_SUDO_PASSWORD='...' scripts/probe-webkit-override-endpoints.sh \
-      --ssh-target mobile@192.168.2.135 --log-dir /tmp/wk-probe
+      --ssh-target mobile@<device-ip> --log-dir /tmp/wk-probe
 
 Options:
-  --ssh-target <[user@]host>  default mobile@192.168.2.135
+  --ssh-target <[user@]host>  no default; required, or set PROBE_SSH_TARGET
   --log-dir <dir>             default a new directory under $TMPDIR
   --wait <seconds>            pause after each launch attempt, default 5
   --help                      print this text
@@ -1630,6 +1633,7 @@ parse_arguments() {
     case ${WAIT_SECONDS} in
         ''|*[!0-9]*) die "wait must be a whole number of seconds, got '${WAIT_SECONDS}'" ;;
     esac
+    [ -n "${SSH_TARGET}" ] || die 'no ssh target: pass --ssh-target <[user@]host> or set PROBE_SSH_TARGET'
 }
 
 prepare_log() {

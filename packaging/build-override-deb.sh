@@ -282,16 +282,15 @@ say "Depends: $depends"
 
 say "== 10. 脱敏检查 =="
 # 退出码 1 是有命中，2 是检查本身没跑起来（根路径不存在或一个文件也没扫到）。两者都停
-# 构建，分开报是为了让人知道该清内容还是该修调用。
-# 这一步排在第 7 步出包、第 8 和第 9 步读回之后，所以失败时 $DEB 已经在输出目录里，只是
-# 没有通过检查：脚本不删它，由失败信息点明路径，免得它被当成可发布的产物。
+# 构建，分开报是为了让人知道该清内容还是该修调用。四个根路径覆盖会随包发布的全部文本树：
+# docs/ 整体在范围内，所以两份 override 文档不再单独列。
 scan_status=0
-python3 "$HERE/scan-secrets.py" "$HERE" "$REPO/pages" \
-  "$REPO/docs/webkit-override.md" "$REPO/docs/webkit-override-agent.md" || scan_status=$?
+python3 "$HERE/scan-secrets.py" "$HERE" "$REPO/pages" "$REPO/scripts" "$REPO/docs" \
+  || scan_status=$?
 case "$scan_status" in
   0) ;;
-  1) die "脱敏检查命中，包已建出但没有通过检查：$DEB" ;;
-  *) die "脱敏检查没有跑起来（退出码 $scan_status），包已建出但没有通过检查：$DEB" ;;
+  1) die "脱敏检查命中，包没有建" ;;
+  *) die "脱敏检查没有跑起来（退出码 $scan_status），包没有建" ;;
 esac
 
 say ""

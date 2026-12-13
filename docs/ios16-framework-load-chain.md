@@ -6,13 +6,13 @@
 
 ## 取数方式
 
-设备 `mobile@192.168.2.136` 自带 `python3`，但没有 `otool`。下面这段直接读
+设备 `mobile@<device-ip>`（iPad Pro 11 英寸 M2，iPadOS 16.1）自带 `python3`，但没有 `otool`。下面这段直接读
 thin arm64 Mach-O 头，把每个 dylib 命令的 `cmd`、`cmdsize`、`lc_str` 与字符串
 打印出来。`lc_str` 是命令里的字段，不是固定值：载荷里既有 48 字节的
 `LC_LOAD_DYLIB`，也有 112 字节的，所以偏移必须从命令自己读，不能假定 24。
 
 ```sh
-ssh -o BatchMode=yes mobile@192.168.2.136 'python3 -' <<'PY'
+ssh -o BatchMode=yes mobile@<device-ip> 'python3 -' <<'PY'
 import struct, os, hashlib, time
 IMAGES = [
  ("JavaScriptCore","/var/jb/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore"),

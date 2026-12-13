@@ -2,7 +2,7 @@
 
 本文回答一个问题：Dopamine 给 `/var/jb/basebin/gen/dyld` 签名时，`LC_CODE_SIGNATURE` 的 `datasize` 为什么是 25600，而 `ldid -S` 只有 7744 左右。答案是 Security.framework 的签名器会预留 18000 字节空位并按 16 字节对齐，这条规则已在设备上用 806 个签名校验。
 
-全部读数来自 2026-12-03 对 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1（20B82）、Dopamine 3.0.13 rootless 的实测，设备地址 `192.168.2.136`，越狱根 `/var/jb`。本轮以 `mobile` 身份运行，未取得 root，未替换 `/var/jb/basebin` 下的任何文件，所有中间产物写在 `/var/jb/tmp/rs1/` 与 `/tmp/rs1/`，没有重启。
+全部读数来自 2026-12-03 对 iPad Pro 11 英寸 M2（`iPad14,4`）、iPadOS 16.1（20B82）、Dopamine 3.0.13 rootless 的实测，设备地址 `<device-ip>`，越狱根 `/var/jb`。本轮以 `mobile` 身份运行，未取得 root，未替换 `/var/jb/basebin` 下的任何文件，所有中间产物写在 `/var/jb/tmp/rs1/` 与 `/tmp/rs1/`，没有重启。
 
 证据按本仓库既有三档标注，定义与 `docs/ios16-launchd-xpc-resolution-gap.md` 一致：**已确证**指有设备读数原文或可用本文命令复现；**有源码支撑**指能指出代码位置但没有设备读数；**假设**指只有间接证据。一条论断的强度取它最弱的一环。
 

@@ -235,7 +235,7 @@ M63 的审计对此的表述要照抄：第四轮修正表里每一次「放进 
 
 ## 四、下一次设备测量的完整步骤
 
-按顺序执行。每一步给出命令、预期读数、以及「读数不成立」的判据。前一步不通过时不要进入下一步，否则后一步的数字无法归因。**「本节全部步骤待设备回网后执行」是本文写作时的状态**：写作时设备执行 `launchctl reboot` 后没有回网，`192.168.2.135` 报 `No route to host`，`172.20.10.1` 超时。2026-11-25 本轮设备已经回网，本节第 2 步与第 4 步已按本节命令逐字执行并取到读数：第 2 步的 CrashReporter 差分为「97 到 97，无新增」，第 4 步的环境变量段落与 `image list` 给出三份 framework 全在 `/System`。读数见附录 B 的 B.6 与 B.7，启动方式与端点计数口径见 B.3 与 B.4。**这两个读数要按 B.7 末段读**：它们证明的是「dyld 层没生效」，不是路径对齐与否。**「执行过」与「可归因」在这里不是一回事**——命令跑通了、读数拿到了，但第 3b、3d、4、5 步要回答的问题是「加载了哪一份 `WebKit`」，今天的答案一律是系统那一份，所以得不出结论，要等重装 basebin（B.9）之后再跑一遍。
+按顺序执行。每一步给出命令、预期读数、以及「读数不成立」的判据。前一步不通过时不要进入下一步，否则后一步的数字无法归因。**「本节全部步骤待设备回网后执行」是本文写作时的状态**：写作时设备执行 `launchctl reboot` 后没有回网，记录时的 LAN 地址报 `No route to host`，`<hotspot-ip>` 超时。2026-11-25 本轮设备已经回网，本节第 2 步与第 4 步已按本节命令逐字执行并取到读数：第 2 步的 CrashReporter 差分为「97 到 97，无新增」，第 4 步的环境变量段落与 `image list` 给出三份 framework 全在 `/System`。读数见附录 B 的 B.6 与 B.7，启动方式与端点计数口径见 B.3 与 B.4。**这两个读数要按 B.7 末段读**：它们证明的是「dyld 层没生效」，不是路径对齐与否。**「执行过」与「可归因」在这里不是一回事**——命令跑通了、读数拿到了，但第 3b、3d、4、5 步要回答的问题是「加载了哪一份 `WebKit`」，今天的答案一律是系统那一份，所以得不出结论，要等重装 basebin（B.9）之后再跑一遍。
 
 ### 第 0 步：确认设备能拉起应用（不再以 `gui/501` 是否非空为准）
 
@@ -548,8 +548,8 @@ helper 对了不等 UI 对了。UI 进程的 18.3 来自 basebin 注入的环境
 **读 UI 进程的环境要用整条 entry 比较，不能按子串 `grep`。** `__XPC_DYLD_FRAMEWORK_PATH` 含子串 `DYLD_FRAMEWORK_PATH`，所以 `grep -i DYLD` 或 `grep DYLD_FRAMEWORK_PATH` 会把带前缀的拼写报成裸名命中；而 dyld 只读裸名，`__XPC_` 那份由 `xpcproxy` 转交，是另一个未验证的机制。这一节原来的那条命令就是按子串 `grep` 的，已换成下面这个按首字节比较的脚本，它与本次实测的对照见 `../../webkit-install-runbook.md` 的「设备排查：读进程环境变量」一节。
 
 ```sh
-scp WebKitPlayground/scripts/inspect-process-env.py mobile@192.168.2.136:/var/mobile/
-ssh mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" /var/jb/usr/bin/python3 /var/mobile/inspect-process-env.py --check <UI_PID>'
+scp WebKitPlayground/scripts/inspect-process-env.py mobile@<device-ip>:/var/mobile/
+ssh mobile@<device-ip> 'echo "<密码>" | sudo -S -p "" /var/jb/usr/bin/python3 /var/mobile/inspect-process-env.py --check <UI_PID>'
 ```
 
 脚本在仓库里、不在设备上，所以第一步是传输。直接用仓库相对路径 `scripts/inspect-process-env.py` 在设备上调用会报 `can't open file` 并退出 `2`，而 `2` 的含义是「读不到进程的环境」，于是缺传输会被误读成进程读不出来。`scp` 这一步与本仓把另外三个脚本送到 `/var/mobile/` 的做法相同（`../../webkit-install-runbook.md` 第二阶段开头那组 `scp`）。
@@ -661,7 +661,7 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 ## 六、未验证项
 
-按重要性排列。每一条写明验证方式与预期结果。**「第四节全部步骤待设备回网后执行」是本文写作时的状态**：本文收尾时设备执行 `launchctl reboot` 后没有回网，`192.168.2.135` 报 `No route to host`，`172.20.10.1` 超时。2026-11-25 本轮设备已经回网，第四节第 2 步与第 4 步已按本节命令逐字执行并取到读数，见附录 B 的 B.6 与 B.7。**这两个读数说明 dyld 层没生效，不说明路径对齐与否**（B.7 末段），所以下面各条的验证方式仍按原文执行，但涉及「helper 或 UI 进程加载了哪一份 `WebKit`」的判据要等重装 basebin 之后（B.9）才给得出结论；第 2 条已按本轮读数改写。
+按重要性排列。每一条写明验证方式与预期结果。**「第四节全部步骤待设备回网后执行」是本文写作时的状态**：本文收尾时设备执行 `launchctl reboot` 后没有回网，记录时的 LAN 地址报 `No route to host`，`<hotspot-ip>` 超时。2026-11-25 本轮设备已经回网，第四节第 2 步与第 4 步已按本节命令逐字执行并取到读数，见附录 B 的 B.6 与 B.7。**这两个读数说明 dyld 层没生效，不说明路径对齐与否**（B.7 末段），所以下面各条的验证方式仍按原文执行，但涉及「helper 或 UI 进程加载了哪一份 `WebKit`」的判据要等重装 basebin 之后（B.9）才给得出结论；第 2 条已按本轮读数改写。
 
 1. **helper 是否拿到覆盖路径。** 这是起点，排在 launchd 解析之前。三种可能（转交生效、只有内嵌生效、都不生效），判据是第四节第 3d-1 至 3d-3 步的候选行与 `image list`，配合 `DisableJBFrameworkPath` 的检查。三者任一结果都直接决定 helper 加载哪一份 `WebKit`，也就直接决定「全 18.3」是否只差 launchd 解析这一步。
 2. **`__XPC_` 前缀版本的转交是否发生。** 机制在 `/usr/libexec/xpcproxy`、`/sbin/launchd`、共享缓存里都查不到实现，`libxpc` 与 `xpcproxy` 源码不公开（`docs/dopamine-basebin-webkit-override.md` 的「十一·七 四个变量各服务哪条路径，以及为什么还要保留构建期那一对」一节）。「只透传前缀版本」是按 Lessica 分支推断的（同节「所以『`xpcproxy` 只透传 `__XPC_` 版本』这句话是按 Lessica 分支的既有实现推断的」一段）。**这一项原先写「basebin 四个变量都设了，所以这一条是唯一的空格」，那句在 2026-11-25 不成立**：设备上 `systemhook.dylib` 是 233520 字节的原版，`DYLD_FRAMEWORK_PATH` 出现 0 次，四个变量一个都没设（附录 B 的 B.1）。所以转交问题现在排在「重装 basebin」之后。第四节第 3d-3 步靠加载结果反推它；直接跑 `.xpc` 的 3d-1 测不到它，因为从 shell 起的进程不经过 `xpcproxy`。
@@ -677,7 +677,7 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 ---
 
-## 附录 A：本文引用的实测读数（2026-11-25，192.168.2.135，只读）
+## 附录 A：本文引用的实测读数（2026-11-25，iPad14,4 / iPadOS 16.1，只读）
 
 - `launchctl print gui/501` 为 0 行、`exit=125`（加 `sudo` 一样）；`launchctl print user/501` 为 2135 行、`active count = 573`；`launchctl print user/501/com.apple.SpringBoard` 为 `state = running`。2026-11-25 20:41 CST 复核。**这一条不能用来判断设备是否健康**：同日另一轮实测（附录 B 的 B.5）在设备正常运行时（Safari pid 622、Chrome pid 626、23 个 WebKit helper）也读到 `gui/501` 为 0 行、`launchctl print system` 的域列表里只有 `user/501`。图形会话落在这台设备的 `user/501` 域。**本文第 0 步与 2.4 节里「`gui/501` 为空则任何应用都无法启动」这句因此不成立**；那两处已在本文改写（第 0 步改成以 `user/501` 的 SpringBoard job 为门，2.4 节加了三种情形的次序，见 B.5），`docs/ios16-launchd-xpc-resolution-gap.md` 的同一处更正属另一组改动。
 - `/var/jb/Library/WebKitOverride` 不存在。
@@ -696,7 +696,7 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 ---
 
-## 附录 B：2026-11-25 本轮读数（`192.168.2.136`，只读）
+## 附录 B：2026-11-25 本轮读数（iPad14,4 / iPadOS 16.1，只读）
 
 这一轮的读数补全了附录 A 里 `gen/dyld` 那一条（附录 A 现记 974016，与 B.1 一致），并把第 0 步与 2.4 节的两个前提改成可成立的形式。附录 B 记录的观测步骤全部只读；设备上另有一次写操作，即跑 `sh /var/mobile/install-webkit-override.sh` 建了一个覆盖目录（退出码 0，见 B.6），该目录在收尾时已删除，设备恢复为 Safari 进程加 22 个 helper。本轮没有重装 basebin。
 

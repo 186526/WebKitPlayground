@@ -20,7 +20,7 @@
 | `/System/Library/PrivateFrameworks/WebKit.framework` | 符号链接到上面的 Frameworks 目录 |
 | `/var/jb/Library/Frameworks/WebKit.framework` | `realpath` 落在 `/private/preboot/1365C5F0…/dopamine-ML13U0/procursus/Library/Frameworks/WebKit.framework` |
 
-2026-12-07 在 `192.168.2.135`（iPad14,4，iPadOS 16.1）上读到的运行中 helper（`launchctl procinfo 2883`，GPU）：`argument vector[0]` 与 `program path` 都是 `/private/preboot/1365C5F0…/dopamine-ML13U0/procursus/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/com.apple.WebKit.GPU`。三个根的尾部一致，所以名单里写从 `/WebKit.framework` 起的尾部，比较用 `strcmp(path + pathLength - entryLength, entry)`。
+2026-12-07 在 `<device-ip>`（iPad14,4，iPadOS 16.1）上读到的运行中 helper（`launchctl procinfo 2883`，GPU）：`argument vector[0]` 与 `program path` 都是 `/private/preboot/1365C5F0…/dopamine-ML13U0/procursus/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/com.apple.WebKit.GPU`。三个根的尾部一致，所以名单里写从 `/WebKit.framework` 起的尾部，比较用 `strcmp(path + pathLength - entryLength, entry)`。
 
 ## 三、补丁改动
 

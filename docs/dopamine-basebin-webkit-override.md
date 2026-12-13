@@ -268,15 +268,15 @@ dyld 的容忍路径可查：`JustInTimeLoader.cpp:460`（`dyld-1042.1`）把弱
 
 ```sh
 # 在 macOS 的 Dopamine 3.0.13 源码树里，已打补丁并 gmake -C BaseBin 完成
-export DEVICE=mobile@192.168.2.136
+export DEVICE=mobile@<device-ip>
 gmake update-basebin DEVICE="$DEVICE"
 ```
 
 或手工两步：
 
 ```sh
-scp -C BaseBin/basebin.tar mobile@192.168.2.136:/var/mobile/Documents/basebin.tar
-ssh -t mobile@192.168.2.136 'sudo /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
+scp -C BaseBin/basebin.tar mobile@<device-ip>:/var/mobile/Documents/basebin.tar
+ssh -t mobile@<device-ip> 'sudo /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
 ```
 
 **上面这两条命令就是 00:50 与 05:58 各跑一次的那两条。** 00:50 那次之后 00:51 到 01:00 连续五次内核 panic，05:58 那次设备在约 60 秒内停止响应、至 06:16 未恢复，见文首的警告段。
@@ -297,8 +297,8 @@ ssh -t mobile@192.168.2.136 'sudo /var/jb/basebin/jbctl update basebin /var/mobi
 回滚就是拿旧 tar 再走一次同一个命令：
 
 ```sh
-scp -C /path/to/stock-3.0.13-basebin.tar mobile@192.168.2.136:/var/mobile/Documents/basebin.tar
-ssh -t mobile@192.168.2.136 'sudo /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
+scp -C /path/to/stock-3.0.13-basebin.tar mobile@<device-ip>:/var/mobile/Documents/basebin.tar
+ssh -t mobile@<device-ip> 'sudo /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
 ```
 
 这条命令与安装那条是同一条，因此它同样替换 `launchdhook.dylib`，同样有文首警告段记录的宕机风险；旧 tar 只改变装进去的字节，不改变安装动作本身。
@@ -693,7 +693,7 @@ dyld[45414]:   possible path(DYLD_FRAMEWORK/LIBRARY_PATH): "/tmp/k2probe/lib/lib
 
 真机对照（设备上目录已按十一·三建好、M39 尚未安装）：带 `DYLD_FRAMEWORK_PATH` 与 `DYLD_LIBRARY_PATH` 跑 `/var/jb/usr/bin/ls`，`libiosexec.1.dylib` 与 `systemhook.dylib` 出现 `possible path(DYLD_FRAMEWORK/LIBRARY_PATH)` 候选行，说明路径变量这一半在工作；同一进程的 `CoreFoundation.framework` 只有 `possible path(original path on disk)` 与 `possible path(original path)` 两条，`found: dylib-from-cache`，没有 `DYLD_FRAMEWORK/LIBRARY_PATH` 候选行，说明缓存项未被磁盘副本顶替——正是 `Loader.cpp:565` 短路的表现。两相对照，缺 M39 那一半时候选不产生、加载仍走缓存，与本节第一段的推导一致。
 
-**这段推导的适用范围只到「dyld 的判定被改对了」，不能推广到「平台签名进程会把自建 WebKit 换进来」。** 上面那个对照用的 `/var/jb/usr/bin/ls` 是越狱签名二进制。平台签名进程上有一组实测（塔台 2026-11-26 02:27–02:34 CST，设备 `mobile@192.168.2.136`），结论与本节推导的方向相反：把 `DYLD_FRAMEWORK_PATH` 与 `DYLD_PRINT_LIBRARIES=1` 直接交给 `/Applications/MobileSafari.app/MobileSafari`，dyld 打印里 `/var/jb` 那份 `WebKit` 确实出现过（UUID `7E97B496-DB02-3E46-9799-C4BDEC869E8E`），但活进程的 `lldb -o "image list"` 里该 UUID 命中 **0** 次，`WebKit.framework/WebKit` 仍解析到 `/System`（镜像 #51，UUID `743EAFB4-D052-3C44-9307-9246B559B7C0`），`WebCore` 同样在 `/System`（#416）。也就是那份磁盘镜像被映射过又被卸掉，活进程镜像表里只剩 16.1 的系统副本。
+**这段推导的适用范围只到「dyld 的判定被改对了」，不能推广到「平台签名进程会把自建 WebKit 换进来」。** 上面那个对照用的 `/var/jb/usr/bin/ls` 是越狱签名二进制。平台签名进程上有一组实测（塔台 2026-11-26 02:27–02:34 CST，设备 `mobile@<device-ip>`），结论与本节推导的方向相反：把 `DYLD_FRAMEWORK_PATH` 与 `DYLD_PRINT_LIBRARIES=1` 直接交给 `/Applications/MobileSafari.app/MobileSafari`，dyld 打印里 `/var/jb` 那份 `WebKit` 确实出现过（UUID `7E97B496-DB02-3E46-9799-C4BDEC869E8E`），但活进程的 `lldb -o "image list"` 里该 UUID 命中 **0** 次，`WebKit.framework/WebKit` 仍解析到 `/System`（镜像 #51，UUID `743EAFB4-D052-3C44-9307-9246B559B7C0`），`WebCore` 同样在 `/System`（#416）。也就是那份磁盘镜像被映射过又被卸掉，活进程镜像表里只剩 16.1 的系统副本。
 
 **这组读数取自 `gen/dyld` 判定 (b) 为 `1 0 0 1`、两个 override hook 都不在的窗口。** `02:27` 在 `01:03:43` 之后，那时 `gen/dyld` 是 974016 字节、两个 override hook 都不在。十一·三已经写明该状态下 `Loader.cpp:565` 会把磁盘候选直接短路，所以这组读数不能把「平台签名进程不接受这个变量」与「hook 不在」分开：两个原因在这个状态下给出同一个结果。
 
@@ -1291,8 +1291,8 @@ EOF
 把新 tar 送上去，再更新。`jbctl update basebin` 必须在 root 下运行：
 
 ```sh
-scp -C /tmp/basebin-lh.tar mobile@192.168.2.136:/var/mobile/Documents/bb/basebin-lh.tar
-ssh -t mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/bb/basebin-lh.tar'
+scp -C /tmp/basebin-lh.tar mobile@<device-ip>:/var/mobile/Documents/bb/basebin-lh.tar
+ssh -t mobile@<device-ip> 'echo "<密码>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/bb/basebin-lh.tar'
 ```
 
 `bb/` 这一层不是本节写作时任取的目录：M127 当时就是把 tar 放在 `/var/mobile/Documents/bb/` 下、并对该路径跑的 `jbctl`（本节开头的记录与十二·九的表都按那次实际执行写），备份四份与回滚用的 `device-basebin-orig.tar` 也在同一目录。历史记录必须与已发生的路径一致，所以命令里的路径照抄现场，不换成别的目录。
@@ -1331,7 +1331,7 @@ EOF
 1. **把三个 dylib 改回原版**：恢复 `launchdhook.dylib`（312848 / `449a96068dbc`）、`systemhook.dylib`（233520 / `6f16c545abda`）、`dyldhook_merge.arm64e.iOS16-17.dylib`（74352 / `1e90c5a38405`）。第 2 步的 tar 里带的就是这三个原版字节，所以单独做这一步只在两种情况下需要：不想再触发一次用户空间重启，或第 2 步的 tar 不可用。单改文件不会重建 `gen/dyld`，所以只做这一步时 `gen/dyld` 里两个 override hook 仍在，覆盖仍然生效——**这一步不是完整回滚**。
 2. **用设备的原 tar 再更新一次**：出厂 tar 在 `/var/mobile/Documents/bb/device-basebin-orig.tar`（记录为 6082560 字节；本机副本的 sha256 是 `52607d787d01efa3…`，设备上那份在动手前先核对）。包内另一份原件是 Dopamine.app 的 `/var/containers/Bundle/Application/5A377821-2DBD-46F2-92E7-34D59B163B84/Dopamine.app/basebin.tar`。
    ```sh
-   ssh -t mobile@192.168.2.136 'echo "<密码>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/bb/device-basebin-orig.tar'
+   ssh -t mobile@<device-ip> 'echo "<密码>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/bb/device-basebin-orig.tar'
    ```
    同样触发一次用户空间重启。重启后 `gen/dyld` 由 `dyld.orig` 加原版 hook 合成，两个 override hook 消失，`launchdhook` 与 `systemhook` 回到原版。**这一步才是完整回滚**，因为它同时复原了 `gen/dyld`。
 3. **确认回到基线**：三个文件尺寸应回到 312848 / 233520 / 74352，`gen/dyld` 里两个 override hook 计数回到 0，`gen/dyld.orig` 的 mtime 仍停在装机时间（本机记录为 2022-10-19）。
@@ -1737,15 +1737,15 @@ cd stage && tar --sort=name --owner=0 --group=0 --numeric-owner -cf ../basebin-m
 安装命令（**未执行，也不构成执行建议**。`jbctl update basebin` 会替换 `launchdhook.dylib` 并触发 `reboot3(RB2_USERREBOOT)`，屏幕上所有应用退出；2026-11-26 00:50 那次之后 00:51 到 01:00 连续五次内核 panic，05:58 那次设备约 60 秒内停止响应、至 06:16 未恢复，两次都只能人工重新越狱，见文首的警告段）：
 
 ```sh
-scp /tmp/m125/basebin-m125-full.tar mobile@192.168.2.136:/var/mobile/Documents/basebin.tar
-ssh -t mobile@192.168.2.136 'echo "<password>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
+scp /tmp/m125/basebin-m125-full.tar mobile@<device-ip>:/var/mobile/Documents/basebin.tar
+ssh -t mobile@<device-ip> 'echo "<password>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
 ```
 
 回滚命令（同样会替换 `launchdhook.dylib`，同样有文首警告段记录的宕机风险；旧 tar 只改变装进去的字节，不改变安装动作）：
 
 ```sh
-scp /tmp/m125/rollback-device-basebin.tar mobile@192.168.2.136:/var/mobile/Documents/basebin.tar
-ssh -t mobile@192.168.2.136 'echo "<password>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
+scp /tmp/m125/rollback-device-basebin.tar mobile@<device-ip>:/var/mobile/Documents/basebin.tar
+ssh -t mobile@<device-ip> 'echo "<password>" | sudo -S -p "" /var/jb/basebin/jbctl update basebin /var/mobile/Documents/basebin.tar'
 ```
 
 安装后确认三件事，前两件用两个读数互验：
@@ -1760,8 +1760,8 @@ ssh -t mobile@192.168.2.136 'echo "<password>" | sudo -S -p "" /var/jb/basebin/j
 
 ```sh
 # 1. 覆盖目录内容：两个文件各自的 minos、BrowserEngineKit 引用、sha256、符号
-ssh mobile@192.168.2.136 'ls -l /var/jb/Library/WebKitOverride/WebKit.framework/WebKit /var/jb/Library/WebKitOverride/JavaScriptCore.framework/JavaScriptCore'
-ssh mobile@192.168.2.136 'python3 - /var/jb/Library/WebKitOverride/WebKit.framework/WebKit /var/jb/Library/WebKitOverride/JavaScriptCore.framework/JavaScriptCore <<"PY"
+ssh mobile@<device-ip> 'ls -l /var/jb/Library/WebKitOverride/WebKit.framework/WebKit /var/jb/Library/WebKitOverride/JavaScriptCore.framework/JavaScriptCore'
+ssh mobile@<device-ip> 'python3 - /var/jb/Library/WebKitOverride/WebKit.framework/WebKit /var/jb/Library/WebKitOverride/JavaScriptCore.framework/JavaScriptCore <<"PY"
 import struct, sys
 for path in sys.argv[1:]:
     d = open(path, "rb").read()
@@ -1779,11 +1779,11 @@ for path in sys.argv[1:]:
         d.count(b"BrowserEngineKit"),
         d.count(b"_WTFSignpostIndirectLoggingEnabled")))
 PY'
-ssh mobile@192.168.2.136 'sha256sum /var/jb/Library/WebKitOverride/WebKit.framework/WebKit /var/jb/Library/Frameworks/WebKit.framework/WebKit /var/jb/Library/WebKitOverride/JavaScriptCore.framework/JavaScriptCore /var/jb/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore'
+ssh mobile@<device-ip> 'sha256sum /var/jb/Library/WebKitOverride/WebKit.framework/WebKit /var/jb/Library/Frameworks/WebKit.framework/WebKit /var/jb/Library/WebKitOverride/JavaScriptCore.framework/JavaScriptCore /var/jb/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore'
 
 # 2. 直接 exec，不带 uiopen；先记 dyld 打印，再对同一进程读镜像表
-ssh mobile@192.168.2.136 'cd /Applications/MobileSafari.app && DYLD_PRINT_LIBRARIES=1 ./MobileSafari 2>&1 | grep -i "webkit.framework/WebKit" | head'
-ssh mobile@192.168.2.136 'lldb -b -o "process attach --pid $(ps ax | grep -F MobileSafari.app/MobileSafari | grep -v grep | awk "{print \$1}" | head -1)" -o "image list -o -f" -o detach -o quit 2>/dev/null | grep -E "WebKit.framework/WebKit$|JavaScriptCore.framework/JavaScriptCore$"'
+ssh mobile@<device-ip> 'cd /Applications/MobileSafari.app && DYLD_PRINT_LIBRARIES=1 ./MobileSafari 2>&1 | grep -i "webkit.framework/WebKit" | head'
+ssh mobile@<device-ip> 'lldb -b -o "process attach --pid $(ps ax | grep -F MobileSafari.app/MobileSafari | grep -v grep | awk "{print \$1}" | head -1)" -o "image list -o -f" -o detach -o quit 2>/dev/null | grep -E "WebKit.framework/WebKit$|JavaScriptCore.framework/JavaScriptCore$"'
 ```
 
 第一条命令要在两个文件上都打印出 `minos=16.1.0 BrowserEngineKit=0`；`JavaScriptCore` 那一行还要 `symbol` 非 0。任何一行 `minos` 高于 16.1 或 `BrowserEngineKit` 非 0，这一步就不通过，与 `WebKit` 那一行是否合格无关。注意别用 `sdk` 代替 `minos`：本机合格样本的 `sdk` 是 `18.5.0`，`minos` 才是 `16.1.0`。
@@ -2073,7 +2073,7 @@ if (enableSearchPath && !spawn_path_selects_webkit_helper(path) && !spawn_path_s
 `systemhook.dylib` 是 basebin 的成员，换它只能替换 `Dopamine.app/basebin.tar` 后重新越狱，和 `0003` 一样。那份 tar 已于 2026-12-06 04:22 装进设备，回滚副本在 `/var/mobile/Documents/dopamine-app-basebin-pre-20261206042215.tar`。重新越狱之后要读两个哈希：
 
 ```
-ssh mobile@192.168.2.136 'export PATH=/var/jb/usr/bin:$PATH; sha256sum /var/jb/basebin/systemhook.dylib /var/jb/basebin/launchdhook.dylib'
+ssh mobile@<device-ip> 'export PATH=/var/jb/usr/bin:$PATH; sha256sum /var/jb/basebin/systemhook.dylib /var/jb/basebin/launchdhook.dylib'
 ```
 
 期望 `systemhook.dylib` = `f80f1268…`、`launchdhook.dylib` = `31274ec7…`。两者都对上才说明越狱确实从新 tar 解包了；只对上其中一个说明解包不完整，不要去配 `config.plist`。
