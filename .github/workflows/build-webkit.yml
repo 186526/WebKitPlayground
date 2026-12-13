@@ -3111,12 +3111,13 @@ jobs:
           # that carry the contract (the registered-port spawn with its named-XPC fallback, the
           # helper's slot adoption and run loop, and the named-listener arm).
           #
-          # Why before the build and not after: commit f21c874 re-anchored four of these patches for
-          # the 626 tree and left the script alone, so all three digests and the UI launch anchor
-          # went stale. Nothing ran the script, so nothing noticed, and a run would have spent its
-          # hours building before any later step could have said the checker was red. The pins are
-          # repository text, so this step needs no WebKit checkout and no apply_patch condition: it
-          # reads patches/ as committed, which is exactly what the apply loop applies.
+          # Why before the build and not after: commit f21c874 re-anchored four XPC patches for the
+          # 626 tree, these three among them, and left the script alone, so all three digests and
+          # the UI launch anchor went stale. Nothing ran the script, so nothing noticed, and a run
+          # would have spent its hours building before any later step could have said the checker
+          # was red. The pins are repository text, so this step needs no WebKit checkout and no
+          # apply_patch condition: it reads patches/ as committed, which is exactly what the apply
+          # loop applies.
           #
           # Its own cases run here too. They mutate the patch text in memory and require each
           # mutation to be rejected, so a checker that has stopped noticing a dropped

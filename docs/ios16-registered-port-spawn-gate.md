@@ -99,7 +99,7 @@
 当前补丁的这段 hunk 只从 `#if PLATFORM(IOS) && !PLATFORM(IOS_SIMULATOR)` 开始，前面没有 `#else`，末尾的 `#endif` 是哪一层的收尾
 在文本上也无法区分。原因是 `f21c874` 为 626 树重锚了这段 hunk：改动前它从 `@@ -305,6 +535,14 @@` 开始，上下文行是
 `launchWithExtensionKit(*this, ...)`、`#else` 与 `auto name = serviceName(...)`；改动后从 `@@ -308,4 +538,12 @@` 开始，
-这三行被删掉，`#else` 与 `launchWithExtensionKit` 不再出现在补丁里。
+这三行被删掉，这段 hunk 里再没有 `#else`，`launchWithExtensionKit` 也不再出现在补丁里。
 
 因此这一节不是由 pin 证明的。它成立靠三条源码事实：`Source/WTF/wtf/PlatformUse.h:411-413`（18.3）要求
 `USE_EXTENSIONKIT` 的 SDK 版本 `__IPHONE_OS_VERSION_MAX_ALLOWED >= 170400`；16.1 的同一份文件里没有这个宏名；
