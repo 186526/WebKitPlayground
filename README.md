@@ -363,8 +363,8 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   iOS 16 deployment target`, `Check the CoreGraphics SPI names are gated in the legacy allowlists`,
   `Check both secure coding macros follow their deployment-target clauses`, `Check the CoreGraphics,
   CoreText and IOSurface switches are behind their deployment targets`,
-  `Check the isInteractivelyResizing read keeps its capability test and polarity`,
-  `Refuse a registered-port patch that no longer matches its pins`, then `Assert iOS 16.1
+  `Refuse a registered-port patch that no longer matches its pins`,
+  `Check the isInteractivelyResizing read keeps its capability test and polarity`, then `Assert iOS 16.1
   deployment gates` over the built images.
   The SPI audit one carries no `apply_patch` condition, because the run that skips the patch is the
   run that most needs to know the allowlist is still ungated. The registered-port one carries none
