@@ -2,8 +2,9 @@
 """扫描 packaging/、pages/、scripts/ 与 docs/，不允许出现内网地址或真实凭据。
 
 这四个目录是仓库里会随包与文档一起发布的全部文本树，门禁由
-packaging/build-override-deb.sh 的第 10 步统一调用一次。docs/ 按整个目录扫，所以
-docs/webkit-override.md 与 docs/webkit-override-agent.md 不再单独列为根路径。
+packaging/build-override-deb.sh 的第 10 步统一调用一次。docs/ 按整个目录扫，
+docs/webkit-override.md 与 docs/webkit-override-agent.md 因此不再单独列入根路径；
+旧版把这两份文档列为根路径，但当时的扫描器对非目录的根直接跳过，它们从未被读过。
 
 不覆盖的树：tools/、ct/、dopamine-basebin/、patches/ 与仓库根文件。前三个是设备侧
 工具与上游检出，patches/ 是应用补丁前的上游源码，都不随 deb 发布；根文件不在任何

@@ -363,8 +363,9 @@ jobs:
         run: |
           set -euo pipefail
           # The same four roots packaging/build-override-deb.sh scans at step 10: packaging/,
-          # pages/, scripts/ and docs/. Kept in step with that line by scripts/test-scan-secrets.py,
-          # which parses the root list out of the build script and fails when one tree drops out.
+          # pages/, scripts/ and docs/. scripts/test-scan-secrets.py parses this command and the
+          # build script's separately and fails when either copy drops a tree, so the two lists
+          # cannot drift apart.
           # The scanner exits 2 when a root is missing or not scannable, so a renamed tree fails
           # this step instead of shrinking the scan silently.
           python3 packaging/scan-secrets.py packaging pages scripts docs

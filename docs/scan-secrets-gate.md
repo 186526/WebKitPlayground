@@ -9,9 +9,9 @@
 | `packaging/` | deb 的载荷、`DEBIAN/control`、构建与测试脚本 | 直接打进包里 |
 | `pages/` | gh-pages 探测站 | 发布到公网 |
 | `scripts/` | 主机侧探测、打包与门禁脚本 | 发布在仓库里，且大量记录设备地址与操作步骤 |
-| `docs/` | 全部记录文档 | 同上；这也是当前命中最多的一棵树 |
+| `docs/` | 全部记录文档 | 同上；这一棵树记录最多，扩展前是命中最多的一棵 |
 
-`docs/` 按整个目录传，所以 `docs/webkit-override.md` 与 `docs/webkit-override-agent.md` 不再单独列为根路径。早期版本只把这四个树里的三个目录加两份文档传给扫描器，`scripts/` 与 `docs/` 从来没有被扫过，而扫描器的模块说明当时写的是「扫描 packaging/ 与 pages/」。命中的内容不是凭据，是测试设备的局域网地址；真正的问题是门禁声明的范围与实际范围不一致。
+`docs/` 按整个目录传，所以 `docs/webkit-override.md` 与 `docs/webkit-override-agent.md` 不再单独列为根路径。早期版本只传两个目录（`packaging/` 与 `pages/`）加两份文档，而当时的扫描器对既不是目录的根路径直接跳过，所以那两份文档从未被读过；`scripts/` 与 `docs/` 也从来没有被扫过。扫描器的模块说明当时写的是「扫描 packaging/ 与 pages/」，与实际范围同样不一致。命中的内容不是凭据，是测试设备的局域网地址；真正的问题是门禁声明的范围与实际范围不一致。
 
 以下树不在覆盖范围内，理由是它们不随 deb 或 gh-pages 发布：
 

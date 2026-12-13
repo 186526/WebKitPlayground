@@ -99,6 +99,7 @@ def workflow_root_list() -> list[str]:
     calls = scanner_lines(WORKFLOW)
     return calls[0] if calls else []
 
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="scan-secrets-scope-") as directory:
         root = Path(directory)
@@ -153,6 +154,20 @@ def main() -> int:
         check("the gate doc's patch count matches patches/",
               stated is not None and int(stated.group(1)) == patch_count,
               f"doc says {stated.group(1) if stated else 'nothing'}, tree holds {patch_count}")
+
+        # Same defect, same remedy: README states how many records docs/ holds, and a rebase that
+        # adds a document leaves that number behind. Both the file count and the (N): headers are
+        # measured, because the headers are what a reader adds up.
+        doc_count = len(list((REPO / "docs").glob("*.md")))
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        stated = re.search(r"`docs/` holds (\d+) records", readme)
+        headers = [int(n) for n in re.findall(r"\((\d+)\):$", readme, re.MULTILINE)]
+        check("the README's docs count matches docs/ and the group headers",
+              stated is not None
+              and int(stated.group(1)) == doc_count
+              and sum(headers) == doc_count,
+              f"README says {stated.group(1) if stated else 'nothing'}, "
+              f"tree holds {doc_count}, headers sum to {sum(headers)}")
 
         # The exemption for the scanner's own file is by exact path. A suffix match would also hide
         # this suite (its planted address lives in a string), and any future file whose name merely
