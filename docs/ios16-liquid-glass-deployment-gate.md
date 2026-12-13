@@ -1,6 +1,6 @@
 # 626 树把 Liquid Glass 的滚动口袋 API 编进 16.1 产物，以及给 `HAVE_LIQUID_GLASS` 加 26.0 版本门、补齐四个调用点保护的补丁
 
-`patches/ios16-liquid-glass-deployment-gate.patch` 把 `Source/WTF/wtf/PlatformHave.h` 的 `HAVE_LIQUID_GLASS` 从「所有 iOS 构建都为 1」改成「部署目标到 26.0 才为 1」，在四个文件里把九个发送点放进 `#if HAVE(LIQUID_GLASS)`，并给 `isLiquidGlassEnabled()` 的四个未保护调用点补上同一个宏。本文记录这九个发送点在 16.1 UIKit 上为什么会让进程终止、四个调用点为什么在宏关闭后编译失败、门槛为什么定在 26.0、`AllowedSPI.toml` 的条目为什么不报未使用、以及工作流按什么条件跳过这条补丁。
+`patches/ios16-liquid-glass-deployment-gate.patch` 把 `Source/WTF/wtf/PlatformHave.h` 的 `HAVE_LIQUID_GLASS` 从「所有 iOS 构建都为 1」改成「部署目标到 26.0 才为 1」，在四个文件里把十二个发送点放进 `#if HAVE(LIQUID_GLASS)`，并给 `isLiquidGlassEnabled()` 的四个未保护调用点补上同一个宏。本文记录这十二个发送点在 16.1 UIKit 上为什么会让进程终止、四个调用点为什么在宏关闭后编译失败、门槛为什么定在 26.0、`AllowedSPI.toml` 的条目为什么不报未使用、以及工作流按什么条件跳过这条补丁。
 
 行号取自两棵未打补丁的检出：`/home/real186/project/ipad-pro-m2/.tmp626`（下称 626 树，HEAD `2c78fb2b07`）与 `/home/real186/project/ipad-pro-m2/.tmp183/wk183`（下称 18.3.1 树，HEAD `1b670a0c03`）。
 
@@ -46,7 +46,7 @@
 
 声明侧同样在宏里，所以「宏开着就编译、运行时才炸」是唯一结果。`Source/WebKit/UIProcess/ios/WKScrollView.h:58-66` 把七个方法整体放在 `#if HAVE(LIQUID_GLASS)` 内：`_usesHardTopScrollEdgeEffect`、`_didChangeTopScrollEdgeEffectStyle`、`_setInternalTopPocketColor:`、`_wk_topEdgeEffect`、`_wk_leftEdgeEffect`、`_wk_rightEdgeEffect`、`_wk_bottomEdgeEffect`。定义在 `WKScrollView.mm:624-751`，同样在 `#if HAVE(LIQUID_GLASS)` 内（`:624` 开、`:751` 关）。`UIScrollView` 那一侧的 SPI 声明在 `Source/WebKit/Platform/spi/ios/UIKitSPI.h:1407-1414`，也在宏里。
 
-九个发送点（未打补丁的 626 行号）：
+十二个发送点（未打补丁的 626 行号）：
 
 | 文件 | 行号 | 发送 |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ iOS 与 macCatalyst 共用 `__IPHONE_OS_VERSION_MIN_REQUIRED`。
 
 这两处的 `#else` 主体不碰 `_impl`，改成 `#elif HAVE(LIQUID_GLASS)` 后，宏关闭时整个函数体为空，`#endif` 之后也没有剩余代码，语义完整。
 
-`_updateHiddenScrollPocketEdges`（`:3769` 起）不行。它的 `#else` 分支是 `_impl->updateScrollPocket()`，而 `updateScrollPocket()` 只声明在 `Source/WebKit/UIProcess/mac/WebViewImpl.h:890`；iOS 编译单元不 import 那份头（`WKWebView.mm:134` 只在 `PLATFORM(MAC)` 下 import），所以宏一关就落到这个分支会直接编译失败。补丁因此保留平台分派，只把宏放进 iOS 分支内部：
+`_updateHiddenScrollPocketEdges`（`:3769` 起）不行。它的 `#else` 分支是 `_impl->updateScrollPocket()`，而 `updateScrollPocket()` 只声明在 `Source/WebKit/UIProcess/mac/WebViewImpl.h:890`，该头文件的整个主体在 `:32` 的 `#if PLATFORM(MAC)` 到 `:1300` 的 `#endif // PLATFORM(MAC)` 之间；`Source/WebKit/UIProcess/API/Cocoa/WKWebViewInternal.h:407` 也只在 `PLATFORM(MAC)` 下声明 `_impl` 成员。所以 iOS 编译单元即使 import 了那份头，也看不到这两个名字，宏一关就落到这个分支会直接编译失败。补丁因此保留平台分派，只把宏放进 iOS 分支内部：
 
 ```
 #if PLATFORM(IOS_FAMILY)
@@ -210,7 +210,7 @@ faithful.mm:22:12: error: use of undeclared identifier 'isLiquidGlassEnabled'
 
 ## 5. `AllowedSPI.toml` 的条目不需要改
 
-`Source/WebKit/Configurations/AllowedSPI.toml:178-182` 是唯一相关条目：
+`Source/WebKit/Configurations/AllowedSPI.toml:178-184` 是唯一相关条目：
 
 ```
 [[temporary-usage]]

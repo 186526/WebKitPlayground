@@ -1101,7 +1101,7 @@ jobs:
           # HAVE_LIQUID_GLASS for every iOS, macCatalyst, visionOS, watchOS and tvOS build with no
           # deployment-target test, and PlatformEnableCocoa.h:1156-1161 turns on
           # ENABLE(CONTENT_INSET_BACKGROUND_FILL) for every iOS build, so a 16.1 deployment target
-          # compiles nine sends of -[UIScrollView topEdgeEffect], -[UIScrollView
+          # compiles twelve sends of -[UIScrollView topEdgeEffect], -[UIScrollView
           # _setPocketColor:forEdge:] and -[UIScrollView _setPrefersSolidColorHardPocket:forEdge:]
           # that UIKit only provides from iOS 26. The declarations in WKScrollView.h:58-66 are
           # inside the same macro, so leaving the macro set also keeps the sends compiling. The
