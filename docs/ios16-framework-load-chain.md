@@ -146,7 +146,7 @@ dyld 在启动时就解析它，早于任何注入的构造函数。这条路径
 
 这个仓库里有两种改写，改的是同一个 load command 表的同一个字段，所以要先分清。
 
-第一种是 `scripts/package-webkit-device-deb.sh:585` 起的 STEP 5，把构建产物的
+第一种是 `scripts/package-webkit-device-deb.sh` 里标题为 `# STEP 5 — Rewrite framework load paths to @rpath` 的那一段（脚本内搜该标题可得），把构建产物的
 框架加载路径改成 `@rpath/<Name>.framework/<Name>`，并往每个镜像的 header pad
 追加两条 `LC_RPATH`。它服务的是构建产物：一份按 `/System/...` 绝对路径链接出来
 的 WebKit，装到 `/var/jb` 之后仍然按绝对路径去共享缓存取依赖。
@@ -164,9 +164,7 @@ dyld 在启动时就解析它，早于任何注入的构造函数。这条路径
 | 只跑 `rewrite-payload.py`（`/var/jb`） | `rewrite-payload.py verify` 退出 0，但 16 个镜像里仍有 9 个命名 `/System` |
 | 先跑 STEP 5 再跑 `rewrite-payload.py` | `rewrite` 退出 1，原文 `WebCore: 3 page(s) whose hash disagreed are not the 0 page(s) the rewrite changed`；随后 `rewrite-payload.py verify` 退出 1 |
 
-第一行两个验证器读数相反是有原因的，不是矛盾。STEP 5 自带的
-`MACHO_LOAD_PATHS_TOOL verify`（`scripts/package-webkit-device-deb.sh:1135`，源码在
-`:609` 起的 `write_macho_load_path_tool`）问的是「还有没有镜像命名系统框架路径」，只跑
+第一行两个验证器读数相反是有原因的，不是矛盾。脚本对 STEP 5 的改写用 `MACHO_LOAD_PATHS_TOOL verify` 验收（`scripts/package-webkit-device-deb.sh` 里 STEP 7 的 `python3 "${MACHO_LOAD_PATHS_TOOL}" verify` 与 `--verify-deb` 分支的同一命令各有一处，工具源码在 `write_macho_load_path_tool` 函数里）问的是「还有没有镜像命名系统框架路径」，只跑
 STEP 5 的树答「没有」，所以退出 0。`rewrite-payload.py verify` 问的是另一组判据：
 七者之间的 11 条边是否都指向 `/var/jb`、七条 `LC_ID_DYLIB` 是否等于记录的身份。
 只跑 STEP 5 的树上这两项都不成立（11 条边是 `@rpath` 而不是 `/var/jb`，`/var/jb`
@@ -187,8 +185,11 @@ STEP 5 的树答「没有」，所以退出 0。`rewrite-payload.py verify` 问�
 不能串联**，串联的产物不能被这条判据验收。
 
 因此本仓库的分工是：product 模式的唯一改写是 STEP 5；`rewrite-payload.py` 是
-设备侧的工具，只由 `--payload` 模式调用（`scripts/package-webkit-device-deb.sh:322`
-与 `:329`），而 `--payload` 模式对已经装好的树不再跑 STEP 5。`--payload` 这个
+设备侧的工具，只在 `--payload` 模式的三个位置被调用：`PAYLOAD STEP 2 — Rewrite the seven images in place`
+里执行 `python3 "${REWRITER}" rewrite`，`PAYLOAD STEP 3 — Read the rewritten tree back` 与
+`PAYLOAD STEP 7 — Read the package back and check the shipped bytes` 里各执行一次 `python3 "${REWRITER}" verify`
+（三处都在 `if [[ "${MODE}" == "payload" ]]` 块内，路径由脚本顶部 `REWRITER="${ROOT_DIR}/tools/idevice-webkit/rewrite-payload.py"`
+定义）；这三次调用都发生在 `--payload` 模式下，而 `--payload` 模式对已经装好的树不再跑 STEP 5。`--payload` 这个
 模式分发本身是需要的：已经装在设备上的树只有它能打包。
 
 `--payload` 模式跑在真实 CI 产物上的一次读数为：11 条边全部改写为 `/var/jb` 路径，

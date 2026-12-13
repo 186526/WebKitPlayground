@@ -154,7 +154,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 前两行说明照抄 18.3.1 在任何一版 SDK 下都不能关掉宏，第三行说明改用 `MIN_REQUIRED` 才能在 16.1 目标上关掉它。
 
-仓库内已有两处文档写过同样的区分：`docs/ios17-api-audit.md:39` 与 `docs/ios16-runtime-dependency-audit.md:275` 都把 `__IPHONE_OS_VERSION_MAX_ALLOWED` 记为 SDK 版本；工作流 `.github/workflows/build-webkit.yml:1712` 的 `180500 under the 18.5 SDK` 是同一读法，该短语全文只此一处。
+仓库内已有两处文档写过同样的区分：`docs/ios17-api-audit.md:39` 与 `docs/ios16-runtime-dependency-audit.md:275` 都把 `__IPHONE_OS_VERSION_MAX_ALLOWED` 记为 SDK 版本；工作流里 `180500 under the 18.5 SDK` 这处注释（`.github/workflows/build-webkit.yml` 里搜该短语，全文只此一处）是同一读法。
 
 把 `MIN_REQUIRED` 置 `160100` 代入补丁的新条件，五支逐一为假：`PLATFORM(MAC)` 为假；`PLATFORM(IOS)` 为真但 `160100 >= 170000` 为假；`PLATFORM(APPLETV)`、`PLATFORM(WATCHOS)`、`PLATFORM(VISION)` 都为假。宏不定义，`HAVE(AVSAMPLEBUFFERVIDEORENDERER)` 取假，第二条诊断消失，第 3 节列出的另外 10 处引用一并从编译集合中退出。
 
@@ -232,7 +232,7 @@ clang -Werror=undef -Wno-error=undef -c t.c -o o3.o         # rc=0，降为 warn
 
 ## 8. 本分支的实测：判据、应用与叠加
 
-工作流根据未打补丁的树中的宏定义判定是否需要补丁。`.github/workflows/build-webkit.yml:631` 初始化 `ref_needs_avsamplebuffer_video_renderer_gate=0`，`:905-923` 计算它，`:1056` 回显，`:1241-1256` 在补丁无法应用时检查该值。awk 先找到 `#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1` 所在行，再向上找最近的 `#if`，把区间原样打印；块非空且不含 `__IPHONE_OS_VERSION_MAX_ALLOWED` 时置 1。
+工作流根据未打补丁的树中的宏定义判定是否需要补丁。`.github/workflows/build-webkit.yml` 里 `ref_needs_avsamplebuffer_video_renderer_gate=0` 初始化该标志，随后 `PlatformHave.h` 存在时由 `awk` 块读出 `#define HAVE_AVSAMPLEBUFFERVIDEORENDERER 1` 上方的最近 `#if` 区间，区间非空且不含 `__IPHONE_OS_VERSION_MAX_ALLOWED` 时把该标志置 1；回显行是 `echo "the AVSampleBufferVideoRenderer gate patch is required in ${WEBKIT_REF}: ${ref_needs_avsamplebuffer_video_renderer_gate}"`；补丁无法应用时由 `case` 臂 `ios16-avsamplebuffer-video-renderer-gate.patch)` 里的 `if [ "$ref_needs_avsamplebuffer_video_renderer_gate" != 1 ]` 检查该值。
 
 | 树 | `#define` 行 | 最近的 `#if` 行 | 块内容 | flag |
 | --- | --- | --- | --- | --- |
@@ -259,7 +259,7 @@ done
 
 读数是 626 树 `flag=1`、18.3.1 树 `flag=0`。判据只看文件内容，所以一个 tag 与一个 sha 对同一棵树给出同一答案。
 
-`case` 臂的语义：`git apply --check` 失败时进入该臂；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`，flag 为 0 打印 `<ref> already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。工作流在 `:1064` 按 `patches/*.patch` 的顺序应用补丁，在 `:1087` 用 `git -C WebKit apply --check --unidiff-zero -v` 检查能否应用。
+`case` 臂的语义：`git apply --check` 失败时进入该臂；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`，flag 为 0 打印 `<ref> already conditions HAVE_AVSAMPLEBUFFERVIDEORENDERER on a version` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。工作流在 `for p in patches/*.patch` 循环里按顺序应用补丁，并用 `git -C WebKit apply --check --unidiff-zero -v "$PWD/$p"` 判断能否应用。
 
 补丁层面的实测：用工作流的同一条命令 `git apply --check --unidiff-zero` 在两棵未打补丁的树上试。
 
