@@ -128,10 +128,17 @@ PATCHED_GUARD = (
     "&& (PLATFORM(IOS) || PLATFORM(MACCATALYST))"
 )
 
+# The below-17.0 arm the patch inserts, copied from its own hunk: the constructor picks the
+# UITraitCollection class into a local, then sends the three class methods through it.
 FALLBACK = """\
-    auto userInterfaceStyleTrait = [PAL::getUITraitCollectionClass() traitCollectionWithUserInterfaceStyle:useDarkAppearance ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight];
-    auto userInterfaceLevelTrait = [PAL::getUITraitCollectionClass() traitCollectionWithUserInterfaceLevel:useElevatedUserInterfaceLevel ? UIUserInterfaceLevelElevated : UIUserInterfaceLevelBase];
-    RetainPtr<UITraitCollection> combinedTraits = [PAL::getUITraitCollectionClass() traitCollectionWithTraitsFromCollections:@[ m_savedTraitCollection.get(), userInterfaceStyleTrait, userInterfaceLevelTrait ]];
+#if defined(_STORE_IN_GETCLASS_SECTION)
+    auto uiTraitCollectionClass = PAL::getUITraitCollectionClassSingleton();
+#else
+    auto uiTraitCollectionClass = PAL::getUITraitCollectionClass();
+#endif
+    auto userInterfaceStyleTrait = [uiTraitCollectionClass traitCollectionWithUserInterfaceStyle:useDarkAppearance ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight];
+    auto userInterfaceLevelTrait = [uiTraitCollectionClass traitCollectionWithUserInterfaceLevel:useElevatedUserInterfaceLevel ? UIUserInterfaceLevelElevated : UIUserInterfaceLevelBase];
+    RetainPtr<UITraitCollection> combinedTraits = [uiTraitCollectionClass traitCollectionWithTraitsFromCollections:@[ m_savedTraitCollection.get(), userInterfaceStyleTrait, userInterfaceLevelTrait ]];
 """
 
 # The historical spelling from 7305395509b2bb: the constructor merges the traits with the class
@@ -233,6 +240,23 @@ def case(label: str, text: str, expected_status: int,
     print(f"PASS {label}")
 
 
+def case_fallback_present(patched: str) -> None:
+    """The empty-arm variant removes FALLBACK, so FALLBACK has to occur in the patched file.
+
+    The patch's below-17.0 body is the text FALLBACK copies; when the patch is rewritten and this
+    constant is not, str.replace(FALLBACK, "") removes nothing and the variant silently becomes the
+    passing patched file. This case fails instead, naming the constant that drifted.
+    """
+    found = patched.count(FALLBACK)
+    if found != 1:
+        failures.append(
+            f"FALLBACK does not match the below-17.0 arm exactly once in the patched fixture "
+            f"(found {found}); the empty-arm variant would remove nothing"
+        )
+        return
+    print("PASS FALLBACK occurs once in the patched fixture")
+
+
 def case_missing_file() -> None:
     """A wrong path must not read as a pass, because the workflow always passes a real one."""
     with tempfile.TemporaryDirectory() as directory:
@@ -277,6 +301,7 @@ def main() -> int:
           "sits under #if PLATFORM(IOS_FAMILY)",
           "doesNotRecognizeSelector: inside prewarmProcess"))
     if patched:
+        case_fallback_present(patched)
         case("the patched 18.3.1 file passes",
              patched, 0,
              ("iOS 16.1 compiles class methods",
