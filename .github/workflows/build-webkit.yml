@@ -637,6 +637,7 @@ jobs:
           ref_needs_scrollbar_color_guard=0
           ref_needs_liquid_glass_gate=0
           ref_needs_uikit_scrollbar_color_gate=0
+          ref_needs_content_swipe_gesture_recognizer_gate=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1125,6 +1126,24 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-content-swipe-gesture-recognizer-deployment-gate.patch puts a
+          # __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000 test on the iOS arm of
+          # HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER in Source/WTF/wtf/PlatformHave.h. The 626 tree keys
+          # that macro on the platform alone, so a 16.1 build compiles the two
+          # contentSwipeGestureRecognizer sends in ViewGestureControllerIOS.mm:86-89 and the UI
+          # process aborts in -[WKSwipeTransitionController initWithViewGestureController:
+          # gestureRecognizerView:] the first time an app sets allowsBackForwardNavigationGestures.
+          # The 18.3.1 tree has no such macro and no such send, so the checker prints SKIP and answers
+          # 3 there, which is the skip case; the file-missing test keeps that case out of the decision
+          # entirely. The checker evaluates the block with clang under every platform and deployment
+          # target and also requires both sends to sit behind the macro, so a ref whose block already
+          # answers as iOS 26 asks and whose sends are already fenced answers 3 as well.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ] && \
+              python3 scripts/check-content-swipe-gesture-recognizer-gate.py --needs-gate \
+                --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                --source-root WebKit/Source; then
+            ref_needs_content_swipe_gesture_recognizer_gate=1
+          fi
           # patches/ios16-asc-publickeycredential-selector-guards.patch guards three sends in
           # WebAuthenticatorCoordinatorProxy.mm that only the clientDataJSON form of the AS API
           # provides. The 18.3 ref has all three unguarded, so it needs the patch. The checker answers
@@ -1204,6 +1223,7 @@ jobs:
           echo "the UIScrollView scroll indicator color guard patch is required in ${WEBKIT_REF}: ${ref_needs_scrollbar_color_guard}"
           echo "the Liquid Glass deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_liquid_glass_gate}"
           echo "the UIScrollView scrollbar colour SPI deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_uikit_scrollbar_color_gate}"
+          echo "the content swipe gesture recognizer gate patch is required in ${WEBKIT_REF}: ${ref_needs_content_swipe_gesture_recognizer_gate}"
           echo "the message number translation patch is required in ${WEBKIT_REF}: ${ref_needs_message_name_translation}"
           echo "the 626 connection creation is present in ${WEBKIT_REF}: ${ref_has_shared_connection_local}"
           # Patches that were skipped above are not part of the tree, so the include check after
@@ -1548,6 +1568,22 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-content-swipe-gesture-recognizer-deployment-gate.patch)
+                  # A ref whose PlatformHave.h defines HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER for
+                  # every iOS-family platform needs this patch: that shape compiles both
+                  # contentSwipeGestureRecognizer sends at a 16.1 deployment target, and the getter
+                  # raises doesNotRecognizeSelector: inside the UI process the first time an app
+                  # turns the back-forward swipe on. 18.3.1 has no such macro and no such send, so the
+                  # gate answers 3 there and a skip is correct. What must not pass silently is a ref
+                  # that still defines the macro bare and whose file no longer matches the hunk: that
+                  # ref takes the device abort this patch exists to prevent.
+                  if [ "$ref_needs_content_swipe_gesture_recognizer_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} has no unguarded HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER block to gate: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios18-public-sdk-*)
                   echo "REQUIRED PATCH DOES NOT APPLY: $p"
                   exit 1
@@ -1751,6 +1787,22 @@ jobs:
             # four selectors to require every one of their lines to be compiled out at 16.1.
             if [ "$(basename "$p")" = ios16-uikit-scrollbar-color-spi-deployment-gate.patch ]; then
               if ! python3 scripts/check-uikit-scrollbar-color-spi-gate.py \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The content swipe gesture recognizer gate has the same failure shape, and the exit code
+            # of --needs-gate above cannot rule it out: a ref whose block was reworded while its
+            # sends stayed unguarded can still read as "already answers as iOS 26 asks" or as "no
+            # unguarded send", so the gate leaves the flag at 0 and the loop skips a patch the tree
+            # still needs. When the patch does apply, the plain run against the patched tree is the
+            # proof it landed: it re-evaluates the block under every platform and deployment target
+            # and requires both sends to sit behind the macro, so a patch that applied without
+            # changing the answer fails here instead of after the build.
+            if [ "$(basename "$p")" = ios16-content-swipe-gesture-recognizer-deployment-gate.patch ]; then
+              if ! python3 scripts/check-content-swipe-gesture-recognizer-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
@@ -2147,6 +2199,35 @@ jobs:
           # nothing to gate and the checker prints SKIP: the macro's block is absent, so no
           # deployment-target case applies and no send names the selectors.
           python3 scripts/check-liquid-glass-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+            --source-root WebKit/Source
+      - name: Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-content-swipe-gesture-recognizer-deployment-gate.patch is what keeps the two
+          # contentSwipeGestureRecognizer sends in ViewGestureControllerIOS.mm:86-89 out of a 16.1
+          # build. The 626 tree keys HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER on the platform alone, so
+          # both sends compile, and they run from -[WKSwipeTransitionController
+          # initWithViewGestureController:gestureRecognizerView:] the first time an app sets
+          # allowsBackForwardNavigationGestures, with no exception block on that path:
+          #
+          #   -[_UINavigationInteractiveTransitionBase contentSwipeGestureRecognizer]:
+          #   unrecognized selector sent to instance
+          #   NSInvalidArgumentException
+          #   (measured present 2026-12-13 on iPad14,4, Darwin 22.1.0: class_getInstanceMethod
+          #   returns null for that selector on the class and on _UINavigationInteractiveTransition,
+          #   while the positive control -[UIScrollView setBounces:] answers true in the same run)
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's own post-apply check too, and that is the run that needs the answer most.
+          # The reason is the same one the step above gives: at a 16.1 deployment target the block
+          # must answer 0, and a run that leaves it at 1 aborts the UI process on the device.
+          #
+          # The file the checker reads is the patched one in the tree. A ref with no such macro (the
+          # 18.3.1 tree, whose ViewGestureControllerIOS.mm has no contentSwipeGestureRecognizer
+          # either) has nothing to gate, so the checker prints SKIP and exits 0.
+          python3 scripts/check-content-swipe-gesture-recognizer-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
 
