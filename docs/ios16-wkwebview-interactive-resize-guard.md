@@ -44,10 +44,14 @@ The tree under examination is `/home/real186/project/ipad-pro-m2/.tmp626` (the 6
 
 The object that receives `isInteractivelyResizing` is the `UIWindowSceneGeometry` returned by
 `-[UIWindowScene effectiveGeometry]`, reached through `self.window.windowScene.effectiveGeometry`.
-`-effectiveGeometry` itself exists on 16.1: the 16.2 SDK the 626 tree builds against declares it
+`-effectiveGeometry` itself exists on 16.1, and both SDK records available here say it has since 16.0:
+the local device SDK, `.tmp/sdk/iPhoneOS.sdk` (iOS 16.2, per its `SDKSettings.json`), declares it
 `API_AVAILABLE(ios(16.0))` at
-`.tmp/sdk/iPhoneOS.sdk/System/Library/Frameworks/UIKit.framework/Headers/UIWindowScene.h:31`, and the
-device answers `effectiveGeometry -> True` (section 2). Only the getter is missing.
+`System/Library/Frameworks/UIKit.framework/Headers/UIWindowScene.h:31`; and the 626 tree's own
+`WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb`, the availability record of the iOS 27.2 SDK
+that tree builds against (README.md:56), lists `UIWindowScene.effectiveGeometry` with
+`"introduced": "16"`. The device answers `effectiveGeometry -> True` (section 2). Only the getter is
+missing.
 
 The method carries no `BEGIN_BLOCK_OBJC_EXCEPTIONS`. Grepping `^}` inside `:1195-1460` finds no
 exception-block boundary marker before the method's own close, and the macro names do not occur in
