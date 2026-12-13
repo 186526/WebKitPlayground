@@ -30,8 +30,8 @@ a way for the 16.1 build to send the missing selector:
     #else arm sends one that does not. A consumer that lost its #else arm would have no initializer
     at all for the macro's off value, so a header that gates the macro correctly would be reported
     safe while the 16.1 build failed to compile the one arm it has. Both arms are checked by
-    content rather than against a fixed expression, and the #else arm has to carry a different
-    initializer, so either tree's 16.1 initializer satisfies the check.
+    content rather than against a fixed expression, and the #else arm has to be non-empty and must
+    not repeat that initializer, so either tree's 16.1 initializer satisfies the check.
 
 The seam is the macro rather than the one send site: the send sits in a shared pasteboard helper, the
 #else arm is the 16.1 shape, and the next pasteboard reader added upstream inherits the macro's
