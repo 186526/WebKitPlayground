@@ -1,0 +1,20 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1737,8 +1737,15 @@
+ #define HAVE_UI_CONVERSATION_CONTEXT 1
+ #endif
+ 
++/* +[UIButtonConfiguration glassButtonConfiguration] is iOS 26. The 626 tree keys
++   HAVE_UI_GLASS_EFFECT on the platform alone, so a 16.1 build compiles
++   WKPDFPageNumberIndicator.mm:80 and sends it to a UIKit whose UIButtonConfiguration implements
++   plainButtonConfiguration but not glassButtonConfiguration; the throw is
++   +[UIButtonConfiguration glassButtonConfiguration]: unrecognized selector. The 18.3.1 tree has
++   neither the macro nor the file. The version test is the iOS 26 clause this tree already uses at
++   HAVE_WEBTRANSPORT below. */
+ #if !defined(HAVE_UI_GLASS_EFFECT) \
+-    && (PLATFORM(IOS) || PLATFORM(MACCATALYST) \
++    && (((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000) \
+     || PLATFORM(APPLETV))
+ #define HAVE_UI_GLASS_EFFECT 1
+ #endif
