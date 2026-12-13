@@ -6,7 +6,7 @@
 
 ## 1. 工作流里的两个新元素
 
-`.github/workflows/build-webkit.yml` 在 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets` 之后、`Configure embedded development` 之前插入两个步骤，构建开始前执行：
+`.github/workflows/build-webkit.yml` 在 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets`、`Check the isInteractivelyResizing read keeps its capability test and polarity` 之后，`Configure embedded development` 之前插入两个步骤，构建开始前执行：
 
 ```yaml
       - uses: actions/setup-node@v4
@@ -84,4 +84,4 @@ node scripts/test-detectors-platform.mjs   # 43 项 ok，结尾「全部通过�
 node scripts/test-detectors-wasm.mjs       # 9 项 ok、1 项 skip，结尾「全部通过（9 项检查，1 项跳过）」，rc 0
 ```
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 53 个步骤，其中 47 个带 `run:` 块。新步骤在解析结果里的下标是 38，紧跟下标 37 的 `actions/setup-node@v4`。没有触发真实的 GitHub Actions 运行，所以「镜像上 `actions/setup-node` 取到 24.22.3」这一步是按镜像清单推断的：`macos-15` 镜像 `20261130.0572.1` 的 `Cached Tools` 一节列出 Node 22.23.5 与 24.22.3，24.22.3 因此不需要联网下载。若镜像清单更新后不再列这个版本，`actions/setup-node` 会改为下载；那时应把 `node-version` 改成清单里仍有的 24.x，而不是退回 22.x。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 56 个步骤，其中 50 个带 `run:` 块。新步骤在解析结果里的下标是 41，紧跟下标 40 的 `actions/setup-node@v4`，前一项是下标 39 的 `Check the isInteractivelyResizing read keeps its capability test and polarity`。没有触发真实的 GitHub Actions 运行，所以「镜像上 `actions/setup-node` 取到 24.22.3」这一步是按镜像清单推断的：`macos-15` 镜像 `20261130.0572.1` 的 `Cached Tools` 一节列出 Node 22.23.5 与 24.22.3，24.22.3 因此不需要联网下载。若镜像清单更新后不再列这个版本，`actions/setup-node` 会改为下载；那时应把 `node-version` 改成清单里仍有的 24.x，而不是退回 22.x。
