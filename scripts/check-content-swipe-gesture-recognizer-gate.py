@@ -52,18 +52,22 @@ Usage:
   #         defines the macro (SKIP); a send source that does not exist is skipped too, because the
   #         18.3.1 tree has no such caller and a renamed file is caught by the compile
   # exit 1: a case disagrees, a send is unguarded, the block cannot be read, PlatformHave.h is
-  #         missing or cannot be read, or a send source exists and cannot be read
+  #         missing or cannot be read, or a send source exists and cannot be read, or the block
+  #         dropped the !defined(HAVE_...) guard
 
   scripts/check-content-swipe-gesture-recognizer-gate.py --needs-gate --platform-have ... --source-root ...
 
   # exit 0: the tree needs the patch
-  # exit 1: the answer cannot be read, so PlatformHave.h or a send source could not be opened; the
-  #         workflow stops the run on this code rather than reading it as a skip
+  # exit 1: the answer cannot be read, so PlatformHave.h or a send source could not be opened, or the
+  #         block dropped the !defined(HAVE_...) guard; the workflow stops the run on this code
+  #         rather than reading it as a skip
   # exit 3: nothing to do, so the workflow may skip the patch
 
 A tree with no HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER block prints SKIP and exits 0: that is the shape
 of the 18.3.1 tree, where the macro, the SPI declaration and both sends do not exist and the patch
-cannot apply.
+cannot apply. A block that exists but whose condition dropped the !defined(HAVE_...) guard is a
+failure, not a skip: the macro would then be defined on any tree that already set it, including the
+deployment targets this gate keeps it off.
 """
 from __future__ import annotations
 
@@ -295,6 +299,35 @@ def read_source(path: Path, errors: str = "strict") -> str:
         raise SystemExit(f"Error: cannot read {path}: {error.strerror or error}") from error
 
 
+def if_condition(lines: list[str], start: int) -> str:
+    """Fold the #if at `start` and its backslash continuations into one line."""
+    parts: list[str] = []
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.endswith("\\"):
+            parts.append(stripped[:-1])
+            continue
+        parts.append(stripped)
+        break
+    return " ".join(parts)
+
+
+def require_not_defined_guard(condition: str, header: Path) -> None:
+    """Fail unless the block's condition keeps the "only define when not already defined" guard.
+
+    Without this assertion a header that gates the macro correctly on deployment target but drops
+    `!defined(...)` still passes: every case below evaluates as intended, yet a `-D` on the command
+    line or an earlier defining block would win. The patch and README both promise the guard, so the
+    checker has to see it. `#ifndef MACRO` is the same guard written the other way.
+    """
+    if f"!defined({MACRO})" in condition or f"#ifndef {MACRO}" in condition:
+        return
+    raise SystemExit(
+        f"Error: the #if block around {MACRO} in {header} no longer carries the "
+        f"!defined({MACRO}) guard: {condition}"
+    )
+
+
 def extract_block(header: Path) -> str | None:
     """Return the #if/#endif block that defines MACRO, or None when the header has no such macro.
 
@@ -302,6 +335,10 @@ def extract_block(header: Path) -> str | None:
     or a patch that rewords it, still yields the block the compiler would read. None is a legitimate
     answer: the 18.3.1 tree never defines this macro, which is why the patch cannot apply there and
     the workflow skips it.
+
+    A block that exists but whose condition dropped `!defined(MACRO)` is a failure, not a skip: the
+    macro would then be defined on any tree that already set it, including the deployment targets
+    this gate is meant to keep it off.
     """
     lines = read_source(header).splitlines()
     defines = [n for n, line in enumerate(lines) if line.strip().startswith(f"#define {MACRO} ")]
@@ -316,6 +353,8 @@ def extract_block(header: Path) -> str | None:
         end += 1
     if start < 0 or end >= len(lines):
         raise SystemExit(f"Error: could not find the #if/#endif block around {MACRO} in {header}")
+    condition = re.sub(r"/\*.*?\*/|//.*$", " ", if_condition(lines, start))
+    require_not_defined_guard(condition, header)
     return "\n".join(lines[start : end + 1]) + "\n"
 
 
