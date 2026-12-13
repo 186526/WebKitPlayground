@@ -177,7 +177,7 @@ sed -n '162p;251p;254p;309p;711p;712p' Source/WebCore/Configurations/AllowedSPI-
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 所有要求成立，打印 `OK`；或者该 ref 没有 `AllowedSPI-legacy.toml`（18.3.1 树），打印 `SKIP` |
-| 1 | 有要求不成立，或者文件不能按本脚本理解的形状读取 |
+| 1 | 有要求不成立，或者文件不能按本脚本理解的形状读取，或者文件存在但打不开（此时打印一行 `cannot read <路径>: <原因>`） |
 | 3 | 加了 `--needs-patch` 且不需要补丁：文件已经满足全部要求，或者该 ref 根本没有这个文件 |
 
 `--needs-patch` 给工作流的应用前判定用，语义与 `check-asc-selector-guards.py --needs-guard` 一致：0 表示该 ref 需要补丁，3 表示不需要。补丁落地之后还会再跑一次普通模式，那一次才是「补丁确实生效」的证据。
@@ -233,14 +233,20 @@ rc=3
 工作流在 `.github/workflows/build-webkit.yml` 的决策步骤里初始化 `ref_needs_spi_audit_legacy_split=0`，并由 `check-allowedspi-legacy-split.py --needs-patch` 计算它：
 
 ```bash
-if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ] && \
-    python3 scripts/check-allowedspi-legacy-split.py --needs-patch \
-      --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml; then
-  ref_needs_spi_audit_legacy_split=1
+if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]; then
+  allowedspi_split_status=0
+  python3 scripts/check-allowedspi-legacy-split.py --needs-patch \
+    --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml || allowedspi_split_status=$?
+  if [ "$allowedspi_split_status" = 0 ]; then
+    ref_needs_spi_audit_legacy_split=1
+  elif [ "$allowedspi_split_status" != 3 ]; then
+    echo "::error::check-allowedspi-legacy-split.py cannot read WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml, so whether ${WEBKIT_REF} needs patches/ios16-spi-audit-legacy-allowlist-split.patch cannot be decided."
+    exit 1
+  fi
 fi
 ```
 
-文件不存在时不进这个判定，标志保持 0。回显行是 `the WebCore SPI audit allowlist split is required in ${WEBKIT_REF}`，与其余 `ref_*` 标志放在一起。
+文件不存在时不进这个判定，标志保持 0。三种退出码在这里各自落到不同分支：0 置标志为 1，3 保持 0，其余（也就是 `check-allowedspi-legacy-split.py` 用 1 表示的「文件读不出来」）打印一条 `::error::` 并终止运行。最后这一步是必须的：文件存在但读不出来时，该 ref 是否需要补丁这个问题没有答案，把它当成跳过就会让一棵未打补丁的树进入构建，而那道门禁从未被判定过。回显行是 `the WebCore SPI audit allowlist split is required in ${WEBKIT_REF}`，与其余 `ref_*` 标志放在一起。
 
 应用循环的 `case` 臂从 `ios16-spi-audit-legacy-allowlist-split.patch)` 这一行开始，位置紧接 `ios16-asc-presenter-login-choice-guards.patch` 的臂之后、`ios16-uikit-scrollbar-color-spi-deployment-gate.patch` 的臂之前。语义是：`git apply --check` 失败才进入该臂；标志为 1 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；标志为 0 时打印 `<ref> has no ungated legacy WebCore SPI name to split: $p` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。
 

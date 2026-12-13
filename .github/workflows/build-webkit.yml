@@ -872,11 +872,18 @@ jobs:
           # skipping it; only a ref that has no such function at all (the 16.x tags) or one that
           # already guards its writes has nothing to fix. The flag comes from the checker's
           # --needs-guard mode rather than a grep for the property name, so a ref that already
-          # guards its writes is not reported as needing the patch.
-          if [ -f WebKit/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm ] && \
-              python3 scripts/check-network-session-proxy-configurations.py --needs-guard \
-                --source WebKit/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm; then
-            ref_writes_proxy_configurations=1
+          # guards its writes is not reported as needing the patch. Exit 1 means the file exists
+          # but cannot be read, which must stop the run here instead of being read as a skip.
+          if [ -f WebKit/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm ]; then
+            proxy_guard_status=0
+            python3 scripts/check-network-session-proxy-configurations.py --needs-guard \
+              --source WebKit/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm || proxy_guard_status=$?
+            if [ "$proxy_guard_status" = 0 ]; then
+              ref_writes_proxy_configurations=1
+            elif [ "$proxy_guard_status" != 3 ]; then
+              echo "::error::check-network-session-proxy-configurations.py cannot read WebKit/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm, so whether ${WEBKIT_REF} needs patches/ios16-network-session-proxy-configurations-guard.patch cannot be decided."
+              exit 1
+            fi
           fi
           # The XPC bootstrap compat patch only matches a ref whose XPCServiceMain.mm reads
           # ContainerEnvironmentVariables from the bootstrap dictionary without a null guard and
@@ -1294,11 +1301,19 @@ jobs:
           #
           # The 18.3.1 tree has no Source/WebCore/Configurations/AllowedSPI-legacy.toml and no
           # WK_AUDIT_SPI in its WebCore.xcconfig, so the checker prints SKIP and answers 3 there,
-          # and the file-missing test below keeps that case out of the decision entirely.
-          if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ] && \
-              python3 scripts/check-allowedspi-legacy-split.py --needs-patch \
-                --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml; then
-            ref_needs_spi_audit_legacy_split=1
+          # and the file-missing test below keeps that case out of the decision entirely. Exit 1
+          # means the file exists but cannot be read, which must stop the run here instead of being
+          # read as a skip.
+          if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ]; then
+            allowedspi_split_status=0
+            python3 scripts/check-allowedspi-legacy-split.py --needs-patch \
+              --toml WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml || allowedspi_split_status=$?
+            if [ "$allowedspi_split_status" = 0 ]; then
+              ref_needs_spi_audit_legacy_split=1
+            elif [ "$allowedspi_split_status" != 3 ]; then
+              echo "::error::check-allowedspi-legacy-split.py cannot read WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml, so whether ${WEBKIT_REF} needs patches/ios16-spi-audit-legacy-allowlist-split.patch cannot be decided."
+              exit 1
+            fi
           fi
           # patches/ios16-liquid-glass-deployment-gate.patch closes the same window for the Liquid
           # Glass scroll-pocket API. PlatformHave.h:1769-1776 in the 626 tree defines
@@ -1339,12 +1354,20 @@ jobs:
           # 3 there, which is the skip case; the file-missing test keeps that case out of the decision
           # entirely. The checker evaluates the block with clang under every platform and deployment
           # target and also requires both sends to sit behind the macro, so a ref whose block already
-          # answers as iOS 26 asks and whose sends are already fenced answers 3 as well.
-          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ] && \
-              python3 scripts/check-content-swipe-gesture-recognizer-gate.py --needs-gate \
-                --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
-                --source-root WebKit/Source; then
-            ref_needs_content_swipe_gesture_recognizer_gate=1
+          # answers as iOS 26 asks and whose sends are already fenced answers 3 as well. Exit 1 means
+          # PlatformHave.h or a send source exists but cannot be read, which must stop the run here
+          # instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            content_swipe_gate_status=0
+            python3 scripts/check-content-swipe-gesture-recognizer-gate.py --needs-gate \
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+              --source-root WebKit/Source || content_swipe_gate_status=$?
+            if [ "$content_swipe_gate_status" = 0 ]; then
+              ref_needs_content_swipe_gesture_recognizer_gate=1
+            elif [ "$content_swipe_gate_status" != 3 ]; then
+              echo "::error::check-content-swipe-gesture-recognizer-gate.py cannot read WebKit/Source/WTF/wtf/PlatformHave.h or a content-swipe send source, so whether ${WEBKIT_REF} needs patches/ios16-content-swipe-gesture-recognizer-deployment-gate.patch cannot be decided."
+              exit 1
+            fi
           fi
           # patches/ios16-ui-glass-effect-deployment-gate.patch adds the iOS 26.0 clause that 626
           # dropped from HAVE_UI_GLASS_EFFECT. The 626 tree keys the macro on
@@ -1480,21 +1503,37 @@ jobs:
           # the clientDataHash forms) and for a ref that already carries the guards. That answer alone
           # cannot decide a skip: a ref whose three functions were renamed, leaving the unguarded
           # sends in place, also gets exit 3. The apply loop below re-runs the checker on the patched
-          # file and fails the run if the patch landed without guarding anything.
-          if [ -f WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm ] && \
-              python3 scripts/check-asc-selector-guards.py --needs-guard \
-                --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm; then
-            ref_needs_asc_selector_guards=1
+          # file and fails the run if the patch landed without guarding anything. Exit 1 means the
+          # file exists but cannot be read, which must stop the run here instead of being read as
+          # a skip.
+          if [ -f WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm ]; then
+            asc_selector_status=0
+            python3 scripts/check-asc-selector-guards.py --needs-guard \
+              --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm || asc_selector_status=$?
+            if [ "$asc_selector_status" = 0 ]; then
+              ref_needs_asc_selector_guards=1
+            elif [ "$asc_selector_status" != 3 ]; then
+              echo "::error::check-asc-selector-guards.py cannot read WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/WebAuthenticatorCoordinatorProxy.mm, so whether ${WEBKIT_REF} needs patches/ios16-asc-publickeycredential-selector-guards.patch cannot be decided."
+              exit 1
+            fi
           fi
           # patches/ios16-asc-presenter-login-choice-guards.patch guards the two login-choice
           # initializers in AuthenticatorPresenterCoordinator.mm. A 16.x AuthenticationServicesCore
           # implements the identifier: forms instead of -initWithName:displayName:userHandle:, and the
           # 18.3 ref sends the userHandle: form unguarded, so it needs the patch. A ref that already
-          # guards the sends (or has no such function) answers 3, which is the skip case.
-          if [ -f WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm ] && \
-              python3 scripts/check-asc-selector-guards.py --needs-guard \
-                --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm; then
-            ref_needs_presenter_login_choice_guards=1
+          # guards the sends (or has no such function) answers 3, which is the skip case. Exit 1
+          # means the file exists but cannot be read, which must stop the run here instead of
+          # being read as a skip.
+          if [ -f WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm ]; then
+            presenter_login_choice_status=0
+            python3 scripts/check-asc-selector-guards.py --needs-guard \
+              --source WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm || presenter_login_choice_status=$?
+            if [ "$presenter_login_choice_status" = 0 ]; then
+              ref_needs_presenter_login_choice_guards=1
+            elif [ "$presenter_login_choice_status" != 3 ]; then
+              echo "::error::check-asc-selector-guards.py cannot read WebKit/Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm, so whether ${WEBKIT_REF} needs patches/ios16-asc-presenter-login-choice-guards.patch cannot be decided."
+              exit 1
+            fi
           fi
           # patches/ios16-uikit-scrollbar-color-spi-deployment-gate.patch adds the deployment-target
           # term HAVE_UIKIT_SCROLLBAR_COLOR_SPI never had. The 626 tree defines the macro for every

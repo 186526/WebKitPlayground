@@ -49,14 +49,16 @@ Usage:
     --source-root WebKit/Source
 
   # exit 0: every case answers as iOS 26 asks and both sends sit behind the macro, or the tree never
-  #         defines the macro (SKIP)
-  # exit 1: a case disagrees, a send is unguarded, the block cannot be read, or PlatformHave.h is
-  #         missing
+  #         defines the macro (SKIP); a send source that does not exist is skipped too, because the
+  #         18.3.1 tree has no such caller and a renamed file is caught by the compile
+  # exit 1: a case disagrees, a send is unguarded, the block cannot be read, PlatformHave.h is
+  #         missing or cannot be read, or a send source exists and cannot be read
 
   scripts/check-content-swipe-gesture-recognizer-gate.py --needs-gate --platform-have ... --source-root ...
 
   # exit 0: the tree needs the patch
-  # exit 1: the answer cannot be read
+  # exit 1: the answer cannot be read, so PlatformHave.h or a send source could not be opened; the
+  #         workflow stops the run on this code rather than reading it as a skip
   # exit 3: nothing to do, so the workflow may skip the patch
 
 A tree with no HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER block prints SKIP and exits 0: that is the shape
@@ -279,6 +281,20 @@ def find_clang() -> str:
     return resolved
 
 
+def read_source(path: Path, errors: str = "strict") -> str:
+    """Return the file's text, or exit 1 naming it when it cannot be read.
+
+    The precheck loop reads this script's --needs-gate answer and treats exit 1 as "neither answer is
+    known". An OSError allowed to escape would still exit 1, but as a traceback: the workflow log
+    would lose the file name and the loop could not tell the failure from a crash. So the read is
+    turned into the documented diagnostic here.
+    """
+    try:
+        return path.read_text(encoding="utf-8", errors=errors)
+    except OSError as error:
+        raise SystemExit(f"Error: cannot read {path}: {error.strerror or error}") from error
+
+
 def extract_block(header: Path) -> str | None:
     """Return the #if/#endif block that defines MACRO, or None when the header has no such macro.
 
@@ -287,7 +303,7 @@ def extract_block(header: Path) -> str | None:
     answer: the 18.3.1 tree never defines this macro, which is why the patch cannot apply there and
     the workflow skips it.
     """
-    lines = header.read_text(encoding="utf-8").splitlines()
+    lines = read_source(header).splitlines()
     defines = [n for n, line in enumerate(lines) if line.strip().startswith(f"#define {MACRO} ")]
     if not defines:
         return None
@@ -335,7 +351,9 @@ def unguarded_sends(source_root: Path) -> list[str]:
     the `#if` above did not; an `#else` nested inside a positive arm stays fenced through the outer
     entry still on the stack. A missing caller file is not an error: the 18.3.1 tree has no such
     send, and a ref that renamed the file is caught by the compile rather than by a path this script
-    would have to keep current.
+    would have to keep current. A caller file that exists but cannot be read is a different answer:
+    is_file() cannot tell the two apart, so the read is attempted and an OSError there exits 1
+    instead of reading the file as guarded.
     """
     findings: list[str] = []
     for relative, token in SEND_SOURCES:
@@ -343,7 +361,7 @@ def unguarded_sends(source_root: Path) -> list[str]:
         if not path.is_file():
             continue
         branches: list[bool] = []
-        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        for number, line in enumerate(read_source(path, errors="replace").splitlines(), 1):
             conditional = CONDITIONAL.match(line)
             if conditional:
                 kind, rest = conditional.group(1), conditional.group(2).strip()

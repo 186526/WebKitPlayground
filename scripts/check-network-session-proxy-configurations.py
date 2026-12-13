@@ -47,11 +47,13 @@ Usage:
   scripts/check-network-session-proxy-configurations.py --needs-guard --source <file>
   # exit 0: an unguarded write exists, so the patch is required
   # exit 3: no such function, no such write, or every write already guarded, so a skip is correct
-  # exit 1: the file is missing or cannot be parsed, so neither answer is known
+  # exit 1: the file is missing, cannot be read or cannot be parsed, so neither answer is known
 
 The three --needs-guard codes are distinct on purpose. Sharing one code between "no guard needed"
 and "could not tell" would let the precheck loop read a parse failure as a legitimate skip and build
-for five hours before the device aborted.
+for five hours before the device aborted. A file that exists but cannot be opened is reported the
+same way, with the errno text on one line, so the workflow log shows the diagnostic the loop matches
+instead of a traceback.
 
 Regression tests write their own fixtures and need no checkout:
   python3 scripts/test-check-network-session-proxy-configurations.py
@@ -611,6 +613,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         analysis = analyse(args.source)
+    except OSError as error:
+        print(f"cannot read {args.source}: {error}", file=sys.stderr)
+        if args.needs_guard:
+            print(f"neither answer is known, so the precheck loop must not read this as a skip "
+                  f"(exit {NOT_NEEDED} would mean that)", file=sys.stderr)
+        return 1
     except ValueError as error:
         print(f"FAIL: {args.source} cannot be parsed: {error}", file=sys.stderr)
         if args.needs_guard:
