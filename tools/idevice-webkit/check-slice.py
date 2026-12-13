@@ -59,10 +59,16 @@ def main():
     if len(expected_bytes) != 4:
         sys.exit(f"check-slice: expected subtype {expected!r} is not four hex bytes")
 
-    with open(path, "rb") as source:
-        data = source.read()
+    try:
+        with open(path, "rb") as source:
+            data = source.read()
+    except OSError as error:
+        sys.exit(f"check-slice: cannot read {path}: {error.strerror}")
 
-    magic, cputype, cpusubtype, filetype, ncmds, _, _ = struct.unpack_from("<IiiIIII", data, 0)
+    try:
+        magic, cputype, cpusubtype, filetype, ncmds, _, _ = struct.unpack_from("<IiiIIII", data, 0)
+    except struct.error:
+        sys.exit(f"check-slice: {path} is shorter than a 64-bit Mach-O header")
     if magic != MH_MAGIC_64:
         sys.exit(f"check-slice: {path} is not a thin little-endian 64-bit Mach-O")
     if cputype != ARM64:

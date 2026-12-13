@@ -402,8 +402,17 @@ ARCH=arm64  ./build.sh                       # the arm64 slice
 ARCH=arm64e ./build.sh                       # the arm64e slice, on the device
 LIPO=llvm-lipo ./package-deb.sh              # both slices into one .deb
 bash tests/run.sh                            # the C suite, the slice checks, the signer
+python3 tests/test-slice-checks.py           # each check's failure when its tool is missing
 ./simulate-install.sh                        # postinst/prerm through dpkg, 11 cases
 ```
+
+`tests/run.sh` stops when `llvm-objdump` or `llvm-nm` is absent, because its
+slice checks read the linked image with both; `.github/workflows/idevice-webkit.yml`
+links them into a shim directory for that reason. `tests/test-slice-checks.py`
+holds each failure to its own message: an absent tool, a failing tool, a slice
+without `_write_file`, a Python reader given a file it cannot open, a
+`verify-padding.py` root that held no signature, and a `matrix.sh` or
+`reproduce.sh` run whose rows failed.
 
 `package-deb.sh` reads `build/arm64/WebSafeWebKit.dylib` and
 `build/arm64e/WebSafeWebKit.dylib` unless `--arm64-slice` and `--arm64e-slice`

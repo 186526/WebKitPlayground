@@ -185,17 +185,28 @@ command -v "$python" >/dev/null || { echo "missing python for the slice checks: 
 # compiler put it in w2 instead, and the device then creates the report with a
 # mode nobody asked for, 0504 among them. A write_file that assigns w2 before
 # its call to open is that declaration come back. The check reads the
-# disassembly, so it only runs where a disassembler exists; the arm64e slice is
-# linked on the device, which carries none, and tests/run.sh reads the arm64
-# slice's disassembly on the build host instead.
+# disassembly, so it is skipped where no disassembler exists: the arm64e slice is
+# linked on the device, which carries none, and the line below says so instead of
+# passing silently. tests/run.sh reads the arm64 slice's disassembly on the build
+# host, and it fails rather than skips when llvm-objdump is absent, because a
+# host that builds the arm64 slice has one.
 if command -v llvm-objdump >/dev/null && llvm-objdump --help 2>/dev/null | grep -q -- '--macho'; then
-  write_file_body="$(llvm-objdump -d --no-show-raw-insn "$output_dir/WebSafeWebKit.dylib" 2>/dev/null |
-    sed -n '/<_write_file>:/,/^$/p')"
-  if printf '%s\n' "$write_file_body" | grep -q 'mov[[:space:]]*w2,'; then
-    echo "the report writer passes the file mode in a register, which the device drops:" >&2
-    printf '%s\n' "$write_file_body" | grep 'mov[[:space:]]*w2,' >&2
+  disassembly="$(llvm-objdump -d --no-show-raw-insn "$output_dir/WebSafeWebKit.dylib")" ||
+    { echo "llvm-objdump could not disassemble $output_dir/WebSafeWebKit.dylib" >&2; exit 1; }
+  write_file_body="$(sed -n '/<_write_file>:/,/^$/p' <<<"$disassembly")"
+  if [ -z "$write_file_body" ]; then
+    echo "no disassembly for _write_file in $output_dir/WebSafeWebKit.dylib:" >&2
+    echo "the mode the report writer passes is unread, so nothing is claimed about it" >&2
     exit 1
   fi
+  if grep -q 'mov[[:space:]]*w2,' <<<"$write_file_body"; then
+    echo "the report writer passes the file mode in a register, which the device drops:" >&2
+    grep 'mov[[:space:]]*w2,' <<<"$write_file_body" >&2
+    exit 1
+  fi
+else
+  echo "skip: no Mach-O disassembler here, so the _write_file check did not run"
+  echo "      llvm-objdump is what reads the mode the report writer passes"
 fi
 
 echo "arch: $arch"

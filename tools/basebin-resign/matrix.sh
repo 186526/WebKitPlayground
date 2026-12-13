@@ -11,13 +11,16 @@
 # the current one, so the matrix gives the same readings no matter where it is
 # invoked from. A row whose signing step fails prints the failure and no fields:
 # the numbers come from the file just signed, never from a file left behind by
-# an earlier run.
+# an earlier run. Every such row is counted, and the script exits non-zero when
+# it counted any, so a table with a failed row in it does not read as a table
+# that was measured.
 set -u
 
 pkgdir="$(cd "$(dirname "$0")" && pwd)"
 base="$1"
 work="$2"
 mkdir -p "$work" || exit 1
+rows_failed=0
 
 run() {
 	preserve="$1"
@@ -43,7 +46,7 @@ if status != "0":
         for line in handle:
             if "status=" in line:
                 print("    " + line.strip())
-    sys.exit(0)
+    sys.exit(3)
 
 data = open(path, "rb").read()
 count, = struct.unpack_from("<I", data, 16)
@@ -57,15 +60,24 @@ for _ in range(count):
 if sig is None:
     print("preserve=%s id=%-15s status=%s -> no LC_CODE_SIGNATURE"
           % (preserve, identifier, status))
-    sys.exit(0)
+    sys.exit(3)
 super_length = struct.unpack_from(">I", data, sig[0] + 4)[0]
 print("preserve=%s id=%-15s status=%s dataoff=%d datasize=%d superblob=%d file=%d"
       % (preserve, identifier, status, sig[0], sig[1], super_length, len(data)))
 PY
+	# The heredoc exits 3 for a row that printed no fields, so the row's status
+	# is the reader's here rather than the signer's above.
+	row_status=$?
 	rm -f "$out" "$log"
+	return "$row_status"
 }
 
-run 1 com.apple.dyld
-run 0 com.apple.dyld
-run 1 com.example.other
-run 0 -
+run 1 com.apple.dyld || rows_failed=$((rows_failed + 1))
+run 0 com.apple.dyld || rows_failed=$((rows_failed + 1))
+run 1 com.example.other || rows_failed=$((rows_failed + 1))
+run 0 - || rows_failed=$((rows_failed + 1))
+
+if [ "$rows_failed" -gt 0 ]; then
+	echo "$rows_failed of 4 rows failed; the table above is not a measurement"
+	exit 1
+fi

@@ -5,7 +5,13 @@
 # The plain build checks the expectations; the sanitizer build repeats the run
 # under ASan and UBSan, and its log is searched because ASan normally exits 1
 # on its own while UBSan only prints.
-set -eu
+#
+# pipefail is on so a pipeline added below cannot answer with the status of the
+# command that sorted or filtered the output while the tool that produced it
+# failed. Every check still reads its tool's status directly, because an empty
+# answer and a failed one are different failures and this script reports which
+# one happened.
+set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 python="${PYTHON:-python3}"
 # CLANG may hold a command with spaces, as in build.sh, so the suites compile
@@ -70,10 +76,48 @@ rm -f "$work"/com.websafe.idevice.plist "$work"/com.websafe.idevice.ready \
 # reader build.sh uses: the device carries no llvm-objdump to run the checks
 # below. The two slices are what package-deb.sh lipos into one dylib, and
 # Safari, an arm64e process, loads only the arm64e one.
-slice="$here/../build/arm64/WebSafeWebKit.dylib"
+#
+# SLICE names the slice these checks read; the default is the one build.sh
+# writes. tests/test-slice-checks.py points it at fixtures to hold each check to
+# the tool failure it has to report.
+slice="${SLICE:-$here/../build/arm64/WebSafeWebKit.dylib}"
 [ -f "$slice" ] || { echo "missing slice: $slice" >&2; exit 1; }
 
-subtype_bytes="$(od -An -t x1 -j 8 -N 4 "$slice" | tr -d ' \n')"
+# The checks below read the linked slice with llvm-objdump and llvm-nm. Neither
+# is a build dependency of this tree: Xcode ships llvm-objdump off PATH, and
+# .github/workflows/idevice-webkit.yml links both into a shim directory. A run
+# without them cannot make these checks, so it stops here rather than skipping
+# them, and the shim is what keeps CI out of that state.
+missing_tools=""
+for tool in llvm-objdump llvm-nm; do
+  command -v "$tool" >/dev/null 2>&1 || missing_tools="$missing_tools $tool"
+done
+if [ -n "$missing_tools" ]; then
+  echo "missing tool:$missing_tools" >&2
+  echo "the arm64 slice checks read the linked image with both, so none of them ran" >&2
+  exit 1
+fi
+
+# A tool that is present can still fail on the slice, and an empty answer has to
+# be told apart from a clean one: a silent pass and a slice defect are different
+# failures, and each is reported as itself. The answer is left in
+# slice_reader_output so no check runs its tool twice and reads two answers.
+slice_reader_output=""
+read_slice_with() {
+  local description="$1"
+  shift
+  local answer
+  if ! answer="$("$@" 2>&1)"; then
+    echo "$description failed on $slice:" >&2
+    printf '%s\n' "$answer" >&2
+    echo "the check that reads this output was not run, so nothing is claimed about the slice" >&2
+    exit 1
+  fi
+  slice_reader_output="$answer"
+}
+
+subtype_bytes="$(od -An -t x1 -j 8 -N 4 "$slice" | tr -d ' \n')" ||
+  { echo "od could not read the cpusubtype at offset 8 of $slice" >&2; exit 1; }
 if [ "$subtype_bytes" != "00000000" ]; then
   echo "the arm64 slice does not carry cpusubtype 0x0:" >&2
   echo "read 0x${subtype_bytes}, the header has 00 00 00 00 when the device runs it" >&2
@@ -81,28 +125,47 @@ if [ "$subtype_bytes" != "00000000" ]; then
 fi
 echo "the arm64 slice keeps cpusubtype 0x0, so no pointer is signed pass"
 
-slice_headers="$(llvm-objdump --macho --private-headers "$slice")"
-if ! printf '%s\n' "$slice_headers" | grep -q 'LC_DYLD_CHAINED_FIXUPS'; then
+read_slice_with "llvm-objdump --macho --private-headers" \
+  llvm-objdump --macho --private-headers "$slice"
+slice_headers="$slice_reader_output"
+if [ -z "$slice_headers" ]; then
+  echo "llvm-objdump --macho --private-headers printed no load command of $slice" >&2
+  echo "the load commands were not read, so the fixups they carry are not reported" >&2
+  exit 1
+fi
+if ! grep -q 'LC_DYLD_CHAINED_FIXUPS' <<<"$slice_headers"; then
   echo "the arm64 slice carries no LC_DYLD_CHAINED_FIXUPS:" >&2
   echo "the device loads such an image and runs no initializer of it" >&2
   exit 1
 fi
-if printf '%s\n' "$slice_headers" | grep -q 'LC_DYLD_INFO_ONLY'; then
+if grep -q 'LC_DYLD_INFO_ONLY' <<<"$slice_headers"; then
   echo "the arm64 slice carries LC_DYLD_INFO_ONLY beside the chained fixups:" >&2
   exit 1
 fi
 echo "the arm64 slice carries LC_DYLD_CHAINED_FIXUPS and no LC_DYLD_INFO_ONLY pass"
 
-if ! llvm-objdump --macho -h "$slice" | grep -q '__init_offsets'; then
+# A tool that fails here used to turn into "the constructor is not in
+# __init_offsets", which is a defect of the slice: a missing llvm-objdump or a
+# slice it cannot read is the tool's failure and is reported as one.
+read_slice_with "llvm-objdump --macho -h" llvm-objdump --macho -h "$slice"
+slice_sections="$slice_reader_output"
+if [ -z "$slice_sections" ]; then
+  echo "llvm-objdump --macho -h listed no section of $slice" >&2
+  echo "the sections were not read, so the constructor's registration is not reported" >&2
+  exit 1
+fi
+if ! grep -q '__init_offsets' <<<"$slice_sections"; then
   echo "the constructor is not in __init_offsets:" >&2
   echo "with the constructor in __mod_init_func the device runs none of it" >&2
   exit 1
 fi
 echo "the constructor is registered in __init_offsets pass"
 
-if llvm-nm -u "$slice" | grep -q -e '^_dyld_' -e '^___dyld_'; then
+read_slice_with "llvm-nm -u" llvm-nm -u "$slice"
+undefined_symbols="$slice_reader_output"
+if grep -q -e '^_dyld_' -e '^___dyld_' <<<"$undefined_symbols"; then
   echo "the arm64 slice refers to a dyld symbol name the device does not export:" >&2
-  llvm-nm -u "$slice" | grep -e '^_dyld_' -e '^___dyld_' >&2
+  grep -e '^_dyld_' -e '^___dyld_' <<<"$undefined_symbols" >&2
   echo "the symbol table name has two leading underscores: __dyld_image_count" >&2
   exit 1
 fi
@@ -126,11 +189,23 @@ fi
 # again, which stopped the report at stage 1. A `write_file` that assigns w2
 # before its call is that declaration come back, and the check is on the linked
 # slice so it also catches a stale build.
-write_file_body="$(llvm-objdump -d --no-show-raw-insn "$slice" 2>/dev/null |
-  sed -n '/<_write_file>:/,/^$/p')"
-if printf '%s\n' "$write_file_body" | grep -q 'mov[[:space:]]*w2,'; then
+#
+# An empty body is not a body with no `mov w2,`: it is a disassembly that did
+# not happen, whether because llvm-objdump failed or because the slice carries
+# no `_write_file` symbol, and an inlined or renamed function is exactly a
+# change the symbol lookup would miss. Only a body that was read and holds no
+# such instruction passes.
+read_slice_with "llvm-objdump -d" llvm-objdump -d --no-show-raw-insn "$slice"
+write_file_body="$(sed -n '/<_write_file>:/,/^$/p' <<<"$slice_reader_output")"
+if [ -z "$write_file_body" ]; then
+  echo "no disassembly for _write_file in $slice:" >&2
+  echo "llvm-objdump printed nothing for that symbol, so the mode it passes is unread" >&2
+  echo "an inlined or renamed _write_file is the same failure: the check cannot see the open" >&2
+  exit 1
+fi
+if grep -q 'mov[[:space:]]*w2,' <<<"$write_file_body"; then
   echo "the report writer passes the file mode in a register, which the device drops:" >&2
-  printf '%s\n' "$write_file_body" | grep 'mov[[:space:]]*w2,' >&2
+  grep 'mov[[:space:]]*w2,' <<<"$write_file_body" >&2
   exit 1
 fi
 echo "the report writer passes the file mode the variadic way pass"

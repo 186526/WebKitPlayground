@@ -177,10 +177,16 @@ def main():
     path = sys.argv[1]
     identifier = sys.argv[2] if len(sys.argv) > 2 else path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
 
-    with open(path, "rb") as source:
-        data = bytearray(source.read())
+    try:
+        with open(path, "rb") as source:
+            data = bytearray(source.read())
+    except OSError as error:
+        fail(f"cannot read {path}: {error.strerror}")
 
-    magic, _, _, filetype, ncmds, sizeofcmds, _ = struct.unpack_from("<IiIIIII", data, 0)
+    try:
+        magic, _, _, filetype, ncmds, sizeofcmds, _ = struct.unpack_from("<IiIIIII", data, 0)
+    except struct.error:
+        fail(f"{path} is shorter than a 64-bit Mach-O header")
     if magic != 0xFEEDFACF:
         fail(f"{path} is not a thin little-endian 64-bit Mach-O")
     if filetype != MH_DYLIB:
