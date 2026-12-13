@@ -251,19 +251,6 @@ def blank_comments(text: str) -> str:
     return "".join(characters)
 
 
-def if_condition(lines: list[str], start: int) -> str:
-    """Fold the #if at `start` and its backslash continuations into one line."""
-    parts: list[str] = []
-    for line in lines[start:]:
-        stripped = line.strip()
-        if stripped.endswith("\\"):
-            parts.append(stripped[:-1])
-            continue
-        parts.append(stripped)
-        break
-    return " ".join(parts)
-
-
 def extract_block(header: Path) -> str | None:
     """Return the #if/#endif block that defines MACRO, or None when the header has no such macro.
 
@@ -344,13 +331,6 @@ def compare_cases(block: str, clang: str, work: Path) -> tuple[list[str], list[s
         else:
             passes.append(f"{label}: {MACRO} is {value}")
     return failures, passes
-
-
-def case_defines(label: str) -> dict[str, str]:
-    for case_label, defines, _ in CASES:
-        if case_label == label:
-            return defines
-    raise SystemExit(f"Error: no {label} case in the table")
 
 
 def needs_gate(header: Path, clang: str) -> int:

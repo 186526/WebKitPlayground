@@ -13,10 +13,10 @@ index 9e37a33..789b20b 100644
 +   _AVAudioApplicationMuteStateKey. The class is soft-linked optionally, so a missing class
 +   yields nil; the two constants are soft-linked without that option, and their first read
 +   aborts at the RELEASE_ASSERT_WITH_MESSAGE in SoftLinking.h when dlsym returns null. A 16.1
-+   build that keeps this macro at 1 therefore compiles all three references, and the compile
-+   is what fails today under -Werror=unguarded-availability. The macOS arm keeps its current
-+   answer: every macOS build here targets 15.0 or later, above the macos(14.0) floor the same
-+   SDK declares. */
++   build that keeps this macro at 1 therefore compiles all three references: the class ones only
++   warn, since Base.xcconfig carries -Wno-error=unguarded-availability, and the first read of
++   either constant terminates the process. That abort is what the gate removes for good. The
++   macOS arm keeps its current answer: every build here targets 15.0 or later. */
 +#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \
 +    || (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000)
  #define HAVE_AVAUDIOAPPLICATION 1

@@ -137,36 +137,31 @@ return PAL::isAVFAudioFrameworkAvailable() ? (AVAudioApplication *)[PAL::getAVAu
 `isAVFAudioFrameworkAvailable()` 这个判断挡不住的是"框架在、类不在"这一形态，
 但 `getSharedAVAudioApplication()` 返回 nil 之后的三处提前 return 把它接住了。
 
-### 真正的确定性故障在编译期
+### 编译期只报警告，运行时才会终止
 
 `Configurations/CommonBase.xcconfig:119` 把 `-Werror=unguarded-availability` 放进
-`WK_COMMON_WARNING_CFLAGS`，`:120` 汇总进 `WARNING_CFLAGS`。`Source/WebCore/Configurations/Base.xcconfig:24`
-include 了这个文件，`:90` 以 `$(inherited)` 开头重写 `WARNING_CFLAGS`，所以这组标志进入 WebCore 工程。
+`WK_COMMON_WARNING_CFLAGS`，`:120` 汇总进 `WARNING_CFLAGS`；`Source/WebCore/Configurations/Base.xcconfig:24`
+include 这个文件，`:90` 以 `$(inherited)` 开头重写 `WARNING_CFLAGS`。单看这条链路，16.1 部署目标下
+`:83` 与 `:85` 的类引用会以 `-Wunguarded-availability-new` error 终止编译。
 
-Apple 头文件把类标为 `API_AVAILABLE(ios(17.0), macos(14.0))`，于是以 16.1 为部署目标编译这个翻译单元时，
-每一处使用类名的地方都报 `-Wunguarded-availability-new`，而上面那组标志把它升级成错误。
-用 clang 23.1.7 对一个只带同样 availability 注解的最小头文件实测，`-target arm64-apple-ios16.1`：
+仓库随后把这一组降回了警告：`61a836f` 的
+`patches/ios16-webcore-unguarded-availability-downgrade.patch` 在
+`Source/WebCore/Configurations/Base.xcconfig:90` 末尾追加 `-Wno-error=unguarded-availability`，
+只作用于 WebCore 工程。这条降级并非多余，用 clang 23.1.7 对只带同样 availability 注解的最小头文件
+实测，`-target arm64-apple-ios16.1` 下只给 `-Werror=unguarded-availability` 时那两处引用报 2 条
+error，同一命令行追加 `-Wno-error=unguarded-availability` 后是 0 条。
 
-```
-$ clang -x objective-c++ -fsyntax-only -target arm64-apple-ios16.1 \
-    -Werror=unguarded-availability two.mm
-two.mm:4:8: error: 'AVAudioApplication' is only available on iOS 17.0 or newer [-Werror,-Wunguarded-availability-new]
-two.mm:6:33: error: 'AVAudioApplication' is only available on iOS 17.0 or newer [-Werror,-Wunguarded-availability-new]
-```
+run `49002233461` 是降级落地之后的 16.1 构建，读数与此一致：
+`grep -c 'error: .*AVAudioApplication'` 为 0，`CoreAudioCaptureUnit.mm` 的 `:83`、`:85`、`:252`
+三处是 `warning:`，`:73` 与 `:117` 连诊断都没有。该次构建编译过了 WebCore，最后在
+`Audit SPI use` 这个脚本阶段失败。run `48939417381` 记录的是这条编译期路径对
+AVSampleBuffer 的 iOS 17.0 / 17.4 类型的表现（见 `docs/ios16-avsamplebuffer-video-renderer-gate.md`），
+那份日志里没有 `CoreAudioCaptureUnit.mm` 的 `CompileC`，不能用来描述本补丁。
 
-把 `-Wno-error=unguarded-availability` 加在同一命令行上，同一份输入的错误条数从 2 变为 0；
-把 target 换成 `arm64-apple-ios17.0` 也是 0 条。`CoreAudioCaptureUnit.mm` 的 `:83`（返回类型）
-与 `:85`（强制转换）正是这种用法。
-
-这条编译期失败是确定的，它不依赖运行时的任何判断，也不必等到用户开始录音。
-CI 日志里有独立佐证：run `48939417381` 的 WebCore target `CompileC` 命令行（日志第 134713 / 134715 行）
-第 135 个词就是 `-Werror=unguarded-availability`，且整条命令行没有 `-Wno-error=unguarded-availability`，
-那次编译以 3 条 `-Wunguarded-availability-new` error 终止；同一份日志里另外两个带降级标志的 target
-只产生 warning（详见 `docs/ios16-avsamplebuffer-video-renderer-gate.md` 第 4 节）。
-
-门禁用部署目标把这三处引用整体移出翻译单元，比依赖上面那条运行时链条更可靠：
-只要将来有人把类链接改成非可选变体，或者在 `:110` 之前插入一处常量读取，
-运行时链条就会断，而部署目标条件不会。
+所以这条链路今天的样子是：编译放行，符号在 16.1 上不存在，`getSharedAVAudioApplication()` 返回 nil，
+两个常量 getter 在 `:117` 与 `:73` 之前就被 `:110` 的提前 return 挡住。门禁要永久消除的是运行时那个
+`RELEASE_ASSERT` 终止：一旦有人把类链接改成非可选变体，或者在 `:110` 之前插入一次常量读取，
+进程就会在第一次读常量时终止。部署目标条件把这三处引用整体移出翻译单元，两个后果一起消失。
 
 ## 两条构建路径都编译这个文件
 
@@ -246,8 +241,9 @@ macCatalyst、watchOS、tvOS、visionOS 这四行在补丁前后都是 0：`PLAT
 `--needs-gate` 在需要补丁时为 0，读不出答案时为 1，树里从未定义该宏时为 3（即 18.3.1 的形态，工作流跳过）。
 
 `scripts/test-check-avaudioapplication-gate.py` 用自己写 `PlatformHave.h` 的夹具固定 checker 的答案：
-补丁前的块、补丁后的块、七种单边变异（只门禁一边、阈值高一个版本、两个平台各低一个版本、比较方向反转、
-删掉 macOS 分支、把分支放宽成 `IOS_FAMILY`）、`!defined` 写法、没有宏的树、缺失的头文件。
+补丁前的块、补丁后的块、八种单边变异（只门禁一边的两种写法、iOS 阈值高一个版本、iOS 阈值低一个版本、
+macOS 阈值低一个版本、比较方向反转、删掉 macOS 分支、把分支放宽成 `IOS_FAMILY`）、`!defined` 写法、
+没有宏的树、缺失的头文件。
 
 ## 验证
 
