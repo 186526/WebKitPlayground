@@ -285,10 +285,10 @@ git apply --check --unidiff-zero /path/to/patches/ios16-liquid-glass-deployment-
 
 `.github/workflows/build-webkit.yml` 有五处：
 
-1. **计划检测**（`:638` 的 flag 初始化，`:1215-1226` 的检测块）。`ref_needs_liquid_glass_gate` 先置 0；`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。flag 在 `:1368` 随其它 flag 一起回显。
-2. **跳过分支**（`:1840-1853`）。`git apply --check` 失败时进入 `case` 臂：flag 不为 1 打印 `<ref> has no HAVE_LIQUID_GLASS deployment-target test to add` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
-3. **应用后检查**（`:2035-2042`）。补丁应用成功后，以 plain 模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。这一步防的是「hunk 落了但没加门」：`--needs-gate` 的 0 无法排除这种形态。
-4. **独立门禁步骤**（`:2522` 的 `Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target`，第 28 个步骤）。`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
+1. **计划检测**（`ref_needs_liquid_glass_gate=0` 的初始化，以及 `check-liquid-glass-gate.py --needs-gate` 的检测块）。`ref_needs_liquid_glass_gate` 先置 0；`WebKit/Source/WTF/wtf/PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，退出码 0 置 1、3 保持 0、其它值打印 `::error::` 并 `exit 1`。flag 由 `the Liquid Glass deployment-target gate is required in ${WEBKIT_REF}` 这一行随其它 `ref_*` 标志一起回显。
+2. **跳过分支**（`ios16-liquid-glass-deployment-gate.patch)` 的 `case` 臂）。`git apply --check` 失败时进入该臂：flag 不为 1 打印 `<ref> has no HAVE_LIQUID_GLASS deployment-target test to add` 并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。
+3. **应用后检查**（补丁名命中时 `if [ "$(basename "$p")" = ios16-liquid-glass-deployment-gate.patch ]` 的那段复检）。补丁应用成功后，以 plain 模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。这一步防的是「hunk 落了但没加门」：`--needs-gate` 的 0 无法排除这种形态。
+4. **独立门禁步骤**（标题 `Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target`）。条件为 `if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
 5. 检测块的四种形态都做过真实演练：未打补丁 626 → flag 1；已打补丁 626 → flag 0；18.3.1 → flag 0；无 `PlatformHave.h` → flag 0。
 
 ## 9. 没有执行的部分

@@ -155,4 +155,5 @@ scripts/check-ui-glass-effect-gate.py --needs-gate \
 1. `ref_needs_ui_glass_effect_gate=0` 初始化，随后在预检步骤里跑 `--needs-gate`。退出码 0 置位，1 直接 `::error::` 退出，3 静默跳过。
 2. `echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ..."` 把判定结果打进日志。
 3. 跳过分支 `ios16-ui-glass-effect-deployment-gate.patch)`：标志为 1 时 `REQUIRED PATCH DOES NOT APPLY` 退出，否则说明该 ref 已经把宏键在部署目标上。
-4. 打完补丁后按文件名再跑一次普通模式，不过就 `PATCH APPLIED BUT HAS NO EFFECT` 退出；另有一个独立的 gate 步骤，条件是 `if: success()`，前序步骤没失败就跑，`apply_patch` 为 false 时也跑，因为那次运行同时跳过了第 3 步的补丁应用和第 4 步的复查。
+4. 打完补丁后按文件名再跑一次普通模式，不过就 `PATCH APPLIED BUT HAS NO EFFECT` 退出。
+5. 独立的 `Check the UI glass effect macro is off below an iOS 26 deployment target` 步骤，条件是 `if: success()`，前序步骤没失败就跑，`apply_patch` 为 false 时也跑，因为那次运行同时跳过了第 3 步的补丁应用和第 4 步的复查。

@@ -240,12 +240,12 @@ cp .tmp183/wk183/Source/WTF/wtf/PlatformHave.h "$W"/183.h
 
 两个补丁共用一个 flag 与一个 checker，在 `.github/workflows/build-webkit.yml` 里出现五次：
 
-- `ref_needs_secure_coding_gates=0` 的默认值在 `:645`。
-- 预检在 `:1006-1016`：以 `--needs-gate` 求值，0 置 flag，3 视为跳过，其余退出码打出 `::error::` 并终止作业。
-- echo 行在 `:1375`。
-- 应用循环里两个 `case` 分支在 `:1599` 与 `:1613`：flag 为 1 时打 `REQUIRED PATCH DOES NOT APPLY` 并终止，否则打印跳过消息。
-- 应用成功后的复检在 `:2122-2141`，两个补丁各一次，用 `--macro` 只查自己那一半，因为循环按文件名顺序取补丁，第一次复检时第二个补丁还没套上。复检失败打 `PATCH APPLIED BUT HAS NO EFFECT`。
-- 独立步骤 `Check both secure coding macros follow their deployment-target clauses` 在 `:2704-2727`，条件为 `if: inputs.apply_patch == 'true'`，一次检查两个宏。
+- 默认值是 `ref_needs_secure_coding_gates=0`。
+- 预检以 `check-secure-coding-deployment-gates.py --needs-gate` 求值，0 置 flag，3 视为跳过，其余退出码打出 `::error::` 并终止作业。
+- 回显行是 `the secure coding deployment gate patches are required in ${WEBKIT_REF}`。
+- 应用循环里两个 `case` 分支是 `ios16-secure-coding-nsurlrequest-gate.patch)` 与 `ios16-secure-coding-protectionspace-gate.patch)`：flag 为 1 时打 `REQUIRED PATCH DOES NOT APPLY` 并终止，否则打印跳过消息。
+- 应用成功后的复检由 `basename "$p")" = ios16-secure-coding-nsurlrequest-gate.patch` 与 `basename "$p")" = ios16-secure-coding-protectionspace-gate.patch` 两段 `if` 触发，两个补丁各一次，用 `--macro` 只查自己那一半，因为循环按文件名顺序取补丁，第一次复检时第二个补丁还没套上。复检失败打 `PATCH APPLIED BUT HAS NO EFFECT`。
+- 独立步骤 `Check both secure coding macros follow their deployment-target clauses`，条件为 `if: inputs.apply_patch == 'true'`，一次检查两个宏。
 
 跳过条件按树形态决定，不看 ref 名：
 

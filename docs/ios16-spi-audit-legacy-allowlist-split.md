@@ -85,7 +85,7 @@ sed -n '162p;251p;254p;309p;711p;712p' Source/WebCore/Configurations/AllowedSPI-
 #endif
 ```
 
-`USE_EXTENSIONKIT` 的默认值来自 `Source/WTF/wtf/PlatformUse.h:374-375`：`#if !defined(USE_EXTENSIONKIT) && PLATFORM(IOS)` 时定义为 1。本项目的构建命令行给 `OTHER_CFLAGS` 传 `-DUSE_EXTENSIONKIT=0`（`.github/workflows/build-webkit.yml:2860`）。这个 `-D` 让 `USE_EXTENSIONKIT` 处于已定义状态、值为 0，`PlatformUse.h:374` 的 `!defined(USE_EXTENSIONKIT)` 不成立，默认值 1 不会被写入；随后 `PlatformEnable.h:1070` 的 `USE(EXTENSIONKIT)` 展开为 0，`ENABLE_EXTENSION_CAPABILITIES` 不定义，`AVVideoCaptureSource.mm:1234-1240` 整段编掉。
+`USE_EXTENSIONKIT` 的默认值来自 `Source/WTF/wtf/PlatformUse.h:374-375`：`#if !defined(USE_EXTENSIONKIT) && PLATFORM(IOS)` 时定义为 1。本项目的构建命令行给 `OTHER_CFLAGS`、`OTHER_CPLUSPLUSFLAGS` 与 `OTHER_TAPI_FLAGS` 三处都传 `-DUSE_EXTENSIONKIT=0`。这个 `-D` 让 `USE_EXTENSIONKIT` 处于已定义状态、值为 0，`PlatformUse.h:374` 的 `!defined(USE_EXTENSIONKIT)` 不成立，默认值 1 不会被写入；随后 `PlatformEnable.h:1070` 的 `USE(EXTENSIONKIT)` 展开为 0，`ENABLE_EXTENSION_CAPABILITIES` 不定义，`AVVideoCaptureSource.mm:1234-1240` 整段编掉。
 
 ### 3.3 两个 `UIAccessibility` 常量
 
@@ -230,7 +230,7 @@ rc=3
 
 ## 9. 工作流里的注册
 
-工作流在 `.github/workflows/build-webkit.yml:634` 初始化 `ref_needs_spi_audit_legacy_split=0`，在 `:1194-1198` 计算它：
+工作流在 `.github/workflows/build-webkit.yml` 的决策步骤里初始化 `ref_needs_spi_audit_legacy_split=0`，并由 `check-allowedspi-legacy-split.py --needs-patch` 计算它：
 
 ```bash
 if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ] && \
@@ -240,11 +240,11 @@ if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI-legacy.toml ] && \
 fi
 ```
 
-文件不存在时不进这个判定，标志保持 0。回显在 `:1364`，与其余 `ref_*` 标志放在一起。
+文件不存在时不进这个判定，标志保持 0。回显行是 `the WebCore SPI audit allowlist split is required in ${WEBKIT_REF}`，与其余 `ref_*` 标志放在一起。
 
-应用循环的 `case` 臂从 `:1761` 的 `ios16-spi-audit-legacy-allowlist-split.patch)` 开始，位置紧接 `ios16-asc-presenter-login-choice-guards.patch` 的臂之后、`ios16-uikit-scrollbar-color-spi-deployment-gate.patch` 的臂之前。语义是：`git apply --check` 失败才进入该臂；标志为 1 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`（`:1769-1774`）；标志为 0 时打印 `<ref> has no ungated legacy WebCore SPI name to split: $p` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。
+应用循环的 `case` 臂从 `ios16-spi-audit-legacy-allowlist-split.patch)` 这一行开始，位置紧接 `ios16-asc-presenter-login-choice-guards.patch` 的臂之后、`ios16-uikit-scrollbar-color-spi-deployment-gate.patch` 的臂之前。语义是：`git apply --check` 失败才进入该臂；标志为 1 时打印 `REQUIRED PATCH DOES NOT APPLY: $p` 并 `exit 1`；标志为 0 时打印 `<ref> has no ungated legacy WebCore SPI name to split: $p` 并跳过。`--check` 成功时补丁直接应用，不经过这个臂。
 
-应用成功之后还有一道效果检查，在 `:1983-1989`：
+应用成功之后还有一道效果检查，由 `basename "$p")" = ios16-spi-audit-legacy-allowlist-split.patch` 这段 `if` 触发：
 
 ```bash
 if [ "$(basename "$p")" = ios16-spi-audit-legacy-allowlist-split.patch ]; then
@@ -258,9 +258,9 @@ fi
 
 这道检查不能省。`--needs-patch` 的答案里「文件仍需要补丁」既可能是「名称还在无门块里」，也可能是「名称被直接删掉了」；后一种情况下补丁仍然能应用到文件其余部分，构建也会通过，但版本门没有落地。普通模式要求六个名称各自在带门的块里出现，能把这两种情况分开。
 
-独立步骤在 `:2435`，标题是 `Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0`，`if: success()`，位于「Check the iOS 17 proxy configuration write is behind a runtime guard」之后、「Check the advanced privacy protections macro is off at an iOS 16 deployment target」之前，是第 24 个步骤。它不带 `apply_patch` 条件，所以跳过补丁的运行也会执行；那种运行最需要这个答案。
+独立步骤的标题是 `Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0`，条件为 `if: success()`，位于 `Check the iOS 17 proxy configuration write is behind a runtime guard` 之后、`Check the advanced privacy protections macro is off at an iOS 16 deployment target` 之前。它不带 `apply_patch` 条件，所以跳过补丁的运行也会执行；那种运行最需要这个答案。
 
-同一区域还有三个门步骤，依次是下标 24 的隐私宏检查（`:2471`）、下标 25 的窗口场景几何检查（`:2492`）和下标 26 的滚动指示器颜色检查（`:2508`）。这三个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里落地。
+同一区域还有三个门步骤，标题依次是 `Check the advanced privacy protections macro is off at an iOS 16 deployment target`、`Check the window scene geometry reads are unreachable from the 16.1 build` 和 `Check the scroll indicator color sends are behind a capability test`。这三个都带 `if: inputs.apply_patch == 'true'`，因为对应补丁只在应用补丁的运行里落地。
 
 ## 10. 没有执行的部分
 
