@@ -310,9 +310,15 @@ basename includes from another dir, NOT registered: 3
 
 新增行文本本身不同的是 `Connection.cpp` 的同步发送失败分支、`Encoder.cpp` 文件头与表外辅助函数的写法、`MessageNumberTranslation.h` 里 `peerIsOlderGeneration()` 的定义方式，以及 `AuxiliaryProcess.cpp` 按各自连接创建写法插入的置位调用。`Encoder.cpp` 的差异由两棵树各自的 `Encoder` 头文件决定（18.3.1 是 `m_capacityBuffer` 加 `roundUpToAlignment`，626 是 `capacityBuffer()` 加 `roundUpToMultipleOf`），把 626 的写法套到 18.3.1 上无法编译。
 
-**两份文件的翻译表完全相同。** 两张表各 2911 条，方向与数值逐条一致（用脚本对比两处 `case` 行，`outgoing` 与 `incoming` 两个方向都相等）。十六位位图宽度的判断也相同：626 那份的注释写 16 字节，18.3.1 那份写 12 字节，两者都按「比本构建窄即为更早世代」判定，差别只是本构建自己的宽度，不是判据。
+**两份文件的翻译表不同，因为两者的新版一侧是不同的树。** 18.3.1 那份的两张表各 2911 条，626 那份各 2616 条：2616 条是 626 与 16.1 共有的名字数，2911 条是 18.3.1 与 16.1 共有的名字数。两份共有的 2616 个名字映射到相同的 16.1 编号，所以同一个名字在两份文件里翻出的 16.1 编号一致；18.3.1 那份多出的 295 个名字只在 18.3.1 枚举里存在，626 枚举里没有对应项，因此在 626 那份里落进 `isKnownUnmappedOutgoingName`，不在 `translateOutgoingMessageName` 的表里。
 
-两份文件各自是完整补丁，不是一份拆成两半：某棵树只应用自己那份，另一份因树形不符被跳过，没有任何一个文件需要另一份补充翻译表。
+626 那份的入方向未映射编号有 943 个，组成是 569 个只在 16.1 存在的编号加 374 个带 `#if` 的共享编号；出方向未映射名字 2377 个，是只在 626 存在的那批。生成器在同一次运行里报出这四个数：`gen-ipc-message-number-tables: 2616 shared, 569 only older, 2377 only newer, 943 unmapped incoming, 2377 unmapped outgoing`。
+
+**626 那份曾经错用 18.3.1 枚举生成。** 旧表是按「18.3.1 为较新一侧、16.1 为较旧一侧」生成的，而 626 比 18.3.1 新，626 侧的表必须以 626 枚举为准。旧表在 `Encoder.cpp` 里共引用 714 处 626 枚举没有的 `MessageName::` 名字，涉及 419 个名字（若把 `MessageName::Invalid` 这个哨兵也算进 4086 个消息名里则为 420 个）；714 处里有 560 处不带任何 `#if`。20261207 的 finding 记为 714 处 / 419 个名称 / 560 处无守卫，本轮复现的三个数完全一致。这 714 处正是 CI 49022491834 在 `MessageName::AuxiliaryProcess_PreferencesDidUpdate`、`DigitalCredentialsCoordinatorProxy_Cancel`、`GPUProcessProxy_SetHasAV1HardwareDecoder` 上报 `no member named ... in 'IPC::MessageName'` 的原因。
+
+十六位位图宽度的判断也相同：626 那份的注释写 16 字节，18.3.1 那份写 12 字节，两者都按「比本构建窄即为更早世代」判定，差别只是本构建自己的宽度，不是判据。
+
+**两份文件各自是完整补丁，翻译表则各按自己的新版枚举生成。** 18.3.1 那份的两张表各 2911 条，626 那份各 2616 条，两者共有的 2616 个名字映射到相同的 16.1 编号。所以某棵树只应用自己那份，另一份因树形不符被跳过，没有任何一个文件需要另一份补充翻译表。
 
 18.3.1 那份有九段（`^diff --git`），626 那份有十段，多出的一段是 626 自己的 `XPCServiceEntryPoint.mm`。两份都各带一次 `new file mode`（`MessageNumberTranslation.h`）。
 
@@ -344,7 +350,7 @@ basename includes from another dir, NOT registered: 3
 #endif
 ```
 
-CI 走 `xcodebuild -configuration Release`，`NDEBUG` 已定义、`ASAN_ENABLED` 为 0，所以 `ENABLE_IPC_TESTING_API` 为 0，`IPCUtilities.cpp` 编出来是空的。把 2911 条 `case` 放进去会被整段编掉，链接期找不到定义。另外它现有的三个函数（`isTestingIPC`、`startTestingIPC`、`stopTestingIPC`）都只为 IPC 测试服务，文件名里的 utilties 覆盖的是测试辅助，不是通用 IPC 工具。
+CI 走 `xcodebuild -configuration Release`，`NDEBUG` 已定义、`ASAN_ENABLED` 为 0，所以 `ENABLE_IPC_TESTING_API` 为 0，`IPCUtilities.cpp` 编出来是空的。把这几千条 `case` 放进去会被整段编掉，链接期找不到定义。另外它现有的三个函数（`isTestingIPC`、`startTestingIPC`、`stopTestingIPC`）都只为 IPC 测试服务，文件名里的 utilties 覆盖的是测试辅助，不是通用 IPC 工具。
 
 第 4.3 节曾经把「职责划分」当作反对把函数放 `Encoder.cpp` 的理由，这个理由被否决：职责划分的收益不足以抵消「把函数放进一个 Release 构建下会被编掉的翻译单元」这一确定失败。
 
@@ -592,7 +598,7 @@ void setMessageName(MessageName name) { m_messageName = name; }
 
 表覆盖不到的消息不会得到近似翻译，只有两条出路：发送方向不发，接收方向丢弃。两条路都按消息名判定，判定集合由生成器算出，与翻译表互补。
 
-**发送方向**：`isKnownUnmappedOutgoingName` 为真时不发，`sendMessageImpl` 返回 `Error::Unspecified`。这类消息是 18.3 独有、发货 16.1 枚举里没有对应名字的消息，共 1175 条。1175 条里 924 条不带任何 `#if`，任何 iOS 配置都会编入；剩下 251 条带 `#if`，其中 26 条的守卫只由 `PLATFORM(COCOA)`、`PLATFORM(IOS)`、`PLATFORM(IOS_FAMILY)`、`OS(DARWIN)` 这类 iOS 上恒为真的项构成（17 条 `PLATFORM(COCOA)`、9 条 `PLATFORM(IOS_FAMILY)`），同样每条 iOS 配置都编入。**真正可能被某个 iOS 配置编掉的只有剩下 225 条。** 用同一口径算共享那一侧：2911 条共享名字里 673 条带守卫，其中 239 条只由同样的恒真项守卫，可被编掉的 434 条，正是「接收方向」那一段里 708 = 274 + 434 的加数。
+**发送方向**：`isKnownUnmappedOutgoingName` 为真时不发，`sendMessageImpl` 返回 `Error::Unspecified`。这类消息是新版枚举独有、发货 16.1 枚举里没有对应名字的消息：18.3.1 那份有 1175 条，626 那份有 2377 条。下面按 18.3.1 那份计数。1175 条里 924 条不带任何 `#if`，任何 iOS 配置都会编入；剩下 251 条带 `#if`，其中 26 条的守卫只由 `PLATFORM(COCOA)`、`PLATFORM(IOS)`、`PLATFORM(IOS_FAMILY)`、`OS(DARWIN)` 这类 iOS 上恒为真的项构成（17 条 `PLATFORM(COCOA)`、9 条 `PLATFORM(IOS_FAMILY)`），同样每条 iOS 配置都编入。**真正可能被某个 iOS 配置编掉的只有剩下 225 条。** 用同一口径算 18.3.1 那份共享那一侧：2911 条共享名字里 673 条带守卫，其中 239 条只由同样的恒真项守卫，可被编掉的 434 条，正是「接收方向」那一段里 708 = 274 + 434 的加数。626 那份按同一口径是 943 = 569 + 374。
 
 **表覆盖不到的名字不会被原样发出。** 越过判据之后，`sendMessageImpl` 执行的是 `encoder->setMessageName(translateOutgoingMessageName(name))`，而 `translateOutgoingMessageName` 的 `default` 返回 `MessageName::Invalid`。若判据与翻译表因故不一致，写进 header 的是 `Invalid`，对端按 `isValidEnum` 拒收并丢弃，不会当成某个合法编号执行。
 
@@ -786,7 +792,7 @@ patches=25 applied=23 skipped=2 fail=0
 
 反序验证：先单独应用 `ios16-xpc-bootstrap-compat.patch`，再应用翻译补丁，两者都成功，`MessageNumberTranslation.h` 存在。
 
-**补丁完整性单独核。** `git apply` 的退出码只说明 hunk 都落了，不说明补丁把该建的文件都建了：新建文件的段在 `git diff` 输出里不出现（需要 `git add -N`），生成补丁时漏掉它，`git apply` 照样报成功。所以逐个核了三点：18.3.1 那份的 `^diff --git` 计数为 9、`^new file mode` 计数为 1，应用后 `Source/WebKit/Platform/IPC/MessageNumberTranslation.h` 落盘 184 行，`MessageName translateOutgoingMessageName` 与 `MessageName translateIncomingMessageName` 在 `Encoder.cpp` 里各命中 1 次定义。这三个数在 M85 之后重测过：M85 把 `XPCServiceEntryPoint.h` 与 `.mm` 两个段落移出翻译补丁，`^diff --git` 从 11 降到 9，落盘行数从 108 降到 105；`^new file mode` 与两个函数定义仍是原值。M91 重写了该文件开头的注释块，落盘行数变成 184，`^diff --git` 仍为 9、`^new file mode` 仍为 1。626 那份是完整补丁，`^diff --git` 为 10、`^new file mode` 为 1，多出的那段是它自己的 `XPCServiceEntryPoint.mm`（第 4.2.2 节）。两份文件的 `MessageNumberTranslation.h` 与两段翻译表内容相同，可以用 `diff` 复核。
+**补丁完整性单独核。** `git apply` 的退出码只说明 hunk 都落了，不说明补丁把该建的文件都建了：新建文件的段在 `git diff` 输出里不出现（需要 `git add -N`），生成补丁时漏掉它，`git apply` 照样报成功。所以逐个核了三点：18.3.1 那份的 `^diff --git` 计数为 9、`^new file mode` 计数为 1，应用后 `Source/WebKit/Platform/IPC/MessageNumberTranslation.h` 落盘 184 行，`MessageName translateOutgoingMessageName` 与 `MessageName translateIncomingMessageName` 在 `Encoder.cpp` 里各命中 1 次定义。这三个数在 M85 之后重测过：M85 把 `XPCServiceEntryPoint.h` 与 `.mm` 两个段落移出翻译补丁，`^diff --git` 从 11 降到 9，落盘行数从 108 降到 105；`^new file mode` 与两个函数定义仍是原值。M91 重写了该文件开头的注释块，落盘行数变成 184，`^diff --git` 仍为 9、`^new file mode` 仍为 1。626 那份是完整补丁，`^diff --git` 为 10、`^new file mode` 为 1，多出的那段是它自己的 `XPCServiceEntryPoint.mm`（第 4.2.2 节）。两份文件的 `MessageNumberTranslation.h` 不是同一份：626 那份多 41 行，多出的是它自己的 `peerIsOlderGeneration()` 定义与 `#include <atomic>`，宽度注释也按各自树改写；两份的两段翻译表条数不同（第 4.2.2 节）。
 
 **包含项解析。** 把补丁改到的每个文件里的 `#include "..."` 与 `#import "..."` 逐个按文件名在 `Source/` 下找，以打补丁前的同一棵树为基线做差分，只统计「打补丁后新增的未解析项」。结果只有一条：`MessageNumberTranslation.h` 里的 `#include "MessageNames.h"`。它是构建产物不是源码树里的文件（`Source/WebKit/DerivedSources-output.xcfilelist` 里写作 `$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/MessageNames.h`），基线里 `Encoder.h` 与 `Decoder.h` 在同样的未解析状态下就已经包含它，所以这一条与既有代码同性质，不是本次改动引入的缺口。
 
@@ -866,7 +872,7 @@ AuxiliaryProcess_MainThreadPing                                          4
 
 **枚举必须由 `DerivedSources.make` 的 `MESSAGE_RECEIVERS` 生成。** 用 `Source/WebKit/**/*.messages.in` 通配会把 `Scripts/webkit/tests/` 下的测试接收者与几个未参与 iOS 构建的接收者算进去。`scripts/regen-ipc-message-number-headers.py` 读的就是这个变量：18.3 tag 得 211 项、发货 16.1 tag 得 181 项。改动枚举生成方式后，全部数字都要重算。
 
-**两张表的规模与性质（用修正后的枚举）。** 18.3→16.1 与 16.1→18.3 各 2911 行，即两版共有的名字数；两侧键唯一、值唯一；键各自升序，但值**不单调**：18.3→16.1 有 9 处逆序（例如 18.3 的 738 映射到 16.1 的 2972，紧随的 739 映射到 596），16.1→18.3 有 6 处。所以查找必须按 key 排序后二分，不能按下标推测，也不能假设「编号大致同增」。补丁里两张表的 `case` 数各为 2911，可以用 `grep -c` 复核。
+**两张表的规模与性质（用修正后的枚举）。** 18.3.1 那份的 18.3→16.1 与 16.1→18.3 各 2911 行，即两版共有的名字数（626 那份各 2616 行，见第 4.2.2 节）；两侧键唯一、值唯一；键各自升序，但值**不单调**：18.3→16.1 有 9 处逆序（例如 18.3 的 738 映射到 16.1 的 2972，紧随的 739 映射到 596），16.1→18.3 有 6 处。所以查找必须按 key 排序后二分，不能按下标推测，也不能假设「编号大致同增」。18.3.1 那份补丁里两张表的 `case` 数各为 2911，可以用 `grep -c` 复核。
 
 **聚合脚本本机未端到端执行。** 本机没有 ruby（第 2.3 节），聚合结果由脚本源码与 `UnifiedSources-output.xcfilelist` 交叉验证推出，没有实跑。第 3.1 节的「5 包、余量 5 个文件」是把 `SourceFile#<=>` 与 `BundleManager#addFile` 的分包规则重写成 python 后仿真得到的，同样没有实跑。
 
@@ -946,8 +952,8 @@ python3 scripts/gen-ipc-message-number-tables.py \
   --output /tmp/t4gen/tables_v3.h
 ```
 
-四个计数就是这条输出：共享 2911、仅 16.1 有 274、仅 18.3 有 1175、入方向未映射 708（出方向未映射 1175）。
+四个计数就是这条输出：共享 2911、仅 16.1 有 274、仅 18.3 有 1175、入方向未映射 708（出方向未映射 1175）。这四个数属于 18.3.1 那份翻译补丁；626 那份的结果不同，把 `--names-old` 换成 `releases/Apple/Safari-16.1-iOS-16.1` 的头文件、`--names-new` 换成 626 树自己生成的 `MessageNames.h` 即可复算，输出为 `2616 shared, 569 only older, 2377 only newer, 943 unmapped incoming, 2377 unmapped outgoing`。
 
-`/tmp/t4gen/regen/Names16.h` 与 `scripts/gen-ipc-message-number-tables.py` 生成补丁里两张表时用的输入逐字节相同（sha256 `d3ec9d5f…`），`/tmp/t4gen/regen/Names18.h` 同理（`eaddfb01…`）。所以本文的读数与补丁里的表来自同一份数据。
+`/tmp/t4gen/regen/Names16.h` 与 `scripts/gen-ipc-message-number-tables.py` 生成 18.3.1 那份补丁里两张表时用的输入逐字节相同（sha256 `d3ec9d5f…`），`/tmp/t4gen/regen/Names18.h` 同理（`eaddfb01…`）。所以本文 18.3.1 侧的读数与 18.3.1 那份补丁里的表来自同一份数据。626 那份的两张表来自同一份发货 16.1 头文件与 626 树自己生成的 `MessageNames.h`。
 
 **口径说明，避免与另一套统计对不上。** 16.1 的枚举体里有一个 `Last = WrappedAsyncMessageForTesting` 别名条目，它不是新消息，只是给最后一个消息名起别名。本文的「3185 个消息名」「2911 条同名消息」都**排除**这个别名。若把它也算作一条，同一份文件会得到 3186 条、4092 条（18.3 侧把 `Last`、`Count`、`Invalid`、`LastAsynchronous`、`FirstSynchronous` 五个都计入）、同名 2912 条。两套口径的差值恰好是别名本身，`only16`/`only18` 与其余结论完全一致。本文统一用排除别名的口径，因为映射表里不会给别名单独建项。

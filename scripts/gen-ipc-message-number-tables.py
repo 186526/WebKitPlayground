@@ -36,22 +36,33 @@ So the 18.3 side never appears as a number. Each case names the enumerator -
 conditionals are in force. The 16.1 side is an integer literal, which is
 correct precisely because that generator emits no conditionals.
 
-For scale, and stated in the only caliber this script can read off the two
-files: the 16.1 enumeration has 3185 messages, largest 3184, with the
-synchronous section starting at 2946. The 18.3 enumeration has 4086 messages,
-largest 4085, `Count` at 4086, and `FirstSynchronous` at 3838. Those figures
-are the values the compiler assigns when every guard is satisfied, not the
-values of any single build: a build removes the entries its configuration
-excludes and every later value shifts down. 2911 messages are shared, 274
-exist only in 16.1, and 1175 only in 18.3. Of the 2911 shared names, 5 happen
-to carry the same number on both sides and 2906 do not.
+Two newer sides are in use, because this project ships a patch per tree
+shape and each newer side is read from the tree that patch is applied to. For
+scale, and stated in the only caliber this script can read off the two files:
+
+* 16.1 against 18.3: the older enumeration has 3185 messages, largest 3184,
+  synchronous section starting at 2946; the newer has 4086 messages, largest
+  4085, `Count` at 4086, `FirstSynchronous` at 3838. 2911 messages are shared,
+  274 exist only in 16.1, 1175 only in 18.3; of the 2911 shared names 5 carry
+  the same number on both sides and 2906 do not.
+* 16.1 against 626: the newer enumeration has 4993 messages, largest 4992, 721
+  `#if` blocks. 2616 messages are shared, 569 exist only in 16.1, 2377 only in
+  626, and 943 older numbers are unmapped. This pair is the one the
+  `-626.patch` carries; generating it from 18.3 instead is the defect that made
+  that patch reference 419 enumerators the 626 enum never declares.
+
+Those figures are the values the compiler assigns when every guard is
+satisfied, not the values of any single build: a build removes the entries its
+configuration excludes and every later value shifts down.
 
 Both inputs are build products, so `scripts/regen-ipc-message-number-headers.py`
-produces them from the two tags and this script reads what it writes. The tags
-are `releases/Apple/Safari-16.1-iOS-16.1` (`d81f16c5`) and
+produces them from the tags and this script reads what it writes. The tags are
+`releases/Apple/Safari-16.1-iOS-16.1` (`d81f16c5`) and
 `releases/Apple/Safari-18.3.1-iOS-18.3.2` (`1b670a0c`); each header comes from
 that tag's own `generate-message-receiver.py` over the receivers its
-`DerivedSources.make` lists.
+`DerivedSources.make` lists. The 626 newer side is not a tag: its header comes
+from a 626 tree's own `generate-message-receiver.py` over the receivers that
+tree's `DerivedSources.make` lists.
 
 A build-caliber count is deliberately absent, because reading one requires
 evaluating 703 `#if` conditions against a real toolchain, and a number measured
@@ -62,7 +73,7 @@ compiles to.
 
 Three consequences follow, and the script enforces all three:
 
-* Every case whose 18.3 enumerator sits under an `#if` is emitted under that
+* Every case whose newer enumerator sits under an `#if` is emitted under that
   same `#if`. Reusing the guard verbatim makes the case exist exactly when the
   enumerator it names exists, so a configuration that drops a message drops its
   case too instead of failing to compile.
@@ -654,7 +665,7 @@ def render_cases(rows: list[tuple[str, tuple[str, ...]]]) -> list[str]:
 def unmapped_incoming_numbers(table: Table) -> list[int]:
     """16.1 numbers that no configuration of this build maps to a message.
 
-    That is every message only 16.1 has, plus every shared message whose 18.3
+    That is every message only 16.1 has, plus every shared message whose newer
     enumerator a build may compile out - the latter is unmapped exactly in the
     configurations that drop it, and listing it unconditionally is harmless
     because the lookup function answers before `default` is reached.
@@ -666,7 +677,7 @@ def unmapped_incoming_numbers(table: Table) -> list[int]:
 
 
 def unmapped_outgoing_names(table: Table) -> list[Entry]:
-    """18.3 messages with no 16.1 counterpart, keeping their own guards.
+    """Messages only the newer tree has, keeping their own guards.
 
     Only `new_only` qualifies: a shared name exists in both enumerations, so the
     older process has a handler for it and the translator has a case for it.
@@ -685,7 +696,7 @@ def render_unmapped_incoming(table: Table) -> str:
         body.append(' '.join(label.strip() for label, _ in rows[index:index + 8]))
     return '\n'.join([
         '// True for a 16.1 number that this build cannot map in any configuration:',
-        '// a message only 16.1 has, or a shared message whose 18.3 enumerator a',
+        '// a message only 16.1 has, or a shared message whose newer enumerator a',
         '// build may compile out. A caller that reaches `default` can use this to',
         '// tell an expected gap between the two trees from a defect in these tables.',
         'bool isKnownUnmappedIncomingNumber(uint16_t number)',
@@ -712,9 +723,9 @@ def render_unmapped_outgoing(table: Table) -> str:
         else:
             grouped.append((label, guards))
     return '\n'.join([
-        '// True for an 18.3 message with no 16.1 counterpart. Every case carries the',
-        '// guard that keeps its enumerator present, so this compiles in exactly the',
-        '// configurations that have the message.',
+        '// True for a message this build has and the older enumeration does not.',
+        '// Every case carries the guard that keeps its enumerator present, so this',
+        '// compiles in exactly the configurations that have the message.',
         'bool isKnownUnmappedOutgoingName(MessageName name)',
         '{',
         '    switch (name) {',
@@ -744,7 +755,7 @@ def render_outgoing(table: Table) -> str:
         *render_cases(rows),
         '    default:',
         '        // Not an unchanged pass-through: the 16.1 number space starts over at',
-        '        // zero, so an 18.3 number sent unchanged would read as a different 16.1',
+        '        // zero, so a newer number sent unchanged would read as a different 16.1',
         '        // message. The caller checks isKnownUnmappedOutgoingName first, which',
         '        // separates the expected gaps from a table that has fallen out of sync.',
         '        return MessageName::Invalid;',
@@ -772,8 +783,8 @@ def render_incoming(table: Table) -> str:
         '        // does not map is either a message only 16.1 has or a shared message',
         '        // this configuration compiles out, and %d - the largest 16.1 number -'
         % table.old_last,
-        '        // is below 18.3 Last, so returning it unchanged would deliver it to',
-        '        // whichever 18.3 receiver owns that number instead of failing.',
+        '        // is below this build\'s Last, so returning it unchanged would deliver',
+        '        // it to whichever receiver this build owns that number for, not failing.',
         '        return MessageName::Invalid;',
         '    }',
         '}',

@@ -76,8 +76,11 @@ for its own tree — both carry the same nine shared paths, and the 626 file add
 `XPCServiceEntryPoint.mm` — and the apply loop picks one by reading the tree, so exactly one is ever
 applied. Whichever file applies, the translation renumbers
 messages on the single connection a helper opens to the UI process, where the two ends come from
-different generations, and leaves same-generation connections byte for byte unchanged. The tables were
-generated against 18.3.1 and are applied to any ref that needs them, including a 626 commit. The 16.x,
+different generations, and leaves same-generation connections byte for byte unchanged. Each file's
+tables are generated against its own tree's enumeration: the 18.3.1 file's two tables each have 2911
+entries, the 626 file's each have 2616, and the two share 2616 names mapped to the same shipped 16.1
+numbers. Generating the 626 file from the 18.3.1 enumeration is the defect that made it reference 419
+`MessageName` enumerators the 626 tree never declares, 714 references in all. The 16.x,
 17.x, 18.0 and 18.1 tags reject both files and build without the translation. `Safari-18.2-iOS-18.2`
 accepts the 18.3.1 text but does not compile it, because the numbering tables name enumerators 18.2
 lacks; 18.2 is not a target these tables were generated for.
