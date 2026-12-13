@@ -14,20 +14,26 @@ CoreGraphics.tbd export lists, which agree name for name. The four IMAGEIO_EXTER
 export -- kCGImageAuxiliaryDataInfoMetadata, CGImageSourceGetTypeWithData, CGImageSourceSetAllowableTypes
 and CGImageCreateFromIOSurface -- are not in the list and stay bare.
 
-Three things make those names reachable on a 16.1 build:
+Four things make those names reachable on a 16.1 build:
 
   * Source/WTF/wtf/PlatformHave.h defines HAVE_SUPPORT_HDR_DISPLAY_APIS for every PLATFORM(IOS) build
     with no deployment-target test, and 31 sites treat that macro as the gate for the HDR display
-    surface. A 16.1 target therefore compiles them.
-  * The same header defines HAVE_SUPPORT_HDR_DISPLAY from the platform list alone. It guards the
-    kIOSurfaceContentHeadroom declaration in WTF/wtf/spi/cocoa/IOSurfaceSPI.h, which
-    IOSurface.partial.sdkdb records at introduced 18 and the 16.2 IOSurface.tbd does not export, and
-    IOSurface.mm and CVPixelBufferUtilities.cpp read it.
+    surface, so a 16.1 target compiles them.
+  * The same header defines HAVE_SUPPORT_HDR_DISPLAY from the platform list alone. The 626 block
+    carries no version test on iOS or macCatalyst at all, which is why the 18.0 clause is new rather
+    than copied. That macro guards the kIOSurfaceContentHeadroom declaration in
+    WTF/wtf/spi/cocoa/IOSurfaceSPI.h, which IOSurface.partial.sdkdb records at introduced 18 and the
+    16.2 IOSurface.tbd does not export, and it also guards the CGImageGetContentHeadroom read at
+    platform/graphics/cg/NativeImageCG.cpp:289. IOSurface.mm and CVPixelBufferUtilities.cpp read the
+    constant.
   * Source/WebCore/platform/graphics/cocoa/ShareableGainMap.cpp sits inside `#if PLATFORM(COCOA)`
-    alone and is listed in WebCore/SourcesCocoa.txt, so it compiles with no availability test at
-    all. It does not exist in the 18.3.1 tree, so there is no upstream gate to copy for it.
-  * Source/WebCore/platform/graphics/cg/NativeImageCG.cpp:289 reads CGImageGetContentHeadroom under
-    HAVE(SUPPORT_HDR_DISPLAY), which the same header also defines for every PLATFORM(IOS) build.
+    alone and is listed in WebCore/SourcesCocoa.txt, so its ImageIO calls compile with no
+    availability test at all. It does not exist in the 18.3.1 tree, so there is no upstream gate to
+    copy for it.
+  * Source/WebKit/WebProcess/WebPage/WebPage.cpp:796 and
+    Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm:464 call CGImageSourceDisableHardwareDecoding
+    and CGImageSourceEnableRestrictedDecoding under ENABLE(WEBGL) and USE(CG) alone: uses with no
+    availability gate, so the two 17.0 macros are new too.
 
 This script answers two questions and nothing else:
 

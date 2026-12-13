@@ -138,7 +138,7 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 ## 6. 补丁的十个段落
 
-顺序是 `PlatformHave.h`、`AllowedSPI.toml`、`ImageIOSPI.h`、`ImageDecoderCG.cpp`、`NativeImageCG.cpp`、`ShareableBitmapCG.mm`、`ShareableGainMap.cpp`、`AllowedSPI-legacy.toml`、`WebPage.cpp`、`WebProcessCocoa.mm`，共十个 `diff --git` 段、323 行。
+顺序是 `PlatformHave.h`、`AllowedSPI.toml`、`ImageIOSPI.h`、`ImageDecoderCG.cpp`、`NativeImageCG.cpp`、`ShareableBitmapCG.mm`、`ShareableGainMap.cpp`、`AllowedSPI-legacy.toml`、`WebPage.cpp`、`WebProcessCocoa.mm`，共十个 `diff --git` 段、324 行。
 
 `ImageIOSPI.h` 的开头注释同时重写：原文写「Nine of the constants and six of the entry points」（即 15），这个数字对应的是「缺失的声明」，不是「缺失的全部名字」。新注释逐个列出 16 个 ImageIO 名与 7 个 CoreGraphics 名，每个带调用点行号，并说明 23 与 15 的关系。
 
