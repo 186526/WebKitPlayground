@@ -401,14 +401,14 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   exist. It reads no WebKit tree, so it costs seconds there instead of after the build. A path that
   is deliberately historical carries `<!-- doc-reference: historical -->` on its citation line.
 - `Check that pages/detectors.js still answers every probe the published page reports` — the last
-  test step before `Build`, running `scripts/test-detectors-platform.mjs` and
-  `scripts/test-detectors-wasm.mjs`, the only two things that execute the `pages/detectors.js` the
-  published site ships. The checker suites that guard this repository's own scripts run earlier, in
-  `Run every checker test suite before the build starts`, before the WebKit clone; this one needs
-  nothing from that clone either, but it sits here because `actions/setup-node` is what provides the
-  interpreter. `actions/setup-node` pins `node-version` 24.22.3 in the step before it: the
-  image default 22.23.5 carries no `WebAssembly.promising`, so the wasm suite's positive JSPI case
-  fails there. Both steps carry no `apply_patch` condition.
+  test step before `Build`, running three suites: `scripts/test-detectors-platform.mjs` and
+  `scripts/test-detectors-wasm.mjs` execute the `pages/detectors.js` the published site ships, and
+  the third, `test-matcher.mjs`, executes `pages/matcher.js`. The checker suites that guard this
+  repository's own scripts run earlier, in `Run every checker test suite before the build starts`,
+  before the WebKit clone; this one needs nothing from that clone either, but it sits here because
+  `actions/setup-node` is what provides the interpreter. It pins `node-version` 24.22.3 in the step
+  before: the image default 22.23.5 carries no `WebAssembly.promising`, so the wasm suite's
+  positive JSPI case fails there. Both steps carry no `apply_patch` condition.
 - `Assert iOS 16.1 deployment gates` is the first step after `Build`, reading the images it just
   produced with `scripts/check-ios-deployment-gates.sh --build-dir`; the same checker runs again in
   `Verify the packaged deb and its source`, this time in `--deb` mode over the packaged archive.
@@ -692,9 +692,9 @@ Building (20):
 
 What CI executes (1):
 
-- [`pages-detector-suites-ci-gate.md`](docs/pages-detector-suites-ci-gate.md) — the two suites that
-  run the `pages/detectors.js` the published site ships, what each pins, why `node-version` is pinned
-  to 24.22.3, and why a run that skips every case exits non-zero.
+- [`pages-detector-suites-ci-gate.md`](docs/pages-detector-suites-ci-gate.md) — the three suites the
+  step runs, two over `pages/detectors.js` and one over `pages/matcher.js`, what each pins, why
+  `node-version` is pinned to 24.22.3, and why a run that skips every case exits non-zero.
 
 ## Known limitations and troubleshooting
 
