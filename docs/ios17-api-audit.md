@@ -48,7 +48,7 @@ python3 scripts/check-network-session-proxy-configurations.py \
 #endif
 ```
 
-这与 `docs/webkit-ios16-viability.md` 里 `os_unfair_lock_lock_with_flags` 那一类是同一种结构。
+这与 `patches/ios18-public-sdk-libpas-ulock-flags.patch` 处理 `os_unfair_lock_lock_with_flags` 那一处是同一种结构：SDK 的最高系统版本会选中只有新系统才公开的 API，补丁把这类选择的开关固定回旧系统的取值（`README.md` 的补丁表对该补丁的说明是「`os_unfair_lock_lock_with_flags` is not public at 16.1, so libpas pins `PAS_USE_ULOCK_FLAGS_API 0`」）。
 
 ## 抽取方法：`llvm-nm -u` 看不到东西，桩是本地符号
 
@@ -470,8 +470,8 @@ if (RefPtr pageClient = webPageProxy->pageClient())
 
 四个结构性冲突 hunk 只能按树分开。建议每个补丁拆成两份，由 workflow 的两条判据各选一份：
 
-- presenter：`patches/ios16-asc-presenter-login-choice-guards.patch`（18.3.1 写法）与 `patches/ios16-asc-presenter-login-choice-guards-626.patch`。
-- proxy：`patches/ios16-asc-publickeycredential-selector-guards.patch`（18.3.1 写法）与 `patches/ios16-asc-publickeycredential-selector-guards-626.patch`。
+- presenter：`patches/ios16-asc-presenter-login-choice-guards.patch`（18.3.1 写法）与一份尚待新建的 626 写法副本，建议命名为 `patches/ios16-asc-presenter-login-choice-guards-626.patch`（该文件目前不存在）。
+- proxy：`patches/ios16-asc-publickeycredential-selector-guards.patch`（18.3.1 写法）与一份尚待新建的 626 写法副本，建议命名为 `patches/ios16-asc-publickeycredential-selector-guards-626.patch`（该文件目前不存在）。
 
 判据用被守卫文件里 `createNSString` 的出现次数即可分开两棵树：`grep -qF 'createNSString' Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm` 在 18.3.1 上计数为 0、在 626 上为 4；对 `WebAuthenticatorCoordinatorProxy.mm` 同样是 0 对 27。18.3.1 是 `operator NSString *()` 的写法，626 是 `createNSString()`，这个差异正好落在同一条被守卫语句上，因此它既是冲突来源，也是最稳的判据。
 

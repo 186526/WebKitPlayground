@@ -519,9 +519,9 @@ ps -Ao pid,comm | grep -E 'WebKit\.WebContent' | grep -v grep
 
 **这张表不能按 `/var/jb` 字面匹配。** `lldb image list -o -f` 打印的是 dyld 记录的路径，经环境变量加载的镜像沿用的是变量里的字符串，那是 preboot 形态（第 3.1 节说明的是覆盖目录与 deb 目录两个位置，而这里讲的是同一个覆盖目录的两种写法，见第三节路径清单表第 3、4 行）；只有 `.xpc` 内嵌的 `LC_DYLD_ENVIRONMENT` 才给出 `/var/jb` 下的字面量（第一项是 `/var/jb/Library/WebKitOverride`，后备项是 `/var/jb/Library/Frameworks`）。用 `grep '/var/jb/Library/WebKitOverride'` 筛会漏掉所有经环境变量加载的读数，而环境变量那条现在也指向同一个覆盖目录，所以这种筛法既会漏报也不会误报来源。
 
-**3d-3 的读法限制要写明。** helper 自己的 stderr 落在系统日志里，而这台设备没有可用的 `log` 命令（`docs/device-install-plan.md:24`：`log` 没有可执行文件，`command -v log` 命中 zsh 内建），所以拿不到 launched helper 的候选行，只能拿加载结果。因此 3d-3 判「哪一种来源最终胜出」，判不了「哪一个中间候选被跳过」。要拿后一半，得改 basebin 把 `DYLD_PRINT_TO_FILE` 也设进 spawn 环境，那超出本文范围。
+**3d-3 的读法限制要写明。** helper 自己的 stderr 落在系统日志里，而这台设备没有可用的 `log` 命令（`log` 没有可执行文件，`command -v log` 命中 zsh 内建），所以拿不到 launched helper 的候选行，只能拿加载结果。因此 3d-3 判「哪一种来源最终胜出」，判不了「哪一个中间候选被跳过」。要拿后一半，得改 basebin 把 `DYLD_PRINT_TO_FILE` 也设进 spawn 环境，那超出本文范围。
 
-**还要确认开关没被关掉。** `DisableJBFrameworkPath` 为真时四个变量都不设（`dopamine-basebin/0001-systemhook-set-search-paths.patch:106-116`）。设备上没有 `plutil`（`../../webkit-install-runbook.md:1169`：`/var/jb/usr/bin/plutil` 与 `/usr/bin/plutil` 都不存在；`../../docs/device-install-plan.md:24` 记「`plutil` 无」），用 `python3` 的 `plistlib` 读：
+**还要确认开关没被关掉。** `DisableJBFrameworkPath` 为真时四个变量都不设（`dopamine-basebin/0001-systemhook-set-search-paths.patch:106-116`）。设备上没有 `plutil`（`../../webkit-install-runbook.md:1169`：`/var/jb/usr/bin/plutil` 与 `/usr/bin/plutil` 都不存在），用 `python3` 的 `plistlib` 读：
 
 ```sh
 python3 - <<'PY'

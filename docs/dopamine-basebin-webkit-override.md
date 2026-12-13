@@ -892,7 +892,7 @@ harness 确实能抓到缺陷，用四个变异版本验证过（临时副本，
 **本 mission 没有执行任何安装动作，但这份 tar 已经被装过一次，并且失败了。** 两个陈述都要写清楚，因为它们不是同一件事：
 
 - **本 mission 只读**：全部读数在本机对三份 tar 做，没有向设备写入任何文件，没有跑 `jbctl`，没有触发重启。
-- **这份 tar 在别的 mission 里被执行过**：M127 于 2026-11-26 00:50:43 对同一个文件 `/var/mobile/Documents/bb/basebin-lh.tar` 跑过 `jbctl update basebin`，其后 00:51:11 起连续五次内核 panic（`00:51:11` 一次 `initproc exited -- exit reason namespace 2 subcode 0x5`，随后 `00:56:21`、`00:56:58`、`00:58:58`、`01:00:37` 四次 `pmap_mark_page_as_ppl_page_internal: page still has mappings`），用户手动重新越狱才恢复。经过写在 M127 的 `docs/ios16-launchdhook-basebin-install-panic.md`，**该文件只存在于内层分支 `feat/y2-inner-record-the-launchdhook-panic-outcome`，尚未合入 `main`**；本节不复述它的全部内容、也不把它的读数当成自己的测量，只把与本 mission 判据直接相关的五个时间点抄在上句里，使这一段不依赖那个分支。
+- **这份 tar 在别的 mission 里被执行过**：M127 于 2026-11-26 00:50:43 对同一个文件 `/var/mobile/Documents/bb/basebin-lh.tar` 跑过 `jbctl update basebin`，其后 00:51:11 起连续五次内核 panic（`00:51:11` 一次 `initproc exited -- exit reason namespace 2 subcode 0x5`，随后 `00:56:21`、`00:56:58`、`00:58:58`、`01:00:37` 四次 `pmap_mark_page_as_ppl_page_internal: page still has mappings`），用户手动重新越狱才恢复。经过写在 M127 的 `docs/ios16-launchdhook-basebin-install-panic.md`，**该文件只存在于内层分支 `feat/y2-inner-record-the-launchdhook-panic-outcome`，尚未合入 `main`**；本节不复述它的全部内容、也不把它的读数当成自己的测量，只把与本 mission 判据直接相关的五个时间点抄在上句里，使这一段不依赖那个分支。 <!-- doc-reference: historical -->
 
 **所以「设备上此刻是出厂 basebin」这个读数不是「没人试过」的证据。** 它是「试过、panic 了、重新越狱把 basebin 整包还原了」的结果。设备当前状态分两半记，出处不同：`gen/dyld` 判定 (b) 为 `1 0 0 1`（只带 Dopamine 原有的两个 hook）照 `AGENTS.md` 五之二「确认 basebin 的两个注入点是否生效」里那两张表——第一张「文件 | 补丁版（`basebin.tar`） | 设备上 | 结论」的 `gen/dyld` 行给 974016 与判定 (b) `1 0 0 1`，第二张「文件 | 字节 | hook token 数 | 判定 (b)」的「设备上的 `gen/dyld` | 974016 | 2 | `1 0 0 1`」行给 token 数。这两处按表头与行文定位，不写行号：行号会随文档增删漂移。`launchdhook` 312848 / `449a9606` 是 M127 那次安装失败后重新越狱复读的读数，`AGENTS.md` 全文不含 `312848` 与 `449a9606`，这条不挂在它上面，本节的十二·七也把这两个值用作回滚基线。
 
@@ -1465,7 +1465,7 @@ M135 那版十二·五发布的 cdhash 与本节下表逐条相同（`launchdhoo
 | 补丁版 `systemhook` 234336 | arm64，槽位 `0x1000` | 2 | `14d05a3f395a5f28d69a2f61e02a9042fe7d5750` | 否 |
 | 补丁版 `systemhook` 234336 | arm64e，槽位 `0x1000` | 2 | `d468b1fb963f87126eaa4251e3149ebbf274b601` | 否 |
 
-本节与 M127 那份文档的对应关系要写明出处，因为那份文档此刻不在 `main` 上。M127 的 `docs/ios16-launchdhook-basebin-install-panic.md`（内层分支 `feat/y2-inner-record-the-launchdhook-panic-outcome`，尚未合入 `main`）关于 `launchdhook` 的原文是：
+本节与 M127 那份文档的对应关系要写明出处，因为那份文档此刻不在 `main` 上。M127 的 `docs/ios16-launchdhook-basebin-install-panic.md`（内层分支 `feat/y2-inner-record-the-launchdhook-panic-outcome`，尚未合入 `main`）关于 `launchdhook` 的原文是： <!-- doc-reference: historical -->
 
 > 装进 tar 的补丁版 `launchdhook`（`150270a5…`，330144 字节）两个切片的 cdhash 是 `fe83a746…` 与 `6e8952fb…`，**不在** `basebin.tc` 里。原版那两个切片是 `0e59e398…` 与 `a7438ed3…`，在表里的记录 3 与 19。
 
@@ -1696,7 +1696,7 @@ cd stage && tar --sort=name --owner=0 --group=0 --numeric-owner -cf ../basebin-m
 
 「能在 16.1 上加载」由三条性质决定，不是由 UUID 决定，也不是由前两条就能定：
 
-1. **`LC_BUILD_VERSION` 的 `minos` 不高于 16.1。** `dyld` 拒绝 `minos` 高于当前系统的镜像（`safari-injection-plan.md:1348` 记着 `built for iOS 18.5 which is newer than running OS` 这条原话）。
+1. **`LC_BUILD_VERSION` 的 `minos` 不高于 16.1。** `dyld` 拒绝 `minos` 高于当前系统的镜像，报错原话是 `built for iOS 18.5 which is newer than running OS`；这条原话取自 2026-11-26 那次会话里对同一 UUID 的 `dlopen` 记录，没有随仓库提交。
 2. **不链接 `BrowserEngineKit`。** 该 framework 在 `/System/Library/Frameworks` 下不存在，链接它的镜像在依赖解析阶段找不到。
 3. **它强引用的每个符号都能由同代 sibling framework 提供。** 本设备具体到 `JavaScriptCore`：`WebKit` 对 `_WTFSignpostIndirectLoggingEnabled` 是**强**未定义引用，16.1 的系统 `JavaScriptCore` 不导出它，`dyld` 在 `dyld4::prepare` 阶段直接 `halt`。崩溃原文在 `build-state.md:558-562`（`Symbol not found: _WTFSignpostIndirectLoggingEnabled` / `Referenced from: <787DFAB1-…> /Volumes/VOLUME/*/WebKit.framework/WebKit` / `Expected in: <D309AA36-…> /System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore` / `dyld4::prepare → dyld4::halt → abort_with_payload`），判定在 `build-state.md:631`。
 
@@ -1864,7 +1864,7 @@ print(n, m, [stock[24+i*22:24+i*22+20] for i in range(n)]
 | `/var/jb` 份 `WebKit` 的 UUID（2026-11-26 只读实测，该目录当时是 18.5-minos 那一代） | `7E97B496-DB02-3E46-9799-C4BDEC869E8E`，`minos 18.5.0`，出现在 `DYLD_PRINT_LIBRARIES` 打印里 |
 | 对活进程 `lldb -p <pid> -o "image list"` 查该 UUID | 命中 **0 次** |
 
-打印里有、活进程镜像表里没有，这一对读数说明打印不能单独作为判据。该镜像进不了进程的原因是 `minos 18.5.0` 高于 16.1，`safari-injection-plan.md:1348` 里同一 UUID 的 `dlopen` 记录报的是 `built for iOS 18.5 which is newer than running OS`，随后又因 `BrowserEngineKit` 缺失而失败。打印里那一行为什么出现，本文没有单独测过，所以它不能当作映射成功的证据。同一时刻活进程的 `WebKit.framework/WebKit` 只有 #51 那份 16.1。
+打印里有、活进程镜像表里没有，这一对读数说明打印不能单独作为判据。该镜像进不了进程的原因是 `minos 18.5.0` 高于 16.1，同一 UUID 的 `dlopen` 记录报的是 `built for iOS 18.5 which is newer than running OS`（原话出处同上节第 1 条），随后又因 `BrowserEngineKit` 缺失而失败。打印里那一行为什么出现，本文没有单独测过，所以它不能当作映射成功的证据。同一时刻活进程的 `WebKit.framework/WebKit` 只有 #51 那份 16.1。
 
 第二条实测：过滤器 dlopen 路线。
 
