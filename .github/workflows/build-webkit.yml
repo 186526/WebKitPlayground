@@ -244,9 +244,9 @@ jobs:
           # one: they live under tools/, which the python glob above never reads, so its loop would
           # not reach them at all. Widening the glob to tools/*/test*.py would instead sweep in
           # whatever a later mission drops under tools/, including files that are helpers rather
-          # than suites. They belong in this step and not in basebin-build.yml, which is the other
-          # workflow that runs these tools: that job clones Dopamine and installs theos with the
-          # iPhoneOS 16.5 SDK because it has to build basebin.tar, while these two suites build
+          # than suites. They belong in this step and not in basebin-build.yml, the other job in
+          # this area: that one clones Dopamine and installs theos with the iPhoneOS 16.5 SDK
+          # because it has to build basebin.tar, while these two suites build
           # their own synthetic Mach-O and tar images under a temporary directory and need nothing
           # but python3, so this step can fail on them in its first minute. Their output stays on
           # stdout, unfiltered, so a failing case is in the log without re-running anything.
