@@ -179,7 +179,7 @@ $ grep -a -o -- '<串>' WebKit.framework/WebKit | wc -l
 2c4674:  b     __ZN6WebKit22XPCServiceEventHandlerEPU24objcproto13OS_xpc_object8NSObject
 ```
 
-两个差别都在类型判据上：旧版比的是 `__xpc_type_dictionary`（`0xfe4000 + 0xe30`），新版比的是 `__xpc_type_connection`（`0xfe4000 + 0xe28`）；旧版要从字典里再取 `xpc_dictionary_get_remote_connection(event)` 才拿到 peer，新版把 event 本身交出去。这与 `docs/ios16-xpc-listener-semantics.md` 第 2 节记的故障态代码形状一致。
+两个差别都在类型判据上：旧版比的是 `__xpc_type_dictionary`（`0xfe4000 + 0xe30`），新版比的是 `__xpc_type_connection`（`0xfe4000 + 0xe28`）；旧版要从字典里再取 `xpc_dictionary_get_remote_connection(event)` 才拿到 peer，新版把 event 本身交出去。旧版这个形状在运行时的后果，即 handler 永远收不到 `XPC_TYPE_CONNECTION` 事件、helper 停在 `dispatch_main()`、`mach_msg_sent` 计数器冻结，见 `docs/ios16-all-18.3-xpc-endpoint-audit.md` 第四节。
 
 ### 3.4 字节账：为什么不能逐字节比较两个 WebKit
 
@@ -503,7 +503,7 @@ dyld 在第一个候选上落空，继续用 `/var/jb/Library/Frameworks`。这�
 - 没有证明 helper 进程能启动并注册 XPC 端点。
 - 没有证明 launchd 会向新 listener 递一条连接。
 - 没有证明页面能渲染出像素。
-- 没有证明 `createMachService` 的 `dlsym` 在设备上能解析到符号。第 6.2 节证明的是链接期没有引用它，不是运行期能解析到它。`_xpc_connection_create_mach_service` 在 16.1 的 `libxpc.dylib` 里存在这一条，来自 `docs/ios16-xpc-listener-semantics.md` 第 4 节的 `lldb image lookup` 读数，不是本次测的。
+- 没有证明 `createMachService` 的 `dlsym` 在设备上能解析到符号。第 6.2 节证明的是链接期没有引用它，不是运行期能解析到它。`_xpc_connection_create_mach_service` 在 16.1 的 `libxpc.dylib` 里存在这一条，来自 M166 在设备上对 `libxpc.dylib` 跑的 `lldb image lookup`；该读数没有随仓库提交，本文按未复读对待。
 - 没有证明 `xpc_connection_create_mach_service(name, nullptr, 1)` 在 16.1 上返回的是 listener 而不是别的形状。
 
 按本任务的行动约束，本次没有连接设备，所以**从新包打出之后到现在，没有任何一次跑在新二进制上的设备读数**。设备上那一刻装的是什么，本地只有一份 2026-11-27 03:06 CST 的只读基线（`.tmp/device-baseline-20261127.md`），它记的已装包是 `620.2.4-20261126093904`，即第 1.2 节那个旧包，不是本文验证的 `620.2.4-20261126231806`。

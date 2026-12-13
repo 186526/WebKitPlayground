@@ -343,7 +343,7 @@ sleep 3
 /var/jb/usr/bin/uiopen 'https://example.com/'
 ```
 
-**微信与 Safari 的第二轮由用户手动冷启动，不要用 `uiopen --bundleid`。** `docs/safari-injection-plan.md:888-898` 记录了三次实测：`uiopen --bundleid com.apple.mobilesafari` 退出码 0 但 5 秒后 `ps -A` 里没有进程；`launchctl asuser 501 ...` 返回 45，因为设备上没有 `/usr/libexec/launchctl`；结论是「宿主只能由用户手动冷启动」（**已确证**）。`AGENTS.md:133` 另记 `--bundleid` 不能覆盖默认浏览器，实测仍会拉起 Chrome。**所以第 6 步在无人值守时做不完整**：Safari 与微信各需要一次人工点开。
+**微信与 Safari 的第二轮由用户手动冷启动，不要用 `uiopen --bundleid`。** 同一台设备上有一组已归档的对照读数：`open -b com.apple.mobilesafari` 返回 `Couldn't open application: -b. Reason: 7, application not found`，`uiopen <url>` 打开的是系统默认浏览器 Chrome 而不是 Safari，只有 `uiopen --path /Applications/MobileSafari.app` 能拉起 Safari（`docs/ios16-whole-18.3-deployment-path.md` 附录 B.3 的表格）。另外三次读数取自 2026-11-26 那次会话、没有随仓库提交：`uiopen --bundleid com.apple.mobilesafari` 退出码 0 但 5 秒后 `ps -A` 里没有进程；`launchctl asuser 501 ...` 返回 45，因为设备上没有 `/usr/libexec/launchctl`。结论是「宿主只能由用户手动冷启动」（**已确证**）。`AGENTS.md:133` 另记 `--bundleid` 不能覆盖默认浏览器，实测仍会拉起 Chrome。**所以第 6 步在无人值守时做不完整**：Safari 与微信各需要一次人工点开。
 
 微信的 bundle id 是 `com.tencent.xin`（`tools/idevice-webkit/WebSafeWebKitFilter.plist:15`，**已确证**）。它必须单独测：`build-state.md:240` 记录过「Safari、WeChat、Chrome 三个 app 都无法加载网站」是同一现象的三个样本，而 `:248-249` 记录过 WeChat 的 WebContent `Successfully spawned` 多次、`lldb image list` 确认加载覆盖目录的 `WebKit`，页面**仍然打不开**——**进程活着不等于页面能渲染**，这条在这台设备上已经被打过脸一次。
 
@@ -537,7 +537,7 @@ done
 /var/jb/usr/bin/uiopen --path /Applications/MobileSafari.app 'https://example.com/'
 ```
 
-若这一条没有拉起进程，改由用户手动点开 Safari。`docs/safari-injection-plan.md:888-898` 的实测显示 SSH 侧拉起不总是成功（**已确证**），所以这一条的读数可能需要在有人值守时取。
+若这一条没有拉起进程，改由用户手动点开 Safari。设备侧已归档的读数是 `open -b` 与 `uiopen <url>` 两种写法都拉不到 Safari，只有 `uiopen --path` 可用（`docs/ios16-whole-18.3-deployment-path.md` 附录 B.3）；另有 2026-11-26 那次会话里的一轮读数显示 SSH 侧拉起不总是成功（**已确证**），该轮读数没有随仓库提交，所以这一条的读数可能需要在有人值守时取。
 
 同时在本地探测页上看特性位回传（`build-state.md:596` 记录的形态：`GET /beacon` 两次，返回 `cssSupportsHas`、`cssNesting`、`popover`、`textWrapBalance`）。
 

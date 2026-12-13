@@ -3040,6 +3040,24 @@ jobs:
           # SKIP.
           python3 scripts/check-interactive-resize-guard.py \
             --webkit-m WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+      - name: Refuse a document that cites a file this repository does not hold
+        run: |
+          set -euo pipefail
+          # docs/ is the record of what was measured on the device, and a path in a sentence is
+          # the only thread from a claim back to its evidence. Sixteen sentences cited files whose
+          # `git log --all` returns no commit, so a reader following the thread reached nothing.
+          # The checker resolves every docs/, scripts/ and tools/ path a document names, from the
+          # repository root first and from the citing document's own directory second, and fails
+          # on the ones that do not exist. A deliberately historical path carries
+          # `<!-- doc-reference: historical -->` on its citation line; the checker exempts that
+          # line alone and reports a marker whose path does exist as stale.
+          #
+          # The unit test pins both directions on synthetic trees, including the subdirectory
+          # viewpoint and the marker's line scope, so a resolver that stops resolving cannot
+          # pass by finding nothing to check. Neither script reads WebKit/, so a citation that
+          # broke costs seconds here instead of surfacing after the five-hour build.
+          python3 scripts/check-doc-references.py
+          python3 scripts/test-check-doc-references.py
 
       - name: Configure embedded development
         run: sudo WebKit/Tools/Scripts/configure-xcode-for-embedded-development || true

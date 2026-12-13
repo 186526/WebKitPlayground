@@ -233,25 +233,26 @@ unshare -r -m bash -c '
 
 ```bash
 cd WebKitPlayground
-python3 pages/build-versions.py --repo /path/to/webkit > pages/versions.json
 bash packaging/publish-pages.sh            # dry-run，只打印 sha
 PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push     # 推 gh-pages
 ```
 
 `PAGES_REMOTE` 默认是 `origin`；本仓库的 `origin` 是 HTTPS 且缺 workflow scope，推送会失败，所以这里显式指定 `sshpush`。
 
-**判据**：`versions.json` 的 `source.tags` 是 64，`versions` 里没有 `webkitVersion` 为 `null` 的条目。
+站点是静态文件，发布前不再跑生成脚本。`packaging/publish-pages.sh` 逐项检查 `pages/index.html`、`catalog.json`、`detectors.js`、`matcher.js` 四个文件存在，缺任一个就退出 1。原先的生成器 `pages/build-versions.py` 与其输出 `versions.json` 已在提交 `5795d8b` 删除，那一版按 WebKit tag 逐个 probe 版本；现在的 `catalog.json` 直接取 MDN 的 browser-compat-data（`8.1.12`）里的 `browsers.safari` 与 `browsers.safari_ios`。
+
+**判据**：`catalog.json` 能解析成 JSON，`probes` 有 63 条，`safari` 与 `safariIos` 各 51 行，每行的 `features` 覆盖全部 63 个 probe id。
 
 ### macOS 这一列的数据从哪来
 
-`pages/macos-availability.json` 是人从 `developer.apple.com` 的 Safari 发布说明逐条抄的，脚本只负责读它、不负责生成。格式与校验规则：
+`pages/macos-availability.json` 是人从 `developer.apple.com` 的 Safari 发布说明逐条抄的，脚本只负责读它、不负责生成。`pages/index.html` 把它和 `catalog.json` 一起 `fetch` 之后，用 `macosNames()` 把命中的版本区间映射成 macOS 名字。格式与校验规则：
 
-- 每个键是发布说明标题里的 Safari 版本（`18.2`），`macos` 数组的每一项必须在自己的 `quote` 里逐字出现。
+- 顶层是 `releases` 对象，每个键是发布说明标题里的 Safari 版本（`18.2`），`macos` 数组的每一项必须在自己的 `quote` 里逐字出现。
 - 校验命令：把每个 `macos` 名字拿去 `quote` 里 `in` 一遍，任何一条不成立就是抄错了。
-- `build-versions.py` 用 `lookup_macos()` 把 tag 名对到键上，两种回退都要保留：省略末尾 `.0`（`Safari-17-iOS-17.0` → `17.0`）与带安全更新号（`Safari-15.6.3` → `15.6`）。命中回退时输出里 `macosFrom` 记实际用到的键，与 `safari` 不同就说明这一行的 macOS 名单是从相邻版本沿用的。
-- Safari 15.1 与 15.3 在官方索引里没有发布说明条目，这两版在 JSON 里不存在，对应 4 个 tag 的 `macos` 为空数组。**不要为了填满而补写。**
+- `macosNames()` 先去掉键末尾的 `.0`（`17.0` → `17`）再比对区间里的版本，两种写法都要保留：省略末尾 `.0` 与带安全更新号（`15.6.3` 落到 `15.6` 那个键）。命中回退时页面上显示的 macOS 名单来自相邻版本，与 `safari` 不同就说明这一行沿用了邻近版本的名单。
+- Safari 15.1 与 15.3 在官方索引里没有发布说明条目，这两版在 JSON 里不存在，对应区间的 `macos` 为空数组。**不要为了填满而补写。**
 
-**判据**：`versions` 里 `macos` 非空的行数是 60。
+**判据**：`releases` 有 23 个键，每条 `macos` 名字都能在自己的 `quote` 里找到。
 
 **失败处置**：`--repo` 指向非仓库或空目录时退出码 1 并打印「找不到 `releases/Apple/*-iOS-*` tag」。`webkitVersion` 出现 `null` 说明该 tag 的 `Version.xcconfig` 换了位置：16.3 及更早在 `Source/JavaScriptCore/Configurations/`，16.4 及以后在仓库根的 `Configurations/`；两条路径都读不到时才会是 `null`。
 

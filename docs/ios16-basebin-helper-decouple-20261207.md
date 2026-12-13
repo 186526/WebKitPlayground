@@ -167,13 +167,7 @@ CI 的路径：
 
 `systemhook.dylib` 是 basebin 的成员，受 `basebin.tc` 的 cdhash 约束，不能在运行中的系统上直接覆盖。生效路径只有一条：替换 Dopamine App bundle 里的 `basebin.tar`，然后重新越狱。
 
-1. 把新 tar 放进 App 包里：
-
-   ```sh
-   python3 scripts/build-basebin-app-tar.py --replace-trustcache
-   ```
-
-   这个脚本把新 `basebin.tar` 拼进 App 内的出厂 tar，并按新成员重算 trustcache。
+1. 把新 tar 放进 App 包里。这一步是把新 `basebin.tar` 拼进 App 内的出厂 tar，并按新成员重算 trustcache。拼接与重算在 2026-12-07 那次会话里直接执行，脚本没有随仓库提交，因此这里不给可复制执行的命令。仓库里与 trustcache 重算相关的工具只有 `dopamine-basebin/make-basebin-trustcache.py`，它的用法是 `make-basebin-trustcache.py <dir containing basebin/> [output path]`，只按成员重算 `basebin.tc`，不负责把 tar 拼进 App bundle；tar 与 App bundle 之间的交换步骤见 `tools/basebin-persist/README.md` 首段对 `Dopamine.app/basebin.tar` 的说明。
 
 2. 重新越狱。`DOBootstrapper.m:340` 会先删掉整个 `<JB>/basebin`，再从 App 内的 `basebin.tar` 解包，所以 `/var/jb/basebin` 一定来自新 tar。
 

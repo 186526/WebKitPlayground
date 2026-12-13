@@ -93,7 +93,7 @@ $ git grep -c 'SDKAlignedBehavior' Safari-614.1.9 -- Source | wc -l
 0
 ```
 
-旧版之所以得出「16.1 没有 `SDKAlignedBehavior` 枚举」「16.1 发送 `client-sdk-version`」这些结论，就是因为读的是这棵树。本文件的每一次对照都从下表两个 tag 重新取原文。版本号到 tag 的完整映射核对表在 `docs/device-install-plan.md` 的「版本对照」一节。
+旧版之所以得出「16.1 没有 `SDKAlignedBehavior` 枚举」「16.1 发送 `client-sdk-version`」这些结论，就是因为读的是这棵树。本文件的每一次对照都从下表两个 tag 重新取原文。版本号到 tag 的完整映射核对表就是本节开头的「取源」表，两行各给出代号、tag、`Version.xcconfig` 版本号三项。
 
 文件名简写与其完整路径一一对应。每个简写后带 tag 后缀表示读的是哪一版：
 
@@ -169,7 +169,7 @@ releases/Apple/Safari-15.6-iOS-15.6:Source/WebKit/UIProcess/Launcher/cocoa/Proce
 
 前两条的 `exit=1` 是 `git grep` 的「无匹配」退出码，与「路径不存在」的退出码不同，后者是 128。所以要看退出码判断这次查询本身有没有成立：`releases/Apple/Safari-16.0` 这个 tag 名不存在（真实名字是 `releases/Apple/Safari-16-iOS-16.0`），对它跑同一条命令得到 `fatal: 无法解析版本` 与 `exit=128`；把输出接进 `| wc -l` 会把 128 变成一行 `0`，看起来像「实测 0 处命中」。
 
-即这个键是 15.x 的机制，从 16.0 起被 `client-sdk-aligned-behaviors` 取代，16.1 与 18.3 都在取代之后。版本号到 tag 的逐行核对见 `docs/device-install-plan.md`。
+即这个键是 15.x 的机制，从 16.0 起被 `client-sdk-aligned-behaviors` 取代，16.1 与 18.3 都在取代之后。版本号与 tag 的逐行对应见本节开头的「取源」表。
 
 ## `client-sdk-aligned-behaviors`：16.1 与 18.3 都发，字节数不同
 

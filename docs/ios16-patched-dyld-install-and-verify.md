@@ -602,7 +602,7 @@ WebCore   LOAD_WEAK    /System/Library/PrivateFrameworks/WebCore.framework/Frame
 
 上面这组数是按命令数记的：`LC_LOAD_DYLIB`、`LC_LOAD_WEAK_DYLIB`、`LC_REEXPORT_DYLIB` 各镜像自己的 `LC_ID_DYLIB` 一并计入，边数则是 53 / 49 / 8 / 11 / 21。用 `rabin2` 读会得到更小的数，因为它两个子命令都不列 `LC_REEXPORT_DYLIB`、`-l` 还不列 `LC_ID_DYLIB`。
 
-**带两条 `LC_RPATH` 的是另一批：仓库重新打包、装在 `/var/jb` 的那一版。** 该批 `WebKit` 50797344 到 50811040 字节，`WebKit`、`WebCore`、`WebGPU`、`WebKitLegacy` 各带两条（`/var/jb/Library/Frameworks` 与 `/var/jb/usr/lib`），只有 `JavaScriptCore` 没有 `LC_RPATH`；`WebKit` 的 WebCore、JavaScriptCore、WebKitLegacy、libwebrtc 四条依赖边都被改写成 `@rpath/`，`WebKit` 因此有 4 条 `@rpath` 边（`rabin2 -l` 报 52 条、`@rpath/` 3 条，它不列那条 `LC_REEXPORT_DYLIB`）。**两批不要混用同一套判据。** 计数与逐镜像分项见 `../../docs/ios16-gpu-usr-lib-persistent-route.md` §一，rpath 沿加载链命中的机制见 `../../docs/ios16-gpu-usr-lib-route-measurement.md` §4.2.1（该节按声明式计数）。
+**带两条 `LC_RPATH` 的是另一批：仓库重新打包、装在 `/var/jb` 的那一版。** 该批 `WebKit` 50797344 到 50811040 字节，`WebKit`、`WebCore`、`WebGPU`、`WebKitLegacy` 各带两条（`/var/jb/Library/Frameworks` 与 `/var/jb/usr/lib`），只有 `JavaScriptCore` 没有 `LC_RPATH`；`WebKit` 的 WebCore、JavaScriptCore、WebKitLegacy、libwebrtc 四条依赖边都被改写成 `@rpath/`，`WebKit` 因此有 4 条 `@rpath` 边（`rabin2 -l` 报 52 条、`@rpath/` 3 条，它不列那条 `LC_REEXPORT_DYLIB`）。**两批不要混用同一套判据。** 逐镜像计数见本节上面两段给的数，`rabin2` 少报的原因也在那里。rpath 沿加载链命中的机制见 `docs/ios16-host-generation-pin-20261203.md` 第五节：18.3 的 `WebKit` 按 `@rpath/WebCore.framework/WebCore` 绑定，`LC_RPATH` 是 `/var/jb/Library/Frameworks` 与 `/var/jb/usr/lib`，所以解析到 18.3 的兄弟镜像。
 
 ---
 
