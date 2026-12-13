@@ -11,7 +11,7 @@ measured on one tip is stale on the next, and a merge that adds a step moves eve
 edit. A step position moves the same way. The text of a construct does not move with the edit, so the
 manifest is keyed on it and the checker resolves each entry against the file at run time.
 
-For each entry it checks three things:
+For each manifest entry it checks three things:
 
   * the construct appears in exactly one workflow line, counted on the code before any trailing
     ``#``, so a construct deleted by an edit or duplicated by a careless merge fails here instead of
@@ -22,15 +22,35 @@ For each entry it checks three things:
     total, because each of those is wrong after the next merge. These three scans read the
     registration section only, not the rest of the document.
 
+Outside those sections a number is allowed, because the rest of a document may describe an earlier
+tip. Every full-path citation of the form ``.github/workflows/build-webkit.yml:<N>`` in docs/*.md is
+then checked against the workflow instead. Only that form is resolved: a bare ``:NNN`` elsewhere in a
+document, and a full-path citation outside docs/, are out of scope by design, because the first needs
+an antecedent the checker does not track and the second is another directory's own gate:
+
+  * the cited range lies inside the file and is not blank;
+  * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,
+    and at least one of those spans appears in the cited range.
+
+The second rule is matched against the code portion of the cited lines, so a citation that lands on
+a comment-only line cannot pass even when the comment repeats the quoted text: the construct a
+sentence names is code, and a comment above or beside it is not where it lives. The span match
+tolerates surrounding quotes, CJK brackets and runs of spaces, so an edit to the prose around a
+construct does not trip it. A clause with no code span at all also fails, because then the citation
+is not tied to anything the checker can resolve. Path-like spans (``foo.mm:12``) and short spans with
+no letter or digit are skipped: they name another file or carry no construct.
+
 The workflow size is measured from the parsed YAML and only reported; nothing is asserted against it.
 
 Usage:
   scripts/check-workflow-anchors.py
   scripts/check-workflow-anchors.py --workflow .github/workflows/build-webkit.yml
 
-  # exit 0: every cited construct resolves and every section is free of moving numbers
-  # exit 1: a construct is gone or ambiguous, a section stopped citing it, or a section quotes a
-  #         line number, a step position or a total
+  # exit 0: every cited construct resolves, every citation lands on the code it quotes, and every
+  #         section is free of moving numbers
+  # exit 1: a construct is gone or ambiguous, a section stopped citing it, a section quotes a line
+  #         number, a step position or a total, or a citation points at a line that no longer holds
+  #         the quoted construct
 """
 from __future__ import annotations
 
@@ -464,6 +484,23 @@ POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 LINE_TOKEN = re.compile(r":\d+(?:-\d+)?(?![\d])")
 
+# A full-path citation of the workflow carries a line or a range. A bare ``:NNN`` needs an
+# antecedent, so only this form is resolved against the file.
+DOC_CITATION = re.compile(r"\.github/workflows/build-webkit\.yml:(\d+)(?:-(\d+))?")
+
+# A code span is one backticked phrase; the sentence around a citation is split at Chinese clause
+# endings, so a citation is checked against the clause that carries it and not the whole paragraph.
+SPAN = re.compile(r"`([^`\n]+)`")
+SENTENCE_END = re.compile(r"[。！？；]")
+
+# A span that ends in ``:NNN`` names a line in another file, and a span naming the workflow itself
+# names the file rather than a construct, so neither is looked up in the cited range.
+PATH_LINE = re.compile(r"^[\w./-]*:\d+(?:-\d+)?$")
+
+# Quotes and CJK brackets a document may wrap around a span. They are stripped before matching, so
+# punctuation added around a construct does not change the answer.
+SPAN_WRAPPERS = "\"'“”‘’「」『』"
+
 # The title the line scanner gives a step that opens with neither ``name`` nor ``uses``. It cannot
 # collide with a registered title, because ``check_step`` compares titles exactly.
 UNNAMED_STEP = "(unnamed step)"
@@ -477,6 +514,18 @@ def read_documents(repo_root: Path) -> dict[str, list[str]]:
             raise SystemExit(f"Error: {path} not found")
         texts[doc] = path.read_text(encoding="utf-8").splitlines()
     return texts
+
+
+def read_citation_documents(repo_root: Path) -> dict[str, list[str]]:
+    """Every markdown document under docs/, keyed by its repo-relative path.
+
+    The citation scan covers the whole directory rather than the eleven registered documents, because
+    a stale number in any of them is equally wrong and none of them is under the section scans.
+    """
+    documents: dict[str, list[str]] = {}
+    for path in sorted((repo_root / "docs").glob("*.md")):
+        documents[str(path.relative_to(repo_root))] = path.read_text(encoding="utf-8").splitlines()
+    return documents
 
 
 def section_bounds(lines: list[str], heading: str) -> tuple[int, int] | None:
@@ -716,6 +765,66 @@ def check_line_tokens(texts: dict[str, list[str]]) -> list[str]:
     return failures
 
 
+def sentence_bounds(line: str, offset: int) -> tuple[int, int]:
+    """The clause of ``line`` that covers ``offset``, split at Chinese clause endings."""
+    start = 0
+    for match in SENTENCE_END.finditer(line):
+        if offset < match.end():
+            return start, match.end()
+        start = match.end()
+    return start, len(line)
+
+
+def code_spans(sentence: str) -> list[str]:
+    """The backticked spans of a sentence that can be looked up in a workflow line.
+
+    A span with no letter or digit carries no construct (``*``, a lone brace), and a span that is a
+    path with a line suffix names another file, so both are dropped. Quotes and brackets wrapping a
+    span are stripped and runs of spaces are collapsed, so the match does not depend on punctuation.
+    """
+    spans: list[str] = []
+    for match in SPAN.finditer(sentence):
+        span = match.group(1).strip(" " + SPAN_WRAPPERS)
+        if re.search(r"[A-Za-z0-9]", span) is None or PATH_LINE.match(span):
+            continue
+        spans.append(re.sub(r"\s+", " ", span))
+    return spans
+
+
+def check_citations(documents: dict[str, list[str]], workflow: list[str]) -> list[str]:
+    """Reject a citation that lands on a blank line, past the end, or off the code it quotes.
+
+    The rest of a document may describe an earlier tip, so a number there is not rejected outright.
+    Instead the cited range must hold the code the citing clause names: a range that no longer covers
+    its construct fails here, which is what a stale number does after a gate moves the lines below it.
+    """
+    failures: list[str] = []
+    for doc, lines in documents.items():
+        for number, line in enumerate(lines, 1):
+            for match in DOC_CITATION.finditer(line):
+                first = int(match.group(1))
+                last = int(match.group(2) or first)
+                where = f"{doc}:{number} cites {match.group(0)}"
+                if first < 1 or last > len(workflow):
+                    failures.append(
+                        f"{where}; the workflow has {len(workflow)} lines, so the range is out of bounds"
+                    )
+                    continue
+                cited = workflow[first - 1 : last]
+                if any(not cited_line.strip() for cited_line in cited):
+                    failures.append(f"{where}; at least one line in the range is blank")
+                    continue
+                body = re.sub(r"\s+", " ", "\n".join(code_of(cited_line) for cited_line in cited))
+                start, end = sentence_bounds(line, match.start())
+                spans = code_spans(line[start:end])
+                if not spans or not any(span in body for span in spans):
+                    quoted = ", ".join(f"「{span}」" for span in spans) or "no code span"
+                    failures.append(
+                        f"{where}; the cited line does not hold the code the sentence quotes ({quoted})"
+                    )
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Check that the workflow constructs the registration documents cite still exist."
@@ -763,6 +872,7 @@ def main() -> int:
         ("in doc", check_line_tokens(texts)),
         ("count", check_counts(texts)),
         ("position", check_positions(texts)),
+        ("citation", check_citations(read_citation_documents(args.repo_root), workflow)),
     ):
         failures.extend(found)
         if not found:
@@ -771,6 +881,7 @@ def main() -> int:
                     "in doc": "ok   no registration section quotes a workflow line number",
                     "count": "ok   no registration section quotes an absolute step or run-block total",
                     "position": "ok   no registration section quotes a step position",
+                    "citation": "ok   every workflow citation in docs/ lands on the code it quotes",
                 }[label]
             )
 
