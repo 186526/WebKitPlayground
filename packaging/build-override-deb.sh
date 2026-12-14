@@ -244,6 +244,14 @@ cp -a "$HERE/override/DEBIAN" "$STAGE/DEBIAN"
 # 的安装位置就是 /var/jb/var/...，这段前缀由打包这一步统一拼上。
 mkdir -p "$STAGE/var/jb"
 cp -a "$PAYLOAD/." "$STAGE/var/jb/"
+# Installed-Size 由载荷算出来，不再手写：把暂存载荷里每个普通文件的字节数相加，再整体向上取整
+# 到 KiB。公式只读文件大小，不读块数、目录自身大小和权限位，所以同一棵载荷在任何文件系统、任何
+# umask 下都得到同一个值。块数不能用：同一棵树 du -sk 在 tmpfs 上读 196 KiB、在 btrfs 上读
+# 216 KiB，写进 control 会让同一个检出在不同机器上打出不同的包。向上取整只做一次，逐文件取整会
+# 多算 5 KiB（178 对 173）。这一行排在 chmod 与 touch 之前，权限位与 mtime 由后面两步统一。
+INSTALLED_SIZE=$(find "$STAGE/var/jb" -type f -printf '%s\n' \
+  | awk '{sum += $1} END {print int((sum + 1023) / 1024)}')
+sed -i "s/^Installed-Size: .*/Installed-Size: $INSTALLED_SIZE/" "$STAGE/DEBIAN/control"
 # 维护脚本必须可执行；plist 与普通文件被 launchd 要求不能有组写位，
 # 否则 bootstrap 返回 122。仓库里的权限位可能带着 664，这里统一收紧。
 chmod 755 "$STAGE"/DEBIAN/postinst "$STAGE"/DEBIAN/prerm "$STAGE"/DEBIAN/postrm
@@ -320,13 +328,27 @@ case $mode in
 esac
 say "包的权限位符合 launchd 与入口脚本要求"
 
-say "== 9. 校验 Depends 字面量 =="
+say "== 9. 校验 Depends 字面量与 Installed-Size =="
 depends=$(dpkg-deb -f "$DEB" Depends)
 case "$depends" in
   *"net.sunoaki.custom-webkit | com.82flex.custom-webkit"*) ;;
   *) die "Depends 缺少备选依赖：$depends" ;;
 esac
 say "Depends: $depends"
+# Installed-Size 两边都要对：暂存的 control（dpkg-deb 逐字节收进 control.tar.gz 的那份）必须
+# 等于暂存载荷算出来的值，也必须等于仓库里 packaging/override/DEBIAN/control 声明的那一行。
+# 这里不调 dpkg-deb -f 读回：scripts/test-build-override-deb-temp.py 用替身顶替 dpkg-deb，
+# 替身对任何 -f 都只回 Depends 那一行，读回会把每个构建都判成失败。读真实 deb 的字段由
+# scripts/test-build-override-deb-installed-size.py 覆盖，那一次构建用的是宿主真正的 dpkg-deb。
+installed_size=$(sed -n 's/^Installed-Size: //p' "$STAGE/DEBIAN/control")
+computed_size=$(find "$STAGE/var/jb" -type f -printf '%s\n' \
+  | awk '{sum += $1} END {print int((sum + 1023) / 1024)}')
+declared_size=$(sed -n 's/^Installed-Size: //p' "$HERE/override/DEBIAN/control")
+[ "$installed_size" = "$computed_size" ] \
+  || die "包里的 Installed-Size 是 $installed_size，暂存载荷算出来是 $computed_size KiB"
+[ "$installed_size" = "$declared_size" ] \
+  || die "包里的 Installed-Size 是 $installed_size，packaging/override/DEBIAN/control 声明的是 $declared_size"
+say "Installed-Size: $installed_size（暂存载荷算出 $computed_size）"
 
 say "== 10. 脱敏检查 =="
 # 退出码 1 是有命中，2 是检查本身没跑起来（根路径不存在或一个文件也没扫到）。两者都停

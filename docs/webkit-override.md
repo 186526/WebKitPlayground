@@ -106,7 +106,7 @@ find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
 省掉这一行的后果可以直接量出来。在 `SOURCE_DATE_EPOCH=1600000000` 下，把 `override_merge.py` 的 mtime 改成 `2020-01-01` 再构建，包从 40090 变成 40100 字节，`cmp -l` 差 5684 字节，`data.tar` 里这一条的 mtime 就是 `2020-01-01`；把同一个文件改成 2030 年则被压回该时间，包仍是 40090 字节。差异只有更旧这一侧会漏出来。
 
-目录权限也要固定。`mktemp -d` 与 `cp -a` 让暂存树继承构建时的 umask，而上面那几条 `chmod` 只处理 `-type f`，目录条目的权限因此跟着 umask 走。在 `SOURCE_DATE_EPOCH=1600000000` 下实测：加上下面这一行之前，umask 022、077、002、027 各给一个包，分别是 40104、40098、40098、40100 字节；逐条比对 022 与 002 这两个包，有 3 个目录条目的权限位不同——`./var`、`./var/jb/Library/PreferenceBundles/` 及其下的 `WebKitOverridePrefs.bundle/`，022 下都是 `drwxr-xr-x`，002 下都是 `drwxrwxr-x`。加上之后四种 umask 都是 40090 字节、同一个 sha256（`6f876be066ff4318…`），14 个目录条目全是 `drwxr-xr-x`。这一行与 `scripts/package-webkit-device-deb.sh` 对设备包做的处理相同：
+目录权限也要固定。`mktemp -d` 与 `cp -a` 让暂存树继承构建时的 umask，而上面那几条 `chmod` 只处理 `-type f`，目录条目的权限因此跟着 umask 走。在 `SOURCE_DATE_EPOCH=1600000000` 下实测：加上下面这一行之前，umask 022、077、002、027 各给一个包，分别是 40104、40098、40098、40100 字节；逐条比对 022 与 002 这两个包，有 3 个目录条目的权限位不同——`./var`、`./var/jb/Library/PreferenceBundles/` 及其下的 `WebKitOverridePrefs.bundle/`，022 下都是 `drwxr-xr-x`，002 下都是 `drwxrwxr-x`。加上之后四种 umask 都是 40090 字节、同一个 sha256（`18dfb4c813c53c27…`），14 个目录条目全是 `drwxr-xr-x`。这一行与 `scripts/package-webkit-device-deb.sh` 对设备包做的处理相同：
 
 ```bash
 find "$STAGE" -type d -exec chmod 0755 {} +
@@ -114,9 +114,27 @@ find "$STAGE" -type d -exec chmod 0755 {} +
 
 它同时把归档根条目 `./` 从 `mktemp -d` 的 `0700` 改成 `0755`。
 
-固定时间、目录权限与 mtime 三项都到位后，同一个检出连续两次构建给出同一个 40090 字节的包（`SOURCE_DATE_EPOCH=1600000000` 时，sha256 `6f876be066ff4318…`），改动一个载荷文件的 mtime（向旧或向新）或改变构建的 umask 都不改变它。按默认时间出包时 epoch 取提交时间，包大小随提交变化；在提交 `c95b920` 上、以它自己的提交时间为 epoch（`1797246600`）测得 40114 字节。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
+固定时间、目录权限与 mtime 三项都到位后，同一个检出连续两次构建给出同一个 40090 字节的包（`SOURCE_DATE_EPOCH=1600000000` 时，sha256 `18dfb4c813c53c27…`），改动一个载荷文件的 mtime（向旧或向新）或改变构建的 umask 都不改变它。按默认时间出包时 epoch 取提交时间，包大小随提交变化；在提交 `c95b920` 上、以它自己的提交时间为 epoch（`1797246600`）测得 40114 字节。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
+
+### `Installed-Size` 是载荷字节数，不是块数
+
+`Installed-Size` 由构建脚本自己算出来写进暂存的 control，不再手写。公式是「暂存载荷里每个普通文件的字节数相加，整体向上取整到 KiB 一次」，当前载荷 176640 字节，所以字段是 `173`。向上取整只做一次：逐文件取整再加会多算 5 KiB，得到 178。
+
+这个字段不能用 `du -sk` 填。块数是文件系统的属性，不是载荷的属性：同一棵暂存树在 tmpfs 上 `du -sk` 读 196 KiB，在 btrfs 上读 216 KiB，差的 20 KiB 正好是五条框架符号链接（每条在 tmpfs 上占 0 块，在 btrfs 上占 8 块，合 4 KiB）。用块数填这个字段，同一个检出在不同机器上就会打出 control 文件不同的包，与上一节的逐字节可复现直接冲突。载荷只读文件大小的算法与权限位无关，所以上面三种 umask 给出同一个字段，也仍然给出同一个 sha256。`scripts/package-webkit-device-deb.sh` 对设备包用的是 `du -sk`，那个包不要求跨主机逐字节相同，两者的取法不同。
+
+构建第 9 步把三处对起来：暂存 control 里的字段、按上面的公式从暂存载荷重算的值、以及 `packaging/override/DEBIAN/control` 里声明的那一行。三处必须相等，否则构建以非零退出，失败信息同时写出包里的数字和算出来的数字（例如 `包里的 Installed-Size 是 260，暂存载荷算出来是 173 KiB`）与声明值。仓库里那一行因此不是第二份要手工同步的数据，它被这条读回钉住：改了载荷就要一并改它，否则构建不过。
 
 核对方法：
+
+```bash
+dpkg-deb -f artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb Installed-Size   # 173
+dpkg-deb -x artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb /tmp/is && \
+  find /tmp/is -type f -printf '%s\n' | awk '{s += $1} END {print int((s + 1023) / 1024)}'  # 173
+```
+
+`scripts/test-build-override-deb-installed-size.py` 钉住六种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、三种 umask 同一个字段与同一个 sha256、以及脚本里计算与读回的位置和形态。
+
+核对两次构建是否逐字节相同：
 
 ```bash
 bash packaging/build-override-deb.sh --out /tmp/a
@@ -124,7 +142,7 @@ bash packaging/build-override-deb.sh --out /tmp/b
 sha256sum /tmp/a/*.deb /tmp/b/*.deb   # 两行相同
 ```
 
-要钉到别的时刻就显式给值：`SOURCE_DATE_EPOCH=1600000000 bash packaging/build-override-deb.sh --out /tmp/c`。这个值必须是秒数，其它内容会让构建在第 7 步报错退出。`scripts/test-build-override-deb-reproducible.py` 覆盖固定时间下的两次构建、更旧 mtime、更新 mtime、三种 umask、脚本结构（目录权限、导出与 `touch -h` 都在 `dpkg-deb` 之前）以及默认时间取提交时间这六种情况。
+要钉到别的时刻就显式给值：`SOURCE_DATE_EPOCH=1600000000 bash packaging/build-override-deb.sh --out /tmp/c`。这个值必须是秒数，其它内容会让构建在第 7 步报错退出。`scripts/test-build-override-deb-reproducible.py` 覆盖固定时间下的两次构建、更旧 mtime、更新 mtime、三种 umask、脚本结构（目录权限、导出与 `touch -h` 都在 `dpkg-deb` 之前）以及默认时间取提交时间这六种情况。`scripts/test-build-override-deb-installed-size.py` 覆盖 `Installed-Size` 的两侧：陈旧声明让构建失败、按载荷字节算出的值通过。
 
 ## 排障
 
@@ -187,7 +205,7 @@ sudo launchctl print system | sed -n '/environment = {/,/}/p'
 
 | 文件 | 作用 |
 | --- | --- |
-| `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与脱敏检查（覆盖 `packaging/`、`pages/`、`scripts/`、`docs/` 四个树，见 [`scan-secrets-gate.md`](scan-secrets-gate.md)）；第 7 步用固定的 `SOURCE_DATE_EPOCH` 出包，见上文「同一个源码树打出同一个包」 |
+| `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与 `Installed-Size` 读回、脱敏检查（覆盖 `packaging/`、`pages/`、`scripts/`、`docs/` 四个树，见 [`scan-secrets-gate.md`](scan-secrets-gate.md)）；第 7 步用固定的 `SOURCE_DATE_EPOCH` 出包并按载荷字节数写入 `Installed-Size`，见上文「同一个源码树打出同一个包」 |
 | `packaging/test-override-deb.sh` | 隔离根里的入口 × action 回归，八个案例（0、1、2、3、3b、4、5、6），删掉 `SIM_ROOT` 之前先用 `packaging/sim-root-guard.sh` 拒绝 `/`、`//`、`$HOME`、仓库根这类取值；`HERE` 取 `pwd -P`，所以检出目录经符号链接拼写时默认 `SIM_ROOT` 仍能跑；`.github/workflows/override-deb-test.yml` 在 `ubuntu-latest` 上随每次推送到 `main` 先出包再跑它，非零退出码让任务失败，它不需要 macOS 与设备 |
 | `packaging/sim-root-guard.sh` | 被套件 source 的 `SIM_ROOT` 判据，只用 bash 内建：拒绝空值、相对路径、本身是符号链接的取值（含 `/lib/` 这种带尾斜杠的写法，`rm -rf` 会顺着它清空链接目标）、`..` 落在符号链接之后的取值（`/lib/../lib` 经 `lib -> usr/lib` 清空 `/usr/lib`，字面折叠却读成 `/lib`）、规范化后是根目录的路径、单层目录、仓库根与 `$HOME`，`scripts/test-sim-root-guard.py` 逐项钉住接受与拒绝两侧 |
 | `packaging/override/payload/usr/libexec/sunoaki/override_merge.py` | 规则唯一实现：默认值、生效名单、写 `basebin`、写 Polyfills 键 |
