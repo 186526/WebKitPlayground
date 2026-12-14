@@ -86,6 +86,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# The first file operation below is rm -rf "$sim_root", so the value is settled
+# before it. The rules and their wording live in the repository guard the deb
+# suite uses, so both callers refuse the same shapes and neither keeps a copy.
+# shellcheck source=../../packaging/sim-root-guard.sh
+. "$here/../../packaging/sim-root-guard.sh"
+require_safe_sim_root "$sim_root" || exit 1
+
 [ -f "$deb" ] || { echo "missing package: $deb" >&2; exit 1; }
 command -v dpkg >/dev/null || { echo "missing tool: dpkg" >&2; exit 1; }
 deb="$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb")"
