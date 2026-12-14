@@ -21,11 +21,11 @@ The cases:
   `case_symlink_refusals` is the round-3 defect.  GNU coreutils 9.12 keeps the link and the target's
   contents for `rm -rf lib`, but `rm -rf lib/` and `rm -rf lib//` against a `lib -> usr/lib` link
   return 0 and empty the target.  A scratch tree is built in a temp directory, so the case does not
-  depend on the host's /lib: every spelling that names the link — `lib`, `lib/`, `lib//`, `lib/.`,
-  `lib/./`, and the same through `..` — must exit 1, and so must a temp-built link pointing at a
-  two-component directory that the guard would otherwise accept.  The trailing-slash spellings are
-  what pin the order: the symlink test has to run after the slashes are stripped, because `-L` on
-  `lib/` resolves through the slash and answers "not a link".
+  depend on the host's /lib: every spelling that names the link — `lib`, `lib/`, `lib//`, `lib///` —
+  must exit 1, and so must a temp-built link pointing at a two-component directory that the guard
+  would otherwise accept.  The trailing-slash spellings are what pin the order: the symlink test
+  has to run after the slashes are stripped, because `-L` on `lib/` resolves through the slash and
+  answers "not a link".  Spellings that walk *through* the link are `case_dotdot_after_symlink`.
 
   `case_single_component_rule` replaces a hard pin on `/tmp`: a host whose /tmp is a symlink or whose
   single-component directory resolves to two components would make that pin meaningless, so the case
@@ -39,8 +39,18 @@ The cases:
   all pinned through the host's own shapes.
 
   `case_acceptances` requires exit 0 and empty stderr for the suite's own default
-  (`<packaging>/../../.tmp/override-sim`), for `/tmp/<name>/sim`, and for the same path typed with a
-  trailing slash or an inner `..`.  These are the values the suite must keep working with.
+  (`<packaging>/../../.tmp/override-sim`), for `/tmp/<name>/sim`, for the same path typed with a
+  trailing slash or an inner `..`, for a worktree path walked back out with two `..` components,
+  and for `/usr/lib`.  These are the values the suite must keep working with.  `/usr/lib` is two
+  components deep, so the depth rule lets it through: pinned so the `..`-after-link rule cannot
+  widen into a refusal of everything under `/usr`.
+
+  `case_dotdot_after_symlink` is the round-4 defect.  `rm -rf <root>/lib/../lib`, with
+  `<root>/lib -> usr/lib`, returns 0 and empties `usr/lib` while leaving the link in place; the
+  literal fold reads `<root>/lib`, the kernel reads `<root>/usr/lib`.  A scratch tree is built so
+  the case does not depend on the host's /lib, both spellings must exit 1 with a message naming
+  both readings, and the real `rm -rf` runs once on a throwaway copy so the case carries proof of
+  what the refusal prevents.
 
   `case_file_component` requires exit 0 and empty stderr for an accepted value that walks through a
   regular file and back out with `..`: the helper's `cd` fails there by design, and its diagnostic
@@ -284,6 +294,14 @@ def case_acceptances() -> None:
     expect_accepted(str(DEFAULT_SIM_ROOT) + "/", "the default path with a trailing slash")
     expect_accepted(str(REPO / ".tmp" / ".." / ".tmp" / "override-sim"),
                     "the default path with an inner ..")
+    # An inner `..` that crosses no link stays accepted, which is what the `..`-after-link rule
+    # must not break: the round-4 request lists this spelling as a must-accept.
+    expect_accepted(str(REPO / ".tower" / "worktrees" / "wt-151" / ".." / ".."
+                        / ".tmp" / "override-sim"),
+                    "a worktree path walked back out with two .. components")
+    # /usr/lib is two components deep, so the depth rule deliberately lets it through; the
+    # `..`-after-link rule must not quietly widen into "refuse everything under /usr".
+    expect_accepted("/usr/lib", "/usr/lib (the depth contract allows two components)")
 
 
 def case_home_is_the_shell_home() -> None:
@@ -366,6 +384,70 @@ def case_link_to_root() -> None:
         check(label, not problems, "\n".join(problems))
 
 
+def case_dotdot_after_symlink() -> None:
+    """A `..` right after a symlink is refused even when the result looks harmless.
+
+    This is the round-4 defect.  With `<root>/usr/lib` holding files and `<root>/lib` a link to
+    `usr/lib`, GNU coreutils 9.12 gives:
+
+      rm -rf <root>/lib        -> rc 0, target keeps its files, link removed
+      rm -rf <root>/lib/       -> rc 0, target emptied
+      rm -rf <root>/lib/../lib -> rc 0, target EMPTIED (measured: 2 files -> 0), link still
+                                  present; folding the value literally reads `<root>/lib`, which is
+                                  the link, not the directory that lost its files
+
+    The stripped value is not a link, and its physical path is two components deep, so neither the
+    symlink rule nor the depth rule fires: the value needs its own comparison, taken at the `..`.
+    Both spellings are refused, and the refusal has to name the two readings, because an operator
+    reading the log needs to see where the kernel would have landed.
+    """
+    label = "a `..` that crosses a symlink is refused with both readings"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-dotdot-") as work:
+        root = Path(work)
+        scratch_link(root)
+        (root / "usr" / "lib" / "f1").write_text("1\n", encoding="utf-8")
+        (root / "usr" / "lib" / "f2").write_text("2\n", encoding="utf-8")
+        problems = []
+        for value in (str(root / "lib" / ".." / "lib"), str(root / "lib" / ".." / "lib") + "/"):
+            result = run_guard(value)
+            if result.returncode != 1:
+                problems.append(f"{value} exited {result.returncode}, expected 1: "
+                                f"{result.stdout}{result.stderr}")
+                continue
+            if value not in result.stderr:
+                problems.append(f"{value}: the refusal does not quote the typed value: "
+                                f"{result.stderr!r}")
+            # The two readings, as the report spells them: where the kernel would have landed and
+            # where the literal fold points.
+            for reading in (root / "usr" / "lib", root / "lib"):
+                if f"reaches '{reading}'" not in result.stderr:
+                    problems.append(f"{value}: the refusal does not name the reading {reading}: "
+                                    f"{result.stderr!r}")
+            if "a .. component after a symlink" not in result.stderr:
+                problems.append(f"{value}: the refusal is not the `..`-after-link one: "
+                                f"{result.stderr!r}")
+
+        # The delete that motivates the case, on a throwaway copy so the layout above stays
+        # intact: the spelling really does empty the link target.
+        doomed = root / "doomed"
+        (doomed / "usr" / "lib").mkdir(parents=True)
+        (doomed / "usr" / "lib" / "f1").write_text("1\n", encoding="utf-8")
+        (doomed / "usr" / "lib" / "f2").write_text("2\n", encoding="utf-8")
+        (doomed / "lib").symlink_to(Path("usr") / "lib")
+        deleted = subprocess.run(["rm", "-rf", str(doomed / "lib" / ".." / "lib")],
+                                 capture_output=True, text=True)
+        if deleted.returncode != 0:
+            problems.append(f"rm -rf on the throwaway copy exited {deleted.returncode}: "
+                            f"{deleted.stderr}")
+        if (doomed / "usr" / "lib" / "f1").exists() or (doomed / "usr" / "lib" / "f2").exists():
+            problems.append("rm -rf left the link target's files in place, so the case no longer "
+                            "records the defect it exists for")
+        if not (doomed / "lib").is_symlink():
+            problems.append("rm -rf removed the link itself, which is not the measured behaviour "
+                            "this case documents")
+        check(label, not problems, "\n".join(problems))
+
+
 def case_deeplink_dotdot() -> None:
     """A symlink whose target sits deeper than the link, followed by `..`, reaches elsewhere.
 
@@ -374,14 +456,17 @@ def case_deeplink_dotdot() -> None:
     while the kernel landed in `$work/home/sub`.  The fix resolves as the kernel does, `..`
     included, so the compared path is the one `rm -rf` acts on.
 
-    The four shapes the review asked for, each in its own temporary tree:
+    The shapes the review asked for, each in its own temporary tree:
 
       `deeplink/../../../home/sub` — a directory inside $HOME -> exit 1;
       `deeplink/../../../repo` — a symlink to this checkout's parent -> exit 1;
-      `deeplink/../../../outside/deep/sub` — outside both -> exit 0, and an `rm -rf` on it
-        deletes only that directory, which is the control that keeps the fix from refusing
-        every path holding `..`;
-      `outside/./../outside/deep/sub` — no symlink at all -> exit 0.
+      `deeplink/../../../outside/deep/sub` — outside both -> exit 1 since round 4, which refuses
+        every `..` that crosses a link regardless of where it lands (the round-3 version of this
+        case accepted it; that acceptance is superseded by the `..`-after-link rule);
+      `outside/./../outside/deep/sub` — no symlink at all -> exit 0, and an `rm -rf` on it deletes
+        only that directory.  This is the control that keeps the fix from refusing every path
+        holding `..`; it moved from the `deeplink` shape to the plain one because no `..` there
+        crosses a link.
     """
     label = "a symlink deeper than its `..` is judged by the path the kernel reaches"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-deeplink-") as work:
@@ -397,7 +482,6 @@ def case_deeplink_dotdot() -> None:
         onto_repo = str(root / "deeplink" / ".." / ".." / ".." / "repo")
         outside = str(root / "deeplink" / ".." / ".." / ".." / "outside" / "deep" / "sub")
         plain = str(root / "outside" / "." / ".." / "outside" / "deep" / "sub")
-
         problems = []
         refused_home = run_guard(into_home, home=str(root / "home"))
         if refused_home.returncode != 1:
@@ -407,16 +491,20 @@ def case_deeplink_dotdot() -> None:
         if refused_repo.returncode != 1:
             problems.append(f"the repo landing exited {refused_repo.returncode}, expected 1: "
                             f"{refused_repo.stdout}{refused_repo.stderr}")
-        accepted_outside = run_guard(outside, home=str(root / "home"))
-        if accepted_outside.returncode != 0:
-            problems.append(f"the outside landing exited {accepted_outside.returncode}, "
-                            f"expected 0: {accepted_outside.stdout}{accepted_outside.stderr}")
+        refused_outside = run_guard(outside, home=str(root / "home"))
+        if refused_outside.returncode != 1:
+            problems.append(f"the outside landing exited {refused_outside.returncode}, "
+                            f"expected 1: the `..` crosses the deeplink: "
+                            f"{refused_outside.stdout}{refused_outside.stderr}")
+        elif "a .. component after a symlink" not in refused_outside.stderr:
+            problems.append(f"the outside landing was refused by another rule: "
+                            f"{refused_outside.stderr!r}")
+        # The control only means something if the accepted path is the one that disappears.
         accepted_plain = run_guard(plain, home=str(root / "home"))
+        deleted = subprocess.run(["rm", "-rf", plain], capture_output=True, text=True)
         if accepted_plain.returncode != 0:
             problems.append(f"the plain `..` path exited {accepted_plain.returncode}, "
                             f"expected 0: {accepted_plain.stdout}{accepted_plain.stderr}")
-        # The control only means something if the accepted path is the one that disappears.
-        deleted = subprocess.run(["rm", "-rf", outside], capture_output=True, text=True)
         if deleted.returncode != 0:
             problems.append(f"rm -rf on the accepted path exited {deleted.returncode}: "
                             f"{deleted.stderr}")
@@ -539,6 +627,7 @@ def main() -> int:
     case_single_component_rule()
     case_host_shape()
     case_acceptances()
+    case_dotdot_after_symlink()
     case_file_component()
     case_home_is_the_shell_home()
     case_symlinked_spellings()

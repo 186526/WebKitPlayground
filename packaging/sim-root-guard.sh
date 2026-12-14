@@ -15,17 +15,29 @@
 # 给出的位置不同（链接指向更深的位置时尤其明显），判据放行的那一刻，rm -rf
 # 删的是另一个目录。
 #
-# 判据拒绝任何本身是符号链接的取值，因为 packaging/test-override-deb.sh:46 的
-# `rm -rf "$SIM_ROOT"` 遇到带尾斜杠的写法会把链接目标整棵树清空：GNU coreutils
-# 9.12 实测 `rm -rf lib` 只删链接、目标内容原样保留，`rm -rf lib/` 与
-# `rm -rf lib//` 却返回 0 并删掉目标里的每个文件。Linux 的 /bin、/lib、/lib64、
-# /sbin 都指向 /usr/*，所以只按解析结果判断会让 `SIM_ROOT=/lib/` 清空 /usr/lib。
-# 拒绝信息沿用 scripts/uninstall-webkit-override.sh 与
-# scripts/install-webkit-override.sh 里同一句 "is a symlink; refusing to follow it"。
+# 判据拒绝两类会顺着链接删到别处的写法：取值本身是符号链接，以及取值里有一个
+# `..` 落在符号链接之后。
 #
-# 拒绝：空值、相对路径、本身是符号链接（含尾斜杠写法）、物理路径是根目录
-# （/、//、/tmp/..、指向 / 的链接）、物理路径只有一层目录（/tmp、/home）、
-# 仓库根与 $HOME 本身及其上级目录、以及只有靠符号链接才落进 $HOME 的写法。
+# 第一类是链接本身。packaging/test-override-deb.sh:46 的 `rm -rf "$SIM_ROOT"`
+# 遇到带尾斜杠的写法会把链接目标整棵树清空：GNU coreutils 9.12 实测
+# `rm -rf lib` 只删链接、目标内容原样保留，`rm -rf lib/` 与 `rm -rf lib//`
+# 却返回 0 并删掉目标里的每个文件。Linux 的 /bin、/lib、/lib64、/sbin 都指向
+# /usr/*，所以只按解析结果判断会让 `SIM_ROOT=/lib/` 清空 /usr/lib。拒绝信息沿用
+# scripts/uninstall-webkit-override.sh 与 scripts/install-webkit-override.sh 里
+# 同一句 "is a symlink; refusing to follow it"。
+#
+# 第二类是链接之后的 `..`。同一个 rm 对 `lib/../lib`（`lib -> usr/lib`）返回 0
+# 并清空 usr/lib，链接本身还在：字面折叠把它读成 `/lib`，内核先跟随链接再退一段，
+# 读成 `/usr/lib`，两者是不同的目录。`/lib/../lib` 恰好不触发上面两条规则——它
+# 本身不是链接，解析结果 /usr/lib 也是两层——所以这条需要单独的比较。
+# sim_root_crossing 对同一段前缀同时走字面与物理两遍，每处理一个 `..` 比较两边
+# 回退到的位置，不同就拒绝。只在 `..` 处比较而不是比较整个取值：macOS 上 /tmp
+# 指向 private/tmp，整值比较会把默认值也拒掉。
+#
+# 拒绝：空值、相对路径、本身是符号链接（含尾斜杠写法）、`..` 落在链接之后、
+# 物理路径是根目录（/、//、/tmp/..、指向 / 的链接）、物理路径只有一层目录
+# （/tmp、/home）、仓库根与 $HOME 本身及其上级目录、以及只有靠符号链接才落进
+# $HOME 的写法。
 # 接受：$HERE/../../.tmp/override-sim 这个默认值、/tmp/<x>/sim 这类至少两层、
 # 且物理上不落在仓库根或 $HOME 的「本身或上级」的绝对路径。
 #
@@ -61,19 +73,89 @@ sim_root_strip_slashes() {
   printf '%s\n' "$value"
 }
 
+# 路径的父目录；根目录的父目录仍是根。
+sim_root_parent() {
+  local parent=${1%/*}
+  if [ -z "$parent" ]; then
+    printf '/\n'
+  elif [ "${parent#/}" != "$parent" ]; then
+    printf '%s\n' "$parent"
+  else
+    printf '/%s\n' "$parent"
+  fi
+}
+
+# 把组件拼到当前位置上。当前位置是根时直接拼成 /<组件>，否则拼成
+# <当前位置>/<组件>：只拼一次斜杠，避免 / + /tmp 得到 //tmp 这种与 pwd -P
+# 的写法不一致的结果。
+sim_root_child() {
+  if [ "$1" = "/" ]; then
+    printf '/%s\n' "$2"
+  else
+    printf '%s/%s\n' "$1" "$2"
+  fi
+}
+
+# 让内核解析一个已经拼好的路径：存在（含悬空链接）就 `cd ... && pwd -P`，
+# 不存在或 `cd` 失败（悬空链接、链接环、路径经过普通文件）都原样返回。
+#
+# `cd` 放在 if 里，失败不会触发 `set -e`；它的报错信息也在这里丢掉，判据放行时
+# stderr 必须是空的。
+sim_root_follow() {
+  local path=$1 resolved
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    if resolved=$(cd "$path" 2>/dev/null && pwd -P); then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+  fi
+  printf '%s\n' "$path"
+}
+
 # 内核会走到的物理路径。
 #
 # 按 `/` 切段逐段前进：`.` 与空段跳过，`..` 把当前物理路径回退一段，其余组件
-# 先与当前路径拼接，存在（含悬空链接）就 `cd ... && pwd -P` 让内核跟随链接，
-# 不存在就保留字面拼接。`..` 的每次回退都作用在已经解析过的路径上，所以和内核
-# 在同一位置取父目录。
+# 先拼到当前位置上再交给内核解析，所以链接在这里就被跟随。`..` 的每次回退都作用
+# 在已经解析过的路径上，和内核在同一位置取父目录。
 #
 # 只看 `${rest%%/*}` 与 `${rest#*/}` 两种截取，不做单词切分，值里带 `*` 或
-# 空格时不会被宿主的目录或词法规则改写。命令替换放在 if 里，`cd` 失败
-# （悬空链接、链接环、路径经过普通文件）不会触发 `set -e`；`cd` 的报错信息
-# 也在这里丢掉，判据放行时 stderr 必须是空的。
+# 空格时不会被宿主的目录或词法规则改写。
 sim_root_physical() {
-  local rest=$1 component current=/ next resolved
+  local rest=$1 component current=/
+
+  while [ "${rest#/}" != "$rest" ]; do
+    rest=${rest#/}
+  done
+
+  while [ -n "$rest" ]; do
+    case $rest in
+      */*) component=${rest%%/*}; rest=${rest#*/} ;;
+      *) component=$rest; rest= ;;
+    esac
+    case $component in
+      ''|.) ;;
+      ..) current=$(sim_root_parent "$current") ;;
+      *) current=$(sim_root_follow "$(sim_root_child "$current" "$component")") ;;
+    esac
+  done
+
+  printf '%s\n' "$current"
+}
+
+# 有没有一个 `..` 落在符号链接后面。
+#
+# 同一段前缀走两遍：lexical 只做字面拼接与回退，physical 每步都跟随链接。每次
+# 处理到 `..` 就回退两个游标并比较，不同说明内核从调用方没写过的目录里退出来，
+# 而 rm -rf 删的是内核那一条。
+#
+# 只在这里比较、不比较整个取值：macOS 上 /tmp 指向 private/tmp，整值比较会把
+# 套件的默认值也拒掉；这条规则只该在 `..` 真的跨过链接时才开口。
+#
+# 有跨越时打印 `<字面>|<物理>` 并返回 0，没有则返回 1 且不打印。打印的是两条
+# 读数各自走完整段之后的落点，也就是 `rm -rf` 会删掉的两棵子树：`/lib/../lib`
+# 打印 `/lib|/usr/lib`，一眼就能看出放行它等于删掉 /usr/lib。
+sim_root_crossing() {
+  local rest=$1 component lexical=/ physical=/ crossed=1
 
   while [ "${rest#/}" != "$rest" ]; do
     rest=${rest#/}
@@ -87,35 +169,24 @@ sim_root_physical() {
     case $component in
       ''|.) ;;
       ..)
-        current=${current%/*}
-        if [ -z "$current" ]; then
-          current=/
-        elif [ "${current#/}" != "$current" ]; then
-          current=/${current#/}
+        lexical=$(sim_root_parent "$lexical")
+        physical=$(sim_root_parent "$physical")
+        if [ "$lexical" != "$physical" ]; then
+          crossed=0
         fi
         ;;
       *)
-        # 当前位置是根时直接拼成 /<组件>，否则拼成 <当前位置>/<组件>：只拼一次
-        # 斜杠，避免 / + /tmp 得到 //tmp 这种与 pwd -P 的写法不一致的结果。
-        if [ "$current" = "/" ]; then
-          next=/$component
-        else
-          next=$current/$component
-        fi
-        if [ -e "$next" ] || [ -L "$next" ]; then
-          if resolved=$(cd "$next" 2>/dev/null && pwd -P); then
-            current=$resolved
-          else
-            current=$next
-          fi
-        else
-          current=$next
-        fi
+        lexical=$(sim_root_child "$lexical" "$component")
+        physical=$(sim_root_follow "$(sim_root_child "$physical" "$component")")
         ;;
     esac
   done
 
-  printf '%s\n' "$current"
+  if [ "$crossed" -eq 0 ]; then
+    printf '%s|%s\n' "$lexical" "$physical"
+    return 0
+  fi
+  return 1
 }
 
 # 字面规范化：丢掉空段与 `.`，`..` 按字面回退一段。只用于判断「是不是字面就
@@ -138,7 +209,7 @@ sim_root_lexical() {
 
 require_safe_sim_root() {
   local value=${1-}
-  local stripped physical typed repo_root home_root home_lexical
+  local stripped physical typed repo_root home_root home_lexical crossing
 
   if [ -z "$value" ]; then
     sim_root_reject "$value" "值为空" "$value"
@@ -156,6 +227,13 @@ require_safe_sim_root() {
 
   if [ -L "$stripped" ]; then
     sim_root_reject "$value" "is a symlink; refusing to follow it" "$stripped"
+    return 1
+  fi
+
+  if crossing=$(sim_root_crossing "$stripped"); then
+    sim_root_reject "$value" \
+      "a .. component after a symlink reaches '${crossing#*|}', but folding it literally reaches '${crossing%%|*}'" \
+      "$stripped"
     return 1
   fi
 
