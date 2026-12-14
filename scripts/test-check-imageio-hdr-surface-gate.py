@@ -88,8 +88,42 @@ OPEN_PLATFORM_HAVE = """\
 #endif
 """
 
+# The 18.3.1 shape: the two CGImageSource entry points carry 17.0 blocks, and neither the HDR
+# display surface nor CGImageGetContentHeadroom has one.
+SOURCES_ONLY = """\
+#pragma once
+
+#define WTF_PLATFORM_GUARD_AGAINST_INDIRECT_INCLUSION 1
+#define HAVE(x) (defined HAVE_##x && HAVE_##x)
+#define PLATFORM(x) (defined WTF_PLATFORM_##x && WTF_PLATFORM_##x)
+
+#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) \\
+    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) \\
+    || (PLATFORM(APPLETV) && __TV_OS_VERSION_MAX_ALLOWED >= 170000) \\
+    || (PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= 100000) \\
+    || PLATFORM(VISION)
+#define HAVE_CGIMAGESOURCE_DISABLE_HARDWARE_DECODING 1
+#define HAVE_CGIMAGESOURCE_ENABLE_RESTRICTED_DECODING 1
+#endif
+"""
+
 HEADER = "- (void)applyGainMap\n{\n"
 SITE = "    auto headroom = CGImageGetHDRGainMapHeadroom(metadata, nullptr);\n"
+
+# Every consumer file the checker lists except the one each case writes. The cases must keep all of
+# them present, because a listed file that is absent is now a finding rather than an empty scan.
+OTHER_CONSUMERS: tuple[str, ...] = (
+    "WebCore/PAL/pal/spi/cg/ImageIOSPI.h",
+    "WebCore/platform/graphics/cg/ImageDecoderCG.cpp",
+    "WebCore/platform/graphics/cg/GraphicsContextCG.cpp",
+    "WebCore/platform/graphics/cg/NativeImageCG.cpp",
+    "WebCore/platform/graphics/cg/ShareableBitmapCG.mm",
+    "WebKit/UIProcess/API/Cocoa/_WKThumbnailView.mm",
+    "WebKit/WebProcess/WebPage/WebPage.cpp",
+    "WebKit/WebProcess/cocoa/WebProcessCocoa.mm",
+)
+GAIN_MAP = "WebCore/platform/graphics/cocoa/ShareableGainMap.cpp"
+ALL_CONSUMERS: tuple[str, ...] = OTHER_CONSUMERS + (GAIN_MAP,)
 
 failures: list[str] = []
 
@@ -98,6 +132,10 @@ def write_tree(root: Path, platform_have: str, consumers: dict[str, str]) -> tup
     header = root / "Source/WTF/wtf/PlatformHave.h"
     header.parent.mkdir(parents=True)
     header.write_text(platform_have, encoding="utf-8")
+    for relative in OTHER_CONSUMERS:
+        path = root / "Source" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
     for relative, text in consumers.items():
         path = root / "Source" / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,9 +181,22 @@ def case(label: str, body: str, expected_status: int, expected: str | tuple[str,
     with tempfile.TemporaryDirectory(prefix="imageio-hdr-gate-test-") as directory:
         header, source_root = write_tree(
             Path(directory), platform_have,
-            {"WebCore/platform/graphics/cocoa/ShareableGainMap.cpp": body},
+            {GAIN_MAP: body},
         )
         check(label, run(header, source_root, *arguments), expected_status, expected, absent)
+
+
+def absent_case(label: str, removed: str | tuple[str, ...], expected_status: int,
+                expected: str | tuple[str, ...], absent_fragment: str | None = None,
+                platform_have: str = PLATFORM_HAVE, *arguments: str,
+                consumers: dict[str, str] | None = None) -> None:
+    """Run with listed consumer files removed from a tree whose header decides their guards."""
+    with tempfile.TemporaryDirectory(prefix="imageio-hdr-gate-test-") as directory:
+        written = {GAIN_MAP: HEADER + "}\n", **(consumers or {})}
+        header, source_root = write_tree(Path(directory), platform_have, written)
+        for relative in (removed,) if isinstance(removed, str) else removed:
+            (source_root / relative).unlink()
+        check(label, run(header, source_root, *arguments), expected_status, expected, absent_fragment)
 
 
 def main() -> int:
@@ -251,6 +302,63 @@ def main() -> int:
         )
         check("a header that names a macro without a #define fails closed",
               run(unreachable, source_root), 1, "no #define line was found")
+
+    # The excused absence: a header that keeps the two CGImageSource blocks and no HDR block is the
+    # 18.3.1 shape, so a gain-map file that is gone cannot leave a name unscanned. The run must say
+    # that file was not read instead of claiming every absent name sits behind a guard.
+    absent_case("an excused absence is a note, not a coverage claim", GAIN_MAP, 0,
+                [f"note: {GAIN_MAP} is not under", "so there is nothing to check there", "Result: PASS"],
+                "ok   every absent ImageIO name sits behind a guard that is off", SOURCES_ONLY)
+    absent_case("an excused absence still answers 3 for --needs-gate", GAIN_MAP, 3,
+                "not needed: only 8 of the 9 listed consumer files were read", None, SOURCES_ONLY, "--needs-gate")
+    # A listed consumer file that is gone while a guard its names need still has a block cannot be
+    # scanned, so the file being read is the difference between a clean run and an empty one.
+    absent_case("a listed consumer file that is gone is a finding", GAIN_MAP, 1,
+                [f"FAIL {GAIN_MAP}: not found under",
+                 "so its absent ImageIO names are not checked"],
+                "ok   every absent ImageIO name sits behind a guard that is off")
+    absent_case("a listed consumer file that is gone cannot be told for --needs-gate", GAIN_MAP, 1,
+                f"cannot tell: {GAIN_MAP} is not under", None, PLATFORM_HAVE, "--needs-gate")
+    absent_case("removing every listed consumer file names the absent scan",
+                ALL_CONSUMERS, 1, "FAIL no listed consumer file exists under",
+                "ok   every absent ImageIO name sits behind a guard that is off")
+    absent_case("a tree whose header defines no HDR block lets the gain map file be absent", GAIN_MAP, 0,
+                [f"note: {GAIN_MAP} is not under", "Result: PASS (skipped)"], None, no_macro)
+    absent_case("a tree whose header defines no HDR block answers 3 for --needs-gate", GAIN_MAP, 3,
+                "not needed: only 8 of the 9 listed consumer files were read", None, no_macro, "--needs-gate")
+
+    # The file-local excuse. This header defines the two CGImageSource blocks and no HDR block, and
+    # ImageDecoderCG.cpp carries only HDR-guarded names, so a rule that reads that file's own guards
+    # excuses it and its references leave coverage unseen. The tree still spells an HDR name in
+    # GraphicsContextCG.cpp, which is what makes the absence a finding: the surface is live, so the
+    # file that carries it cannot be gone without the gate losing a scan.
+    hdr_site = "#if HAVE(SUPPORT_HDR_DISPLAY_APIS)\n" + SITE + "#endif\n"
+    absent_case("a file guarded by a macro without a block is a finding while its names are live",
+                "WebCore/platform/graphics/cg/ImageDecoderCG.cpp", 1,
+                ["FAIL WebCore/platform/graphics/cg/ImageDecoderCG.cpp: not found under",
+                 "so its absent ImageIO names are not checked"],
+                "ok   every absent ImageIO name sits behind a guard that is off", SOURCES_ONLY,
+                consumers={"WebCore/platform/graphics/cg/GraphicsContextCG.cpp": hdr_site})
+    absent_case("that absence cannot be told for --needs-gate",
+                "WebCore/platform/graphics/cg/ImageDecoderCG.cpp", 1,
+                "cannot tell: WebCore/platform/graphics/cg/ImageDecoderCG.cpp is not under",
+                None, SOURCES_ONLY, "--needs-gate",
+                consumers={"WebCore/platform/graphics/cg/GraphicsContextCG.cpp": hdr_site})
+    # The same absence with no HDR name anywhere in the tree is still excused: that is the 18.3.1
+    # shape, and excusing it is what keeps that tree green.
+    absent_case("that absence is excused when the tree spells none of its names",
+                "WebCore/platform/graphics/cg/ImageDecoderCG.cpp", 0,
+                ["note: WebCore/platform/graphics/cg/ImageDecoderCG.cpp is not under",
+                 "Result: PASS"], "FAIL", SOURCES_ONLY)
+
+    # The SKIP branch has no guard to compare against, so its note must not claim the tree holds no
+    # trace of the missing file's names. This tree spells an HDR name in a listed file that exists,
+    # which makes that claim false; the note may only say the header defines no gate macro.
+    absent_case("a SKIP note with a live name makes no tree-evidence claim", GAIN_MAP, 0,
+                [f"note: {GAIN_MAP} is not under", "so there is no guard to check it against",
+                 "Result: PASS (skipped)"],
+                "still spells a name it can carry", no_macro,
+                consumers={"WebCore/platform/graphics/cg/GraphicsContextCG.cpp": hdr_site})
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

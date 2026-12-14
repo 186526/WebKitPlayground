@@ -149,6 +149,16 @@ def case(label: str, header: str, consumer: str, expected_status: int,
         check(label, run(platform_have, source_root, *arguments), expected_status, expected, absent)
 
 
+def absent_source_root(label: str, header: str, expected_status: int,
+                       expected: str | tuple[str, ...], absent: str | None = None,
+                       *arguments: str) -> None:
+    """Run against a source root that holds no caller file at all."""
+    with tempfile.TemporaryDirectory(prefix="content-swipe-gate-test-") as directory:
+        platform_have, source_root = write_tree(Path(directory), header, GUARDED_CONSUMER)
+        (source_root / CONSUMER).unlink()
+        check(label, run(platform_have, source_root, *arguments), expected_status, expected, absent)
+
+
 def main() -> int:
     # The patched shape: the two cases the gate turns on, the pass line, and the precheck answer.
     case("the patched block answers 0 at iOS 16.1", PATCHED, GUARDED_CONSUMER, 0,
@@ -209,6 +219,23 @@ def main() -> int:
         missing = Path(directory) / "missing"
         check("a missing source root fails closed", run(platform_have, missing), 1,
               "Error: " + str(missing) + " not found")
+
+    # A tree that defines the macro but lost the caller file cannot be checked. The plain run names
+    # the file and exits 1, and --needs-gate answers 1 instead of the "not needed" 3 that the workflow
+    # reads as permission to skip the patch.
+    absent_source_root("an absent caller file is a finding", PATCHED, 1,
+                       (f"FAIL {CONSUMER}: not found under", "so its content-swipe send is not checked",
+                        "FAIL no listed caller file exists under"),
+                       "ok   every send sits behind")
+    absent_source_root("an absent caller file cannot be told for --needs-gate", PATCHED, 1,
+                       f"cannot tell: {CONSUMER} is not under", "not needed: every content-swipe send",
+                       "--needs-gate")
+
+    # Without the macro the absent file is the 18.3.1 shape: a note, then the documented skip.
+    absent_source_root("an absent caller file in a tree with no macro is noted and skipped", NO_MACRO, 0,
+                       (f"note: {CONSUMER} is not under", "Result: PASS (skipped)"))
+    absent_source_root("an absent caller file in a tree with no macro needs no patch", NO_MACRO, 3,
+                       "not needed: no listed caller file exists under", None, "--needs-gate")
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

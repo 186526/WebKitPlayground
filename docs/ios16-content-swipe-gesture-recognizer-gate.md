@@ -129,7 +129,7 @@ patch -p1 --dry-run < /home/real186/project/ipad-pro-m2/WebKitPlayground/patches
 
 ## 7. 检查脚本的六种状态
 
-`scripts/check-content-swipe-gesture-recognizer-gate.py` 用真实 clang 预处理宏块，`-D` 只提供 `PlatformLegacy.h` 在该平台上本来就会定义的那些宏。它有两种模式：普通模式打印宏值并与预期逐条比对；`--needs-gate` 模式回答未打补丁的树是否需要补丁，退出码 0 表示需要，1 表示读不出来，3 表示不需要。
+`scripts/check-content-swipe-gesture-recognizer-gate.py` 用真实 clang 预处理宏块，`-D` 只提供 `PlatformLegacy.h` 在该平台上本来就会定义的那些宏。它有两种模式：普通模式打印宏值并与预期逐条比对；`--needs-gate` 模式回答未打补丁的树是否需要补丁，退出码 0 表示需要，1 表示读不出来（包括表头定义了宏而列出的调用文件不存在），3 表示不需要。
 
 | 状态 | 命令参数 | 退出码 |
 | --- | --- | --- |
@@ -156,6 +156,8 @@ patch -p1 --dry-run < /home/real186/project/ipad-pro-m2/WebKitPlayground/patches
 macOS 一行恒为 0，因为该宏的分支里没有 `PLATFORM(MAC)`，这与 626 树原文一致，加进来是为了钉住补丁没有把它误加进去。26.4 一行钉住补丁没有把判定写成"恰好等于 26.0"。
 
 `--source-root` 的扫描按行跟踪预处理分支栈，只统计 `contentSwipeGestureRecognizer` 落在 `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` 分支之外的行。分支是否构成保护要看极性：`#if HAVE(...)`、`#ifdef HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` 与同形 `#elif` 算保护；`#if !HAVE(...)`、`#if !defined(...)`、`#ifndef ...` 与同形 `#elif` 只在宏关闭时成立，不算保护；`#else` 单独不算保护，只有它外层还压着一个正极性分支时才算。用一个刻意去掉 `#if` 的合成文件验证过：它报出 `ViewGestureControllerIOS.mm:6` 与 `:7` 两条，普通模式退出 1，判定模式退出 0。把同样的两行放进 `#if !HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER)`，修复前的脚本打印 `ok   every send sits behind HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` 并退出 0，修复后报 `ViewGestureControllerIOS.mm:2` 并退出 1。
+
+扫描按路径读取 `ViewGestureControllerIOS.mm`，文件读不到时里面的发送点就离开了覆盖范围。表头定义 `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` 而文件缺失时，普通模式打印 `FAIL WebKit/UIProcess/ios/ViewGestureControllerIOS.mm: not found under <root>, so its content-swipe send is not checked` 并退出 1；`--needs-gate` 打印 `cannot tell` 并退出 1。表头不定义这个宏时（18.3.1 形态），文件缺失只打印一条点名 note，退出码保持 `SKIP` 与 `Result: PASS (skipped)`。一个调用文件都没读到时，脚本不打印 `ok   every send sits behind HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER`，改说 `FAIL no listed caller file exists under <root>`；这个列表只有一个文件，所以没有「读到一部分文件」的中间形态。两棵实测树都带着这个文件，所以读数不变：`.tmp626` 普通模式 6 条 FAIL、退出 1，判定模式 6 条 `needed`、退出 0；`.tmp183/wk183` 普通模式 `SKIP`、退出 0，判定模式退出 3。这些答案在 `scripts/test-check-content-swipe-gesture-recognizer-gate.py` 里各有一棵临时树。
 
 ## 8. 工作流接入点
 

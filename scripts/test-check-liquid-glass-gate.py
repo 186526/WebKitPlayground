@@ -49,6 +49,21 @@ PLATFORM_HAVE = """\
 SETTER = "- (void)_updatePrefersSolidColorHardPocket\n{\n"
 GETTER = "- (BOOL)_usesHardTopScrollEdgeEffect\n{\n"
 
+# Every consumer file the checker lists except WKWebView.mm, which each case writes. The cases must
+# keep all of them present, because a listed file that is absent is now a finding rather than an empty
+# scan; the absent-file cases below remove one on purpose.
+OTHER_CONSUMERS: tuple[str, ...] = (
+    "WebKit/UIProcess/API/ios/WKWebViewIOS.mm",
+    "WebKit/UIProcess/ios/WKContentViewInteraction.mm",
+    "WebKit/UIProcess/ios/forms/WKFormAccessoryView.mm",
+    "WebKit/Shared/Cocoa/WebPreferencesDefaultValuesCocoa.mm",
+    "WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm",
+    "WebKit/UIProcess/ios/forms/WKFormSelectPicker.mm",
+    "WebKit/UIProcess/ios/forms/WKFormSelectPopover.mm",
+    "WebKit/UIProcess/mac/WebDataListSuggestionsDropdownMac.mm",
+    "WebKit/WebProcess/cocoa/WebProcessCocoa.mm",
+)
+
 
 def body(*lines: str) -> str:
     return "\n".join(lines) + "\n"
@@ -64,6 +79,10 @@ def write_tree(root: Path, consumer: str) -> tuple[Path, Path]:
     source = root / "Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm"
     source.parent.mkdir(parents=True)
     source.write_text(consumer, encoding="utf-8")
+    for relative in OTHER_CONSUMERS:
+        stub = root / "Source" / relative
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("", encoding="utf-8")
     return platform_have, root / "Source"
 
 
@@ -105,6 +124,30 @@ def case(label: str, consumer: str, expected_status: int, expected: str | tuple[
     with tempfile.TemporaryDirectory(prefix="liquid-glass-gate-test-") as directory:
         platform_have, source_root = write_tree(Path(directory), consumer)
         check(label, run(platform_have, source_root, *arguments), expected_status, expected, absent)
+
+
+NO_MACRO_HEADER = """\
+#pragma once
+
+#define WTF_PLATFORM_GUARD_AGAINST_INDIRECT_INCLUSION 1
+#define HAVE(x) (defined HAVE_##x && HAVE_##x)
+#define PLATFORM(x) (defined WTF_PLATFORM_##x && WTF_PLATFORM_##x)
+
+#if PLATFORM(IOS)
+#define HAVE_SOME_OTHER_MACRO 1
+#endif
+"""
+
+
+def absent_case(label: str, platform_have: str, removed: str, expected_status: int,
+                expected: str | tuple[str, ...], absent_fragment: str | None = None,
+                *arguments: str) -> None:
+    """Run with one listed consumer file removed from the tree."""
+    with tempfile.TemporaryDirectory(prefix="liquid-glass-gate-test-") as directory:
+        header, source_root = write_tree(Path(directory), "")
+        header.write_text(platform_have, encoding="utf-8")
+        (source_root / removed).unlink()
+        check(label, run(header, source_root, *arguments), expected_status, expected, absent_fragment)
 
 
 def main() -> int:
@@ -191,6 +234,27 @@ def main() -> int:
          SETTER + "#if !HAVE(LIQUID_GLASS)\n" + send + "#endif\n}\n", 0,
          "needed: unguarded HAVE(LIQUID_GLASS) consumer at "
          "WebKit/UIProcess/API/Cocoa/WKWebView.mm:4:", None, "--needs-gate")
+
+    # One listed consumer file removed while the macro is still defined. Its tokens leave coverage, so
+    # the plain run names the file and exits 1, and --needs-gate answers 1 instead of 3.
+    absent_case("an absent consumer file is a finding", PLATFORM_HAVE,
+                "WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm", 1,
+                ("FAIL WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm: not found under",
+                 "so its HAVE_LIQUID_GLASS consumers are not checked"),
+                "ok   every consumer sits behind")
+    absent_case("an absent consumer file cannot be told for --needs-gate", PLATFORM_HAVE,
+                "WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm", 1,
+                "cannot tell: WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm is not under",
+                "not needed: every guarded send", "--needs-gate")
+
+    # Without the macro the absent files are the 18.3.1 shape: notes, then the documented skip.
+    absent_case("an absent consumer file in a tree with no macro is noted and skipped", NO_MACRO_HEADER,
+                "WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm", 0,
+                ("note: WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm is not under",
+                 "Result: PASS (skipped)"))
+    absent_case("an absent consumer file in a tree with no macro needs no patch", NO_MACRO_HEADER,
+                "WebKit/UIProcess/Cocoa/WebProcessPoolCocoa.mm", 3,
+                "not needed: only 9 of the 10 listed consumer files were read", None, "--needs-gate")
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

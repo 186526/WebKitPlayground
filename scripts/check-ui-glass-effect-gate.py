@@ -390,9 +390,7 @@ def unguarded_sends(source_root: Path) -> list[str]:
     placed in an `#elif HAVE(UI_GLASS_EFFECT)` arm counts as guarded and one in the `#else` arm does
     not. A branch that opens by negating the macro is the arm where it is off, so it does not fence;
     without that check a send under `#if !HAVE(UI_GLASS_EFFECT)` would pass as guarded while being
-    compiled exactly on the targets this gate exists to protect. A missing caller file is not an
-    error: the 18.3.1 tree has no such file, and a ref that renamed it is caught by the compile rather
-    than by a path this script would have to keep current.
+    compiled exactly on the targets this gate exists to protect.
     """
     findings: list[str] = []
     for relative, tokens in SEND_SOURCES:
@@ -420,6 +418,16 @@ def unguarded_sends(source_root: Path) -> list[str]:
             if not any(fences(branch) for branch in branches):
                 findings.append(f"{relative}:{number}: {line.strip()}")
     return findings
+
+
+def missing_sends(source_root: Path) -> list[str]:
+    """Return every SEND_SOURCES file that does not exist under `source_root`.
+
+    The 18.3.1 tree has no consumer file and no macro, so an absent file is expected there and the
+    caller only notes it. A tree that still defines the macro and has lost the file cannot be checked
+    at all, so the caller reports each name here instead of reading an empty scan as "all guarded".
+    """
+    return [relative for relative, _ in SEND_SOURCES if not (source_root / relative).is_file()]
 
 
 def compare_cases(block: str, clang: str, work: Path) -> tuple[list[str], list[str]]:
@@ -464,6 +472,7 @@ def needs_gate(header: Path, clang: str, source_root: Path | None = None) -> int
                     wrong_value = f"{label} evaluates {MACRO} to {value}, expected 0"
                     break
     send_findings = unguarded_sends(source_root) if source_root is not None else []
+    missing = missing_sends(source_root) if source_root is not None else []
     # Both groups are reported before the answer is returned: a ref that fails both is the shape
     # that reaches the build, and stopping at the macro would hide the call sites the caller has to
     # fix in the same pass.
@@ -477,12 +486,28 @@ def needs_gate(header: Path, clang: str, source_root: Path | None = None) -> int
         return NEEDED
     if send_findings:
         return NEEDED
+    if block is not None and missing:
+        # The header still opens the surface, so a lost consumer file could hide a send the patch
+        # has to guard. Neither answer is known, and guessing "not needed" would skip the patch.
+        for relative in missing:
+            print(f"cannot tell: {relative} is not under {source_root}, so its glass-button send "
+                  f"cannot be checked")
+        return CANNOT_TELL
     if block is None:
         print(f"not needed: {header} never defines {MACRO}")
     else:
         print("not needed: every iOS-family deployment-target case below 26.0 already answers 0")
     if source_root is not None:
-        print(f"not needed: every glass-button send under {source_root} already sits behind {MACRO}")
+        for relative in missing:
+            print(f"note: {relative} is not under {source_root}, and {MACRO} is never defined, so "
+                  f"there is no send to check there")
+        if len(missing) == len(SEND_SOURCES):
+            print(f"not needed: no listed consumer file exists under {source_root}")
+        elif missing:
+            print(f"not needed: only {len(SEND_SOURCES) - len(missing)} of the {len(SEND_SOURCES)} "
+                  f"listed consumer files were read under {source_root}")
+        else:
+            print(f"not needed: every glass-button send under {source_root} already sits behind {MACRO}")
     return NOT_NEEDED
 
 
@@ -513,9 +538,13 @@ def main(argv: list[str] | None = None) -> int:
         return needs_gate(args.platform_have, clang, args.source_root)
 
     findings = unguarded_sends(args.source_root) if args.source_root is not None else []
+    missing = missing_sends(args.source_root) if args.source_root is not None else []
     block = extract_block(args.platform_have)
     if block is None:
         print(f"SKIP: {args.platform_have} never defines {MACRO}, so there is no arm to select")
+        for relative in missing:
+            print(f"note: {relative} is not under {args.source_root}, and {MACRO} is never defined, "
+                  f"so there is no send to check there")
         if findings:
             print("FAIL: a glass-button send exists in a tree that never defines the macro:")
             for finding in findings:
@@ -542,8 +571,15 @@ def main(argv: list[str] | None = None) -> int:
         for finding in findings:
             failures.append(f"unguarded {MACRO} consumer at {finding}")
             print(f"FAIL unguarded {MACRO} consumer at {finding}")
-        if not findings:
+        for relative in missing:
+            failures.append(f"{relative}: not found under {args.source_root}, so its consumer lines "
+                            f"are not checked")
+            print(f"FAIL {relative}: not found under {args.source_root}, so its consumer lines "
+                  f"are not checked")
+        if not findings and not missing:
             print(f"ok   every consumer sits behind {MACRO}")
+        elif not findings and len(missing) == len(SEND_SOURCES):
+            print(f"FAIL no listed consumer file exists under {args.source_root}")
 
     if failures:
         print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)

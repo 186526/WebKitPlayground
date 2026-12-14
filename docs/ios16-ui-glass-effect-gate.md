@@ -125,12 +125,14 @@ scripts/check-ui-glass-effect-gate.py \
 
 `--source-root` 扫描 `WKPDFPageNumberIndicator.mm`，要求每一行含 `glassButtonConfiguration` 的语句都落在宏为真的分支里。它按分支而非按外层 `#if` 判断：写在 `#elif HAVE(UI_GLASS_EFFECT)` 里算已被宏保护，写在 `#else` 里不算。宏关闭的写法不止 `!HAVE(UI_GLASS_EFFECT)` 一种：裸宏名 `!HAVE_UI_GLASS_EFFECT`、在否定外面多套一层括号的 `(!HAVE(UI_GLASS_EFFECT))` 与 `!(HAVE(UI_GLASS_EFFECT))`、`!defined(HAVE_UI_GLASS_EFFECT)` 与 `!defined HAVE_UI_GLASS_EFFECT`，以及把比较写在两边的 `HAVE(UI_GLASS_EFFECT) == 0` 与 `0 == HAVE(UI_GLASS_EFFECT)`，都打开宏为 0 的臂，同样不算保护，`#ifndef HAVE_UI_GLASS_EFFECT` 也不例外；`#if` 与 `#elif` 两个位置都按这套写法识别。补丁不动这个文件，两处使用点本来就带好宏关闭时的退路，这项扫描防的是将来有人把其中一处挪出宏门的那次编辑。
 
-`scripts/test-check-ui-glass-effect-gate.py` 为上面每种写法各建一棵临时树，断言宏关闭的臂被判为未保护、宏为真的臂被判为已保护，运行时不读取 WebKit 检出。
+扫描按路径读取 `WKPDFPageNumberIndicator.mm`，读不到文件时它的使用点就会悄悄离开覆盖范围。表头定义 `HAVE_UI_GLASS_EFFECT` 而文件缺失时，脚本打印 `FAIL WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm: not found under <root>, so its consumer lines are not checked` 并退出 1；`--needs-gate` 回答 `cannot tell` 并退出 1。表头不定义这个宏时（18.3.1 形态），文件缺失只是打印一条点名 note，退出码保持 `SKIP` 与 `Result: PASS (skipped)`。一个消费文件都没读到时，脚本不打印 `ok   every consumer sits behind HAVE_UI_GLASS_EFFECT`，改说 `FAIL no listed consumer file exists under <root>`；这个列表只有一个文件，所以没有「读到一部分文件」的中间形态。`.tmp626` 带这个文件，普通模式照旧报 5 条 FAIL 并退出 1；`.tmp183/wk183` 既没有这个宏也没有这个文件，普通模式打印一条点名 note 后以 `SKIP` 与 `Result: PASS (skipped)` 收尾、退出 0，`--needs-gate` 打印同一条 note 与 `not needed: no listed consumer file exists under ...`、退出 3。
+
+`scripts/test-check-ui-glass-effect-gate.py` 为上面每种写法各建一棵临时树，断言宏关闭的臂被判为未保护、宏为真的臂被判为已保护，运行时不读取 WebKit 检出；缺文件的四条答案也各有一棵临时树。
 
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 每个用例都与表中期望一致，且每个使用点都在宏门内；或该树根本没有这个宏，打印 `SKIP` |
-| 1 | 有用例不符、有使用点不在宏门内、块读不出来，或 `PlatformHave.h` 不存在 |
+| 1 | 有用例不符、有使用点不在宏门内、块读不出来、`PlatformHave.h` 不存在，或表头定义了这个宏而列出的消费文件不存在 |
 
 ```bash
 scripts/check-ui-glass-effect-gate.py --needs-gate \
@@ -143,7 +145,7 @@ scripts/check-ui-glass-effect-gate.py --needs-gate \
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 该树需要这条补丁 |
-| 1 | 判断不了 |
+| 1 | 判断不了，包括表头定义了这个宏而列出的消费文件不存在 |
 | 3 | 不需要补丁，可以跳过 |
 
 判定只看三个被版本化的平台中 26.0 以下的用例。tvOS 每个版本都期望 1，不参与「是否需要补丁」的判断，因为它本来就是无条件成立的。带 `--source-root` 时，宏为真的分支外出现使用点同样判为需要补丁，两组结论都先打印再返回退出码，因为同时命中两组的 ref 正是会走进构建的那种。

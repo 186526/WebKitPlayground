@@ -583,6 +583,16 @@ def scan_sites(source_root: Path) -> list[Site]:
     return sites
 
 
+def missing_sites(source_root: Path) -> list[str]:
+    """Return every SITE_SOURCES file that does not exist under `source_root`.
+
+    A listed file that is gone from a tree that still defines the macro is a finding, not an empty
+    scan: the gate cannot see the lines it exists to check, and the old empty answer read as a pass.
+    The whole missing --source-root already fails closed, so this covers the layer below it.
+    """
+    return [relative for relative in SITE_SOURCES if not (source_root / relative).is_file()]
+
+
 def site_findings(sites: list[Site], macro_value_at_device: str) -> list[str]:
     """Return one finding per line that compiles at the shipped 16.1 deployment target.
 
@@ -605,9 +615,21 @@ def site_findings(sites: list[Site], macro_value_at_device: str) -> list[str]:
     return findings
 
 
-def report_sites(sites: list[Site], macro_value_at_device: str) -> list[str]:
-    """Print one row per site and return the findings."""
+def report_sites(missing: list[str], sites: list[Site], macro_value_at_device: str,
+                 source_root: Path) -> list[str]:
+    """Print one row per read file and per absent file, and return the findings.
+
+    An absent listed file is a finding: its lines cannot be checked, so the run cannot certify them.
+    The one sentence that would claim coverage, "no line uses any of the four selectors", is printed
+    only when every listed file was read; with any file absent the report says which file is gone and
+    never speaks about the whole set.
+    """
     findings = site_findings(sites, macro_value_at_device)
+    for relative in missing:
+        findings.append(f"{relative}: not found under {source_root}, so its use of the four selectors "
+                        f"is not checked")
+        print(f"FAIL {relative}: not found under {source_root}, so its use of the four selectors "
+              f"is not checked")
     for site in sites:
         location = f"{site.relative}:{site.line}"
         if not site.in_macro:
@@ -623,9 +645,23 @@ def report_sites(sites: list[Site], macro_value_at_device: str) -> list[str]:
             print(f"ok   {location}: {site.selector} is compiled out at iOS 16.1 and behind respondsToSelector:")
         else:
             print(f"ok   {location}: {site.selector} is compiled out at iOS 16.1")
-    if not sites:
+    if not sites and not missing:
         print("ok   no line uses any of the four selectors")
+    elif not sites and len(missing) == len(SITE_SOURCES):
+        print(f"FAIL no listed source file exists under {source_root}")
     return findings
+
+
+def report_absent_when_skipped(missing: list[str], source_root: Path) -> None:
+    """Say which listed files are absent in a tree that never defines the macro.
+
+    The 18.3.1 tree has neither the macro nor the five files, and the patch cannot apply there, so an
+    absent file is expected rather than a finding. The note keeps the absence visible so a reader of
+    a PASS (skipped) run is not told the scan covered a file that is not in the tree.
+    """
+    for relative in missing:
+        print(f"note: {relative} is not under {source_root}, and {MACRO} is never defined, so there "
+              f"is nothing to check there")
 
 
 def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
@@ -635,6 +671,10 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
     same question the same way. Three codes, kept distinct on purpose: sharing one between "no gate
     needed" and "could not tell" would let the precheck loop read a parse failure as a legitimate
     skip and build for hours before the device aborts.
+
+    A listed file that is absent while the header still defines the macro is CANNOT_TELL: the gate
+    cannot say whether that file holds a send. In the 18.3.1 shape, where no macro exists, the file is
+    legitimately absent and only a note is printed.
     """
     block = extract_block(header)
     if block is not None:
@@ -644,6 +684,8 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
             for failure in failures:
                 print(f"needed: {failure}")
             return NEEDED
+    missing = missing_sites(source_root) if source_root is not None else []
+    sites: list[Site] = []
     if source_root is not None:
         sites = scan_sites(source_root)
         if block is None:
@@ -656,12 +698,27 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
             for finding in findings:
                 print(f"needed: {finding}")
             return NEEDED
+    if block is not None and missing:
+        for relative in missing:
+            print(f"cannot tell: {relative} is not under {source_root}, so it cannot be checked for "
+                  f"a use of the four selectors")
+        return CANNOT_TELL
     if block is None:
         print(f"not needed: {header} never defines {MACRO}")
     else:
         print("not needed: every deployment-target case already answers the way iOS 26 asks")
     if source_root is not None:
-        print("not needed: every use of the four selectors is compiled out at iOS 16.1")
+        if missing:
+            report_absent_when_skipped(missing, source_root)
+        if sites:
+            print("not needed: every use of the four selectors is compiled out at iOS 16.1")
+        elif len(missing) == len(SITE_SOURCES):
+            print(f"not needed: no listed source file exists under {source_root}")
+        elif missing:
+            print(f"not needed: only {len(SITE_SOURCES) - len(missing)} of the {len(SITE_SOURCES)} "
+                  f"listed source files were read under {source_root}")
+        else:
+            print(f"not needed: no listed source file under {source_root} uses the four selectors")
     return NOT_NEEDED
 
 
@@ -695,9 +752,12 @@ def main(argv: list[str] | None = None) -> int:
         return needs_gate(args.platform_have, args.source_root, clang)
 
     sites = scan_sites(args.source_root) if args.source_root is not None else []
+    missing = missing_sites(args.source_root) if args.source_root is not None else []
     block = extract_block(args.platform_have)
     if block is None:
         print(f"SKIP: {args.platform_have} never defines {MACRO}, so there is no arm to select")
+        if missing:
+            report_absent_when_skipped(missing, args.source_root)
         findings = site_findings(sites, "")
         if findings:
             print("FAIL: a line uses one of the four selectors in a tree that never defines the macro:")
@@ -724,7 +784,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.source_root is not None:
         print(f"== the four UIScrollView selectors under {args.source_root}")
-        failures.extend(report_sites(sites, macro_value_at_device))
+        failures.extend(report_sites(missing, sites, macro_value_at_device, args.source_root))
 
     if failures:
         sys.stdout.flush()

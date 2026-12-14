@@ -121,6 +121,30 @@ def case(label: str, arm: str, expected_status: int, expected: str | tuple[str, 
         check(label, run(platform_have, source_root, *arguments), expected_status, expected, absent)
 
 
+NO_MACRO_HEADER = """\
+#pragma once
+
+#define WTF_PLATFORM_GUARD_AGAINST_INDIRECT_INCLUSION 1
+#define HAVE(x) (defined HAVE_##x && HAVE_##x)
+#define PLATFORM(x) (defined WTF_PLATFORM_##x && WTF_PLATFORM_##x)
+
+#if PLATFORM(IOS)
+#define HAVE_SOME_OTHER_MACRO 1
+#endif
+"""
+
+
+def absent_case(label: str, platform_have: str, expected_status: int,
+                expected: str | tuple[str, ...], absent_fragment: str | None = None,
+                *arguments: str) -> None:
+    """Run against a source root that holds no consumer file at all."""
+    with tempfile.TemporaryDirectory(prefix="ui-glass-effect-gate-test-") as directory:
+        header, source_root = write_tree(Path(directory), "")
+        header.write_text(platform_have, encoding="utf-8")
+        (source_root / CONSUMER).unlink()
+        check(label, run(header, source_root, *arguments), expected_status, expected, absent_fragment)
+
+
 def main() -> int:
     # The eight spellings that open the arm where the macro is 0. The bare macro name is the one a
     # NEGATED_GUARD built only out of HAVE(...) and defined(...) misses, because GUARD matches it and
@@ -177,6 +201,23 @@ def main() -> int:
     case("--needs-gate reports the negated arm as needing the patch", arm, 0,
          f"needed: unguarded glass-button send at {CONSUMER}:{send_lines(arm)[0]}:", None,
          "--needs-gate")
+
+    # A tree that defines the macro but lost the consumer file cannot be checked. The plain run names
+    # the file and exits 1, and --needs-gate answers 1 instead of the "not needed" 3 the workflow
+    # would read as permission to skip the patch.
+    absent_case("an absent consumer file is a finding", PLATFORM_HAVE, 1,
+                (f"FAIL {CONSUMER}: not found under", "so its consumer lines are not checked",
+                 "FAIL no listed consumer file exists under"),
+                "ok   every consumer sits behind")
+    absent_case("an absent consumer file cannot be told for --needs-gate", PLATFORM_HAVE, 1,
+                f"cannot tell: {CONSUMER} is not under", "not needed: every glass-button send",
+                "--needs-gate")
+
+    # Without the macro the absent file is the 18.3.1 shape: a note, then the documented skip.
+    absent_case("an absent consumer file in a tree with no macro is noted and skipped", NO_MACRO_HEADER, 0,
+                (f"note: {CONSUMER} is not under", "Result: PASS (skipped)"))
+    absent_case("an absent consumer file in a tree with no macro needs no patch", NO_MACRO_HEADER, 3,
+                f"not needed: no listed consumer file exists under", None, "--needs-gate")
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
