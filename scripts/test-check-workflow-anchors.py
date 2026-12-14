@@ -1748,12 +1748,14 @@ def main() -> int:
 
     # A ``..`` segment inside a matched key is the one shape the nested allowance would otherwise read
     # out of tree: ``tools/../../outside.txt`` is not ``../tools/...``, so the lookbehind lets it
-    # through and ``Path(repo_root) / key`` points above this checkout. The file is written one level
-    # above the fixture root and the citation reaches it by escaping, which is exactly the review's
-    # reproduction. It must be refused with a finding, not resolved and not silently skipped: a skip
-    # is what the checker does for a ``../``-prefixed path, and that path never matches at all.
+    # through and ``Path(repo_root) / key`` points above this checkout. The checker root is a
+    # subdirectory of the temp dir and the escaping file is its sibling, so the citation still reaches
+    # one level above ``--repo-root`` while both files stay inside the ``TemporaryDirectory``, which
+    # removes them. It must be refused with a finding, not resolved and not silently skipped: a skip is
+    # what the checker does for a ``../``-prefixed path, and that path never matches at all.
     with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
-        root = Path(directory)
+        root = Path(directory) / "repo"
+        root.mkdir()
         source_tool_fixture(root)
         (root.parent / "outside-tool-fixture.c").write_text(
             "".join(f"line {number}\n" for number in range(1, 12)), encoding="utf-8"
