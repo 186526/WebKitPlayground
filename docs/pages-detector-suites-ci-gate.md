@@ -6,7 +6,7 @@
 
 ## 1. 工作流里的步骤
 
-`.github/workflows/build-webkit.yml` 在 `Check the isInteractivelyResizing read keeps its capability test and polarity` 与 `Refuse a document that cites a file this repository does not hold` 之后、`Configure embedded development` 之前插入两个步骤，构建开始前执行：
+`.github/workflows/build-webkit.yml` 在 `Check the isInteractivelyResizing read keeps its capability test and polarity` 与 `Refuse a document that cites a file this repository does not hold` 之后、`Configure embedded development` 之前插入三个步骤，构建开始前执行：先是 `Resolve every workflow line the documents and the patches cite`，再由下面两个 `node` 步骤跑 `pages/` 的三套自检。
 
 ```yaml
       - uses: actions/setup-node@v4

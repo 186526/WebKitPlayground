@@ -3395,15 +3395,16 @@ jobs:
         run: |
           set -euo pipefail
           # scripts/check-workflow-anchors.py is the only gate that reads a line number out of
-          # docs/*.md, the README and the patches and resolves it against the file it names, and
-          # until this step it ran only against the synthetic trees its own suite builds. A
-          # README.md:<N> or a patches/<name>.patch workflow citation whose line moved therefore
-          # passed every gate: the checker's real-tree behaviour was never exercised here.
+          # docs/*.md, the README and the patches and resolves it against the file it names. The
+          # suite already runs it against the real checkout, but that case only pins the fixed
+          # docs/ stale list; README citations and patch citations were never resolved here, so a
+          # README.md:<N> or a patches/<name>.patch workflow citation whose line moved passed
+          # every gate.
           #
-          # It reads no WebKit/ file, so it runs before the clone, next to the doc-reference step
-          # above and for the same reason: a citation that broke costs seconds here instead of
-          # surfacing after the multi-hour build. The step sits below every other step, so it
-          # cannot move a line above it, and no document cites build-webkit.yml by line number.
+          # It reads no WebKit/ file, so it runs with the other repository-only checks, well before
+          # the Build step: a citation that broke costs seconds there instead of surfacing after
+          # the multi-hour build. The step sits above nothing it reads, so it cannot move a cited
+          # line, and no document cites build-webkit.yml by line number.
           #
           # The checker imports yaml at module level, so this step carries the same probe-then-venv
           # idiom as the suite loop at the top of the job: the module is missing on a bare runner,
