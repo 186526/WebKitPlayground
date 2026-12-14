@@ -251,7 +251,7 @@ PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push     # 推 gh-pages
 python3 packaging/validate-pages.py        # 只跑校验，打印两项读数
 ```
 
-**判据**：`catalog.json` 能解析成 JSON 对象，`probes` 有 63 条且 id 都是字符串，`safari` 与 `safariIos` 各 51 行且 version 都是字符串，每行的 `features` 恰好覆盖全部 63 个 probe id。`macos-availability.json` 的判据见下面「macOS 这一列的数据从哪来」一节的末行。任何一条不成立时 `validate-pages.py` 以 1 退出，打印文件路径与第一条不成立的判定，`publish-pages.sh` 随即停止，gh-pages 上不会出现半个站点。
+**判据**：`catalog.json` 能解析成 JSON 对象，`probes` 有 63 条且 id 都是字符串，`safari` 与 `safariIos` 各 51 行且 version 都是字符串，每行的 `features` 恰好覆盖全部 63 个 probe id。`macos-availability.json` 的判据见下面「macOS 这一列的数据从哪来」一节里标着**判据**的那一段。任何一条不成立时 `validate-pages.py` 以 1 退出，打印文件路径与第一条不成立的判定，`publish-pages.sh` 随即停止，gh-pages 上不会出现半个站点。
 
 ### macOS 这一列的数据从哪来
 

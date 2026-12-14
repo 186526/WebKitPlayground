@@ -214,7 +214,7 @@ def main() -> int:
         check(f"{label} exits 1", result.returncode == 1,
               f"exit {result.returncode}\n{combined}")
         check(f"{label} names {filename}", str(pages / filename) in combined, combined)
-        check(f"{label} reports a traceback", "Traceback" not in combined, combined)
+        check(f"{label} prints no traceback", "Traceback" not in combined, combined)
 
     # A probe id that is itself a list is unhashable, so the uniqueness test must not run before the
     # type test, or the process dies inside set() instead of naming the file.
