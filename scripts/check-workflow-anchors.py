@@ -619,13 +619,18 @@ COUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
 STEP_ORDINAL = re.compile(r"第\s*\d+\s*个步骤")
 
 # A sentence that names a run, a commit or a tip reports what that one measurement saw, so the total it
-# quotes stays true as the workflow or the tree grows. A run is a long digit string; a commit or a tip
-# is at least seven hex digits with a letter in them, which a bare count is not. The letter is required
-# by the lookahead rather than by the pattern alone: without it a bare 1000000 or a date 20261214
-# reads as a commit, and the total it sits beside goes unchecked.
+# quotes stays true as the workflow or the tree grows. A run is a long digit string. A commit or a tip
+# has to be introduced as one — ``commit``, ``HEAD``, ``tip``, or the preposition 在 that dates a
+# reading — because the bare hex shape is also how a word like ``effaced`` or an address like
+# ``0x2c78fb2b07`` looks, and an unrelated token in the same clause must not date the total beside it.
+# The hex run needs a letter among its digits too: without it a bare 1000000 or a date 20261214 reads
+# as a commit. A backticked token is introduced on its own, because a code span that holds only a hex
+# run is a name the document marks as a value rather than a word in the prose.
 PAST_MEASUREMENT = re.compile(
     r"(?<![\w-])run\s+\d{6,}"
-    r"|(?<![0-9a-fA-F])(?=[0-9a-f]*[a-f])[0-9a-f]{7,}(?![0-9a-fA-F])"
+    r"|(?:\bcommit\b|\bHEAD\b|\btip\b|在)\s*[`（(]?\s*(?=[0-9a-f]*[a-f])[0-9a-f]{7,}(?![0-9a-fA-F])"
+    r"|`(?=[0-9a-f]*[a-f])[0-9a-f]{7,}`",
+    re.ASCII,
 )
 
 # A step position moves whenever a step is added above it, exactly like a line number.

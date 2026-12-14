@@ -107,13 +107,22 @@ def cited_once(token: str, text: str) -> bool:
     return re.search(re.escape(token) + r"(?![\d-])", text) is not None
 
 
-def registered_docs() -> list[str]:
-    """The documents the section scans read, taken from the checker so the two cannot disagree."""
+def checker():
+    """The checker module, loaded once so a case can read its patterns and document reader.
+
+    The module is registered in ``sys.modules`` before it executes because it declares a frozen
+    dataclass, and that decorator resolves the class's module by name at import time.
+    """
     spec = importlib.util.spec_from_file_location("check_workflow_anchors", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return [doc for doc, _ in module.SECTIONS]
+    return module
+
+
+def registered_docs() -> list[str]:
+    """The documents the section scans read, taken from the checker so the two cannot disagree."""
+    return [doc for doc, _ in checker().SECTIONS]
 
 
 # The document a docs-cross-reference fixture cites, and the line it cites. Line 3 is a heading and
@@ -902,11 +911,47 @@ def main() -> int:
         ["the document states an absolute count 「61 个步骤」", "Result: FAIL"],
     )
 
-    # A real tip is seven or more hex digits with a letter in it, and it dates the reading.
+    # A real tip is seven or more hex digits with a letter in it, introduced as a tip. Bare, the same
+    # token is just a word in the prose, so the introduction is what dates the reading.
     case(
-        "a seven-digit tip with a letter dates a total",
+        "an introduced seven-digit tip dates a total",
         LIQUID_GLASS_DOC,
         lambda text: "在 4774fff 上测得工作流共 62 个步骤。\n\n" + text,
+        0,
+        "Result: PASS",
+    )
+
+    # The unrelated-token shapes the reviewer reproduced. A word spelled only from a-f letters, an
+    # address, and a bare hex constant are all ordinary prose or values, not a commit, so none of them
+    # dates the total beside it.
+    for label, sentence in (
+        ("a word spelled from hex letters does not date a total", "关于 effaced 的记录，工作流一共 62 个步骤。"),
+        ("a second hex-spelled word does not date a total", "关于 acceded 的记录，工作流一共 62 个步骤。"),
+        ("a hex address does not date a total", "镜像清单 0x2c78fb2b07 记录工作流一共 62 个步骤。"),
+        ("a bare hex constant does not date a total", "镜像清单 cafebabe 记录工作流一共 62 个步骤。"),
+    ):
+        case(
+            label,
+            LIQUID_GLASS_DOC,
+            lambda text, s=sentence: s + "\n\n" + text,
+            1,
+            ["the document states an absolute count 「62 个步骤」", "Result: FAIL"],
+        )
+
+    # The other direction: the forms docs/ actually writes still exempt. A bare backticked token is a
+    # name the document marks as a value, so it dates the reading without a word in front of it.
+    case(
+        "a bare backticked tip dates a total",
+        LIQUID_GLASS_DOC,
+        lambda text: "当时读数取自 `deadbeefcafe`，工作流共 62 个步骤。\n\n" + text,
+        0,
+        "Result: PASS",
+    )
+
+    case(
+        "HEAD with a backticked commit dates a total",
+        LIQUID_GLASS_DOC,
+        lambda text: "HEAD `2c78fb2b07` 上测得工作流共 62 个步骤。\n\n" + text,
         0,
         "Result: PASS",
     )
@@ -1046,6 +1091,27 @@ def main() -> int:
         failures.append(f"the real tree: exit {result.returncode} with {len(present)} stale citations\n{combined}")
     else:
         print(f"PASS the real tree reports exactly the {len(present)} stale citations it still carries")
+
+    # The real exemption, read from this checkout rather than from a fixture: the count scan over the
+    # real docs/ must pass, and the one line the review measured must still be exempt by its run id.
+    real_result = run_real()
+    if real_result.returncode != 0:
+        failures.append(f"the real tree: the count scan over the real docs/ exits {real_result.returncode}\n"
+                        f"{real_result.stdout + real_result.stderr}")
+    else:
+        print("PASS the real tree's count scan passes")
+
+    ccache = REPO_ROOT / "docs/ios16-ccache-cross-run-reuse.md"
+    ccache_lines = ccache.read_text(encoding="utf-8").splitlines()
+    measured = [line for line in ccache_lines if "此前的 26 个步骤全部通过" in line]
+    if len(measured) != 1:
+        failures.append(f"the real tree: docs/ios16-ccache-cross-run-reuse.md carries "
+                        f"{len(measured)} lines with the 26-step reading, expected one")
+    elif not checker().PAST_MEASUREMENT.search(measured[0]):
+        failures.append("the real tree: the ccache document's 26-step reading is no longer exempt, "
+                        "so its run id stopped dating it")
+    else:
+        print("PASS the real tree's ccache reading is still exempt by its run id")
 
     # A citation that moved: the line exists and is non-blank, but does not hold the quoted span.
     case(
