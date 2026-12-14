@@ -60,10 +60,12 @@ the scope it must not exceed:
                no quoted span is required, because a document may describe a patch's own comment on
                purpose. Both a patch and a script are pinned in both directions, and so is a tool and a
                packaging file, whose nested paths are the shape docs/ cites: a stale tools/ line fails,
-               a valid one passes, and a packaging/ citation is read at all. A blank single line and a
-               blank range fail, a missing file fails naming it, and a ``../``-prefixed citation is
-               skipped rather than failed, since it names the outer repository this checkout does not
-               hold.
+               a valid one passes, and a packaging/ citation is read at all. A ``..`` segment inside a
+               matched key is refused with a finding rather than resolved above the checkout or
+               silently skipped, and the refusal is pinned through both a ``tools/`` and a
+               ``packaging/`` spelling. A blank single line and a blank range fail, a missing file
+               fails naming it, and a ``../``-prefixed citation is skipped rather than failed, since it
+               names the outer repository this checkout does not hold.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -1742,6 +1744,50 @@ def main() -> int:
             0,
             ["Result: PASS"],
             absent="this checkout holds no ../",
+        )
+
+    # A ``..`` segment inside a matched key is the one shape the nested allowance would otherwise read
+    # out of tree: ``tools/../../outside.txt`` is not ``../tools/...``, so the lookbehind lets it
+    # through and ``Path(repo_root) / key`` points above this checkout. The file is written one level
+    # above the fixture root and the citation reaches it by escaping, which is exactly the review's
+    # reproduction. It must be refused with a finding, not resolved and not silently skipped: a skip
+    # is what the checker does for a ``../``-prefixed path, and that path never matches at all.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_tool_fixture(root)
+        (root.parent / "outside-tool-fixture.c").write_text(
+            "".join(f"line {number}\n" for number in range(1, 12)), encoding="utf-8"
+        )
+        (root / SOURCE_TOOL_DOC).write_text(
+            "# 引用\n\n见 `tools/../../outside-tool-fixture.c:5`。\n", encoding="utf-8"
+        )
+        check(
+            "a tools citation that escapes the checkout with a .. segment fails",
+            run(root),
+            1,
+            [
+                "cites tools/../../outside-tool-fixture.c:5",
+                "the path carries a .. segment, so it names a file outside this checkout rather than one of its tools/ files",
+            ],
+        )
+
+    # The same escape through a deeper prefix, so the refusal cannot be a special case for ``tools/``:
+    # ``packaging/sub/..`` still names a ``packaging/`` file, but the segment is what is refused and
+    # the finding names the directory the citation started from.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_tool_fixture(root)
+        (root / SOURCE_TOOL_DOC).write_text(
+            "# 引用\n\n见 `packaging/sub/../fixture.plist:4`。\n", encoding="utf-8"
+        )
+        check(
+            "a packaging citation with a .. segment fails",
+            run(root),
+            1,
+            [
+                "cites packaging/sub/../fixture.plist:4",
+                "the path carries a .. segment, so it names a file outside this checkout rather than one of its packaging/ files",
+            ],
         )
 
     with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:

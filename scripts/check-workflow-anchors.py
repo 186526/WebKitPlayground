@@ -64,7 +64,10 @@ Nothing outside this checkout is resolved, and a path there is skipped rather th
 declared there as a citation of a 1395-line file at commit ``7131280``, and the docs annotate each
 such number with that commit — and a bare ``AGENTS.md``, ``build-state.md`` or
 ``webkit-install-runbook.md`` names that same outer tree. A gate that failed on a path it cannot
-read would be wrong on every run and impossible to fix from inside this repository.
+read would be wrong on every run and impossible to fix from inside this repository. A ``..``
+segment inside a matched citation is a different shape and is refused: ``tools/../../outer.md:113``
+starts with a directory this checkout holds, so the author meant to cite its file and wrote a path
+that leaves the tree, and skipping it would lose that finding.
 
   * the cited range lies inside the file and is not blank;
   * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,
@@ -1542,7 +1545,11 @@ def check_source_citations(
     A path that names the outer repository is not read here: ``../``-prefixed spellings and the bare
     ``AGENTS.md``, ``build-state.md`` and ``webkit-install-runbook.md`` are skipped rather than
     failed, and ``SOURCE_CITATION`` never matches them, since the slash in front of a ``../`` path is
-    a path character the lookbehind rejects.
+    a path character the lookbehind rejects. A ``..`` segment inside the matched key — the nested
+    allowance would otherwise admit ``tools/../../outside:113`` — is refused with a finding rather
+    than skipped: the escape is inside a citation whose first segment names this checkout, so it is
+    a path the author meant to resolve here and got wrong, and a silent skip would drop the one
+    signal that says so.
     """
     failures: list[str] = []
     for doc, lines in documents.items():
@@ -1553,6 +1560,12 @@ def check_source_citations(
                 first = int(match.group(2))
                 last = int(match.group(3) or first)
                 where = f"{doc}:{line_of_offset(offsets, match.start())} cites {match.group(0)}"
+                if ".." in Path(key).parts:
+                    failures.append(
+                        f"{where}; the path carries a .. segment, so it names a file outside this "
+                        f"checkout rather than one of its {key.split('/')[0]}/ files"
+                    )
+                    continue
                 path = repo_root / key
                 if not path.is_file():
                     failures.append(f"{where}; this checkout holds no {key}, so the citation names no file")
