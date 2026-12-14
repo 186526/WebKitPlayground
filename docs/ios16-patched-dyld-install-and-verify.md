@@ -249,7 +249,7 @@ __XPC_DYLD_LIBRARY_PATH=".../procursus/Library/WebKitOverride/usr/lib"
 
 ### 3.2 硬链接宿主的形态已被复现
 
-`tools/idevice-webkit/src/claim_images.c:6-52` 记的是构造器路线在硬链接宿主上失败。本次用一个**只链接期依赖** stub 的宿主复现了同一条形态：stub 用 `-install_name /System/Library/Frameworks/WebKit.framework/WebKit` 且只导出一个符号；宿主对那个符号做 `weak_import` 引用（否则 18.3 那份不导出它，链接期就会失败）。运行读数：
+`tools/idevice-webkit/src/claim_images.c:7-52` 记的是构造器路线在硬链接宿主上失败。本次用一个**只链接期依赖** stub 的宿主复现了同一条形态：stub 用 `-install_name /System/Library/Frameworks/WebKit.framework/WebKit` 且只导出一个符号；宿主对那个符号做 `weak_import` 引用（否则 18.3 那份不导出它，链接期就会失败）。运行读数：
 
 ```
 Successfully marked proc of pid 33047 as debugged

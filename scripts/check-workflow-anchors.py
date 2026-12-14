@@ -43,10 +43,11 @@ and a citation outside docs/, are out of scope by design, because the first need
 checker does not track and the second is another directory's own gate.
 
 A citation of a file inside this checkout is also checked when it names a patch under ``patches/``
-or ``dopamine-basebin/``, or a script under ``scripts/``. Those are the citations that drift
-silently: two edits to a patch moved every hunk below them and left forty citations in docs/
-pointing at comment blocks, and one script rewrite left eight citations pinned to a 515-line
-snapshot of a file that is now 1828 lines. Each is resolved against the file it names — the file
+or ``dopamine-basebin/``, or a file under ``scripts/``, ``tools/`` or ``packaging/``. Those are the
+citations that drift silently: two edits to a patch moved every hunk below them and left forty
+citations in docs/ pointing at comment blocks, one script rewrite left eight citations pinned to a
+515-line snapshot of a file that is now 1828 lines, and four tool citations in docs/ went unread
+until the tool directory joined this scan. Each is resolved against the file it names — the file
 must exist, the number or range must be inside it, and at least one line of the cited range must be
 non-blank — and a citation of a file the checkout does not hold fails naming that file.
 
@@ -63,7 +64,10 @@ Nothing outside this checkout is resolved, and a path there is skipped rather th
 declared there as a citation of a 1395-line file at commit ``7131280``, and the docs annotate each
 such number with that commit — and a bare ``AGENTS.md``, ``build-state.md`` or
 ``webkit-install-runbook.md`` names that same outer tree. A gate that failed on a path it cannot
-read would be wrong on every run and impossible to fix from inside this repository.
+read would be wrong on every run and impossible to fix from inside this repository. A ``..``
+segment inside a matched citation is a different shape and is refused: ``tools/../../outer.md:113``
+starts with a directory this checkout holds, so the author meant to cite its file and wrote a path
+that leaves the tree, and skipping it would lose that finding.
 
   * the cited range lies inside the file and is not blank;
   * the clause that carries the citation (split at ``。！？；``) also carries a backticked code span,
@@ -656,13 +660,16 @@ CITATION = re.compile(
     re.ASCII,
 )
 
-# A patch or a script inside this checkout, cited by its path from the repository root. The lookbehind
-# is what keeps a ``../``-prefixed citation out: the outer repository's files are not read here, and
-# the slash in front of the path is a path character, so ``../../webkit-install-runbook.md:113`` and
-# ``../patches/x.patch:9`` never match this expression at all.
+# A patch, a script or a tool inside this checkout, cited by its path from the repository root. The
+# lookbehind is what keeps a ``../``-prefixed citation out: the outer repository's files are not read
+# here, and the slash in front of the path is a path character, so
+# ``../../webkit-install-runbook.md:113``, ``../patches/x.patch:9`` and ``../tools/x.c:9`` never
+# match this expression at all. The last three directories nest, because a tool is cited where it
+# lives (``tools/idevice-webkit/src/claim_images.c:7-52``); a patch never does, so its alternative
+# stays one segment.
 SOURCE_CITATION = re.compile(
     r"(?<![\w./-])((?:patches|dopamine-basebin)/[A-Za-z0-9._-]+\.patch"
-    r"|scripts/[A-Za-z0-9._-]+\.[A-Za-z0-9]+)"
+    r"|(?:scripts|tools|packaging)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\.[A-Za-z0-9]+)"
     r":(\d+)(?:-(\d+))?",
     re.ASCII,
 )
@@ -1523,20 +1530,26 @@ def check_patch_citations(documents: dict[str, list[str]], targets: dict[str, li
 def check_source_citations(
     documents: dict[str, list[str]], repo_root: Path
 ) -> list[str]:
-    """Reject a patch or script citation that is out of bounds or lands on blank lines.
+    """Reject a patch, script or tool citation that is out of bounds or lands on blank lines.
 
-    A patch and a script are cited for what one of their lines says, and both drift without any
-    signal: two edits to a patch moved every hunk below them, and a script rewrite left eight
-    citations in docs/ pointing into a section it no longer has. Each citation is therefore resolved
-    against the file at run time. The contract is the bounds, the file's existence and one non-blank
-    line in the range — nothing about the content, because a document may describe a patch's or a
-    script's own comment as deliberately as it describes code, and no span in the citing clause is
-    required, because such prose usually names the construct in words rather than quoting it.
+    A patch, a script and a tool are each cited for what one of their lines says, and each drifts
+    without any signal: two edits to a patch moved every hunk below them, a script rewrite left eight
+    citations in docs/ pointing into a section it no longer has, and a tool citation in docs/ named
+    line 6 of ``tools/idevice-webkit/src/claim_images.c`` for a comment that opens on line 7. Each
+    citation is therefore resolved against the file at run time. The contract is the bounds, the
+    file's existence and one non-blank line in the range — nothing about the content, because a
+    document may describe a patch's or a script's own comment as deliberately as it describes code,
+    and no span in the citing clause is required, because such prose usually names the construct in
+    words rather than quoting it.
 
     A path that names the outer repository is not read here: ``../``-prefixed spellings and the bare
     ``AGENTS.md``, ``build-state.md`` and ``webkit-install-runbook.md`` are skipped rather than
     failed, and ``SOURCE_CITATION`` never matches them, since the slash in front of a ``../`` path is
-    a path character the lookbehind rejects.
+    a path character the lookbehind rejects. A ``..`` segment inside the matched key — the nested
+    allowance would otherwise admit ``tools/../../outside:113`` — is refused with a finding rather
+    than skipped: the escape is inside a citation whose first segment names this checkout, so it is
+    a path the author meant to resolve here and got wrong, and a silent skip would drop the one
+    signal that says so.
     """
     failures: list[str] = []
     for doc, lines in documents.items():
@@ -1547,6 +1560,12 @@ def check_source_citations(
                 first = int(match.group(2))
                 last = int(match.group(3) or first)
                 where = f"{doc}:{line_of_offset(offsets, match.start())} cites {match.group(0)}"
+                if ".." in Path(key).parts:
+                    failures.append(
+                        f"{where}; the path carries a .. segment, so it names a file outside this "
+                        f"checkout rather than one of its {key.split('/')[0]}/ files"
+                    )
+                    continue
                 path = repo_root / key
                 if not path.is_file():
                     failures.append(f"{where}; this checkout holds no {key}, so the citation names no file")
@@ -1623,7 +1642,7 @@ def main() -> int:
                     "total": "ok   no document under docs/ or the README quotes an undated step or run-block total",
                     "position": "ok   no registration section quotes a step position",
                     "citation": "ok   every workflow, README and docs citation in docs/ lands on the line it quotes",
-                    "source": "ok   every patch and script citation in docs/ and README.md is in bounds and non-blank",
+                    "source": "ok   every patch, script, tool and packaging citation in docs/ and README.md is in bounds and non-blank",
                     "patches": "ok   every workflow and README citation inside patches/ lands on the line it quotes",
                 }[label]
             )
