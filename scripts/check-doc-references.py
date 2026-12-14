@@ -8,11 +8,12 @@ docs/safari-injection-plan.md:888-898 were cited by four sentences whose evidenc
 in this repository's history. `git log --all` on each of them returns no commit.
 
 This script reads every docs/*.md and the root README.md, extracts each repository path citation,
-resolves it, and fails on the ones that do not exist. Only these forms count as citations:
-
-  docs/<name>.md     an in-repository document
-  scripts/<name>     a repository script, as named in the repository
-  tools/<name>       a file under tools/
+resolves it, and fails on the ones that do not exist. Only these forms count as citations: a path
+under docs/, scripts/, tools/, patches/, packaging/ or pages/, written with that prefix. The last
+three are read the same way as the first three, and for the same reason: a document that cites a
+patch, a packaging script or a site file is pointing at evidence, and the prefix it happens to
+carry says nothing about whether the file is there. Measured before the prefixes were added, 60
+cited paths under patches/, packaging/ and pages/ were never looked at.
 
 A path is resolved, not pattern-matched. A citation is read as written from the repository root
 first (`./docs/x.md`, `docs/x.md` and `../../docs/x.md` all land on the same file), and when that
@@ -67,9 +68,9 @@ HISTORICAL_PATH_MARKER = "<!-- doc-reference: historical -->"
 # a match needs a real basename so a bare directory prefix never counts on its own.
 #
 # `_` is a word character to `\w` but it is markdown emphasis in `_docs/gone.md_` and
-# `_scripts/real.sh_`, and no file in the repository ends with one. The last position of a
-# scripts/ or tools/ match therefore excludes `_` (and `.`), so the class gives the closing `_`
-# back and the path inside the emphasis is read as written rather than as `real.sh_`.
+# `_scripts/real.sh_`, and no file in the repository ends with one. The last position of a match
+# under one of the path prefixes therefore excludes `_` (and `.`), so the class gives the closing
+# `_` back and the path inside the emphasis is read as written rather than as `real.sh_`.
 #
 # A glob is not a citation, and the character class alone does not settle it: it starts a match
 # after any letter prefix, so `scripts/test-*.py` would be read as the truncated path
@@ -111,11 +112,14 @@ CITATION = re.compile(
     r"(?:\.\.?/)*"
     r"("
     r"docs/[A-Za-z0-9_.-]+\.md"
-    r"|scripts/[A-Za-z0-9_@+](?:[A-Za-z0-9_./@+-]*[A-Za-z0-9/@+-])?"
-    r"|tools/[A-Za-z0-9_@+](?:[A-Za-z0-9_./@+-]*[A-Za-z0-9/@+-])?"
+    r"|(?:scripts|tools|patches|packaging|pages)/[A-Za-z0-9_@+](?:[A-Za-z0-9_./@+-]*[A-Za-z0-9/@+-])?"
     r")"
     r"(?![A-Za-z0-9/.-])"
 )
+# The prefixes follow one body because they are read by one rule: a citation names a file under a
+# top-level directory of this repository, and which directory it is decides nothing about how the
+# path is read or resolved. Listing patches/, packaging/ and pages/ separately from scripts/ and
+# tools/ would let the two lists drift apart again, which is how they came to be excluded.
 
 
 @dataclass(frozen=True)
