@@ -699,11 +699,15 @@ Building (22):
   the three Swift files raising them, why `@available` cannot fix either, and how
   `GCC_PREPROCESSOR_DEFINITIONS` reaches the Swift frontend through the platform-args `.resp`.
 
-What CI executes (1):
+What CI executes (2):
 
 - [`pages-detector-suites-ci-gate.md`](docs/pages-detector-suites-ci-gate.md) — the three suites the
   step runs, two over `pages/detectors.js` and one over `pages/matcher.js`, what each pins, why
   `node-version` is pinned to 24.22.3, and why a run that skips every case exits non-zero.
+- [`ios16-workflow-context-availability.md`](docs/ios16-workflow-context-availability.md) — the
+  Context availability table the checker enforces row by row, the job-level `runner.temp` that made
+  GitHub reject a workflow at load time, and why the table is parsed in Python instead of by
+  actionlint.
 
 ## Known limitations and troubleshooting
 
