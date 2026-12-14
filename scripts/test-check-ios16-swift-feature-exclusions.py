@@ -1004,6 +1004,15 @@ GUARD_APIARRAY = "#if ENABLE_BACK_FORWARD_LIST_SWIFT"
 GUARD_MESSAGECHECK = "#if ENABLE_BACK_FORWARD_LIST_SWIFT || (ENABLE_IPC_TESTING_API && ENABLE_IPC_TESTING_SWIFT)"
 GUARD_WEBPAGE = "#if ENABLE_SWIFTUI"
 
+# WebPage.swift with an `#else` arm under the outer guard: the arm compiles once ENABLE_SWIFTUI is 0,
+# so it is the code the exclusion has to drop, not code the exclusion covers. The line number is
+# derived from the mutated text so a fixture edit cannot silently retarget the case.
+WEBPAGE_WITH_ELSE_ARM = WEBPAGE.replace(
+    "}\n\n#endif\n",
+    "}\n\n#else\n\nextension WebPage: nonisolated Observation.Observable {\n}\n\n#endif\n", 1)
+ELSE_ARM_LINE = [index for index, line in enumerate(WEBPAGE_WITH_ELSE_ARM.splitlines(), 1)
+                 if line.strip() == "#else"][-1] + 2
+
 TRACKED = {
     "Source/WebKit/Shared/API/APIArray.swift": APIARRAY,
     "Source/WebKit/Platform/IPC/MessageCheck.swift": MESSAGECHECK,
@@ -1160,11 +1169,32 @@ def main() -> int:
                         "#if ENABLE_IPC_TESTING_API && ENABLE_IPC_TESTING_SWIFT", 1)},
          workflow=None)
     case("code moved above its guard fails", 1,
-         ("WebPage.swift: line 24 sits outside every arm of #if ENABLE_SWIFTUI",),
+         ("WebPage.swift: line 24 is not in the #if ENABLE_SWIFTUI arm",),
          files={**TRACKED,
                 "Source/WebKit/UIProcess/API/Swift/WebPage.swift":
                     WEBPAGE.replace(GUARD_WEBPAGE + "\n",
                                     "public import Observation\n" + GUARD_WEBPAGE + "\n", 1)},
+         workflow=None)
+
+    # A guard can name the macro and still be the arm that compiles once it is 0. Presence alone
+    # would bless exactly the state the setting exists to prevent, so polarity is pinned here.
+    case("a file whose guard is inverted fails", 1,
+         ("APIArray.swift:24 opens the ENABLE_BACK_FORWARD_LIST_SWIFT guard as "
+          "`#if !ENABLE_BACK_FORWARD_LIST_SWIFT`",),
+         files={**TRACKED,
+                "Source/WebKit/Shared/API/APIArray.swift":
+                    APIARRAY.replace(GUARD_APIARRAY, "#if !ENABLE_BACK_FORWARD_LIST_SWIFT", 1)},
+         workflow=None)
+    case("a file whose guard is #ifndef fails", 1,
+         ("WebPage.swift:24 opens the ENABLE_SWIFTUI guard as `#ifndef ENABLE_SWIFTUI`",),
+         files={**TRACKED,
+                "Source/WebKit/UIProcess/API/Swift/WebPage.swift":
+                    WEBPAGE.replace(GUARD_WEBPAGE, "#ifndef ENABLE_SWIFTUI", 1)},
+         workflow=None)
+    case("code in an #else arm of the guard fails", 1,
+         (f"WebPage.swift: line {ELSE_ARM_LINE} is not in the #if ENABLE_SWIFTUI arm",),
+         files={**TRACKED,
+                "Source/WebKit/UIProcess/API/Swift/WebPage.swift": WEBPAGE_WITH_ELSE_ARM},
          workflow=None)
 
     # Direction two: the exclusion is present but nothing in the tree needs it any more.

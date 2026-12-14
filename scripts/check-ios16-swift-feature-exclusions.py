@@ -30,9 +30,13 @@ This script checks both directions, on the files and on the workflow:
 
   * the workflow's Tools/Scripts/build-webkit --ios-device invocation still passes both macros as 0,
     still passes $(inherited), and still drops neither one;
-  * every tracked file that this tree holds still carries a guard naming its macro, and that guard
-    still encloses the whole file — a ref that removes the guard, renames it to another macro, or
-    moves code out of it makes the setting stale, which is a failure rather than a silent no-op;
+  * every tracked file that this tree holds still carries a guard naming its macro, that guard is
+    the arm which is true only while the macro is 1, and it still encloses the whole file — a ref
+    that removes the guard, renames it to another macro, moves code out of it, inverts it to
+    `#if !MACRO`/`#ifndef MACRO`, or moves code into an `#else` arm makes the setting stale, which
+    is a failure rather than a silent no-op. Polarity matters because the inverted forms are the
+    arms that compile once the macro is 0, so a presence-only test would bless exactly the state
+    the setting exists to prevent;
   * with --platform-enable, each macro is still defined only behind `#if !defined(MACRO)`, which is
     what lets a -D on the command line override the header's default at all.
 
@@ -93,10 +97,11 @@ DEFINE = re.compile(r"\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 
 @dataclass(frozen=True)
 class Frame:
-    """One open conditional level: the guard that opened it and the branch this line sits in."""
+    """One open conditional level: the guard that opened it and the arm this line sits in."""
 
-    guard: str
-    branch: str
+    guard: str              # the #if/#ifdef/#ifndef directive that opened the level
+    branch: str             # the keyword of the arm holding this line
+    condition: str | None   # that arm's own condition; None for #else
 
 
 def strip_comments(lines: list[str]) -> list[str]:
@@ -134,8 +139,10 @@ def strip_comments(lines: list[str]) -> list[str]:
 def conditional_frames(lines: list[str]) -> list[list[Frame]]:
     """Return the open conditionals at each line, in file order.
 
-    `#elif` and `#else` replace the branch at their own level rather than opening a new one, so the
-    frames record which arm of a guard a line belongs to.
+    `#elif` and `#else` replace the arm at their own level rather than opening a new one, so each
+    frame carries the text of the arm a line sits in, not only the `#if` that opened the level:
+    code in an `#else` arm is compiled exactly when the guard is false, so the arm is what decides
+    whether the line is excluded.
     """
     frames: list[list[Frame]] = []
     stack: list[Frame] = []
@@ -150,12 +157,14 @@ def conditional_frames(lines: list[str]) -> list[list[Frame]]:
         if directive is not None:
             keyword = directive.group(1)
             if keyword in ("if", "ifdef", "ifndef"):
-                stack.append(Frame(stripped, "if"))
+                condition = stripped[directive.end():].strip()
+                stack.append(Frame(stripped, keyword, condition))
             elif keyword in ("elif", "else"):
                 if not stack:
                     raise ValueError(f"#{keyword} with no open #if: {stripped}")
                 parent = stack.pop()
-                stack.append(Frame(parent.guard, "else" if keyword == "else" else stripped))
+                condition = None if keyword == "else" else stripped[directive.end():].strip()
+                stack.append(Frame(parent.guard, keyword, condition))
             else:
                 if not stack:
                     raise ValueError(f"#endif with no open #if: {stripped}")
@@ -169,9 +178,63 @@ def conditional_frames(lines: list[str]) -> list[list[Frame]]:
     return frames
 
 
-def names(guard: str, macro: str) -> bool:
-    """Whether a guard condition mentions `macro`, as a whole word and outside any comment."""
-    return re.search(rf"(?<![\w]){re.escape(macro)}(?![\w])", guard) is not None
+def occurrences(condition: str, macro: str) -> list[bool]:
+    """Return one flag per mention of `macro`: True when it sits under an odd number of `!`.
+
+    A scan rather than a pattern, because a `!` negates a whole parenthesised group as well as a
+    bare name, and `defined(MACRO)` counts as a mention of `MACRO`: `!(ENABLE_X)` and
+    `!defined(ENABLE_X)` both compile the arm when the macro is 0, so both have to be seen.
+    """
+    negations: list[bool] = [False]
+    pending = False
+    found: list[bool] = []
+    index = 0
+    while index < len(condition):
+        character = condition[index]
+        if character == "!":
+            pending = not pending
+            index += 1
+        elif character == "(":
+            negations.append(negations[-1] ^ pending)
+            pending = False
+            index += 1
+        elif character == ")":
+            if len(negations) > 1:
+                negations.pop()
+            pending = False
+            index += 1
+        elif character.isalnum() or character == "_":
+            end = index
+            while end < len(condition) and (condition[end].isalnum() or condition[end] == "_"):
+                end += 1
+            word = condition[index:end]
+            index = end
+            if word == "defined":
+                continue  # its argument is the name that mentions the macro
+            if word == macro:
+                found.append(negations[-1] ^ pending)
+            pending = False
+        else:
+            if character not in " \t":
+                pending = False
+            index += 1
+    return found
+
+
+def switches_off(frame: Frame, macro: str) -> bool:
+    """Whether this arm is the guard that drops the file once `macro` is 0.
+
+    Only a plain `#if` arm that names the macro in positive polarity qualifies: `#if MACRO`,
+    `#if defined(MACRO)`, their parenthesised spellings, and a disjunction or conjunction built from
+    them, which is how the tree spells MessageCheck.swift's guard. `#ifdef` is true even when the
+    macro is 0, so it excludes nothing; `#ifndef` and every `#else`/`#elif` arm are the arms that
+    compile once the macro is 0, and a `!` anywhere above a mention (`#if !MACRO`,
+    `#if !(MACRO)`, `#if !defined(MACRO)`) inverts it the same way.
+    """
+    if frame.branch != "if" or frame.condition is None:
+        return False
+    found = occurrences(frame.condition, macro)
+    return bool(found) and not any(found)
 
 
 def guard_report(path: Path, macro: str) -> tuple[list[str], list[str]]:
@@ -180,12 +243,14 @@ def guard_report(path: Path, macro: str) -> tuple[list[str], list[str]]:
     lines = strip_comments(raw)
     frames = conditional_frames(lines)
 
-    opens = [
-        number
+    # The guard has to be the arm that is true only while the macro is 1. A directive that merely
+    # mentions the macro in another polarity (`#if !MACRO`, `#ifndef MACRO`) is reported as the wrong
+    # polarity rather than allowed to stand in for the guard.
+    mentions = [
+        (number, matched.group(1), text[matched.end():].strip())
         for number, text in enumerate(lines, 1)
         if (matched := DIRECTIVE.match(text)) is not None
-        and matched.group(1) in ("if", "ifdef", "ifndef")
-        and names(text, macro)
+        and occurrences(text[matched.end():], macro)
     ]
     # Directives are not code: an `#endif` sits outside the arm it closes by construction.
     code = [
@@ -193,24 +258,38 @@ def guard_report(path: Path, macro: str) -> tuple[list[str], list[str]]:
         for number, text in enumerate(lines, 1)
         if text.strip() and DIRECTIVE.match(text) is None
     ]
-    if not opens:
+    if not mentions:
         return (
             [f"{path} carries no #if naming {macro}, so the exclusion no longer removes anything "
              f"from the 16.1 build; {macro} guards the file that raises {AVAILABILITY[macro]}"],
             [],
         )
 
-    guard = lines[opens[0] - 1].strip()
+    number, keyword, condition = mentions[0]
+    guard = lines[number - 1].strip()
+    if not switches_off(Frame(guard, keyword, condition), macro):
+        return (
+            [f"{path}:{number} opens the {macro} guard as `{guard}`, which is not the arm that "
+             f"drops the file while {macro} is 0; the code compiles into the 16.1 build instead, "
+             f"and {AVAILABILITY[macro]}"],
+            [],
+        )
+
     failures = []
-    # Code that sits under no branch of a guard naming the macro is compiled whatever the setting is,
-    # so the file would still raise its availability errors while the build step claims to exclude it.
-    outside = [number for number in code if not any(names(frame.guard, macro) for frame in frames[number - 1])]
+    # Code outside the positive arm is compiled when the macro is 0: above the guard, or inside its
+    # #else. Either way the file still raises its availability errors while the build step claims to
+    # exclude it.
+    outside = [
+        line
+        for line in code
+        if not any(switches_off(level, macro) for level in frames[line - 1])
+    ]
     if outside:
         failures.append(
-            f"{path}: line {outside[0]} sits outside every arm of {guard}, so the file is compiled "
+            f"{path}: line {outside[0]} is not in the {guard} arm, so the file is compiled "
             f"regardless of {macro}; {AVAILABILITY[macro]}"
         )
-    note = f"{path} is guarded by {guard} at line {opens[0]}"
+    note = f"{path} is guarded by {guard} at line {number}"
     return failures, [note]
 
 
