@@ -141,15 +141,74 @@ def case_home_is_the_shell_home() -> None:
         sibling = root / "sibling" / "sim"
         refused = run_guard(str(scratch_home), home=str(scratch_home))
         accepted = run_guard(str(sibling), home=str(scratch_home))
+        # The guard resolves the value with `pwd -P` and reports that path.  On a host whose
+        # TMPDIR holds a symlink — macOS's /var -> /private/var is the one that matters, since the
+        # suite is collected on the macOS runner — the physical path differs from the logical one,
+        # so the comparison has to be on realpath.
+        physical_home = os.path.realpath(str(scratch_home))
         problems = []
         if refused.returncode != 1:
             problems.append(f"the scratch home exited {refused.returncode}, expected 1: "
                             f"{refused.stdout}{refused.stderr}")
-        elif str(scratch_home) not in refused.stderr:
-            problems.append(f"the refusal does not name the scratch home: {refused.stderr!r}")
+        elif physical_home not in refused.stderr:
+            problems.append(f"the refusal does not name the resolved home {physical_home}: "
+                            f"{refused.stderr!r}")
         if accepted.returncode != 0:
             problems.append(f"a sibling of HOME exited {accepted.returncode}, expected 0: "
                             f"{accepted.stdout}{accepted.stderr}")
+        check(label, not problems, "\n".join(problems))
+
+
+def case_symlinked_spellings() -> None:
+    """A path that only reaches the checkout or $HOME through a symlink is refused.
+
+    This is the measured defect: `normalized` was the lexical value while `repo_root` and
+    `home_root` came from `pwd -P`, so a link pointing at either was accepted and `rm -rf`
+    followed it.  Both cases build the link inside a temporary directory, so they need no
+    privilege and leave nothing behind.
+    """
+    label = "a symlinked spelling of the checkout or of a child of $HOME is refused"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-links-") as work:
+        root = Path(work)
+        checkout_link = root / "checkout-link"
+        checkout_link.symlink_to(REPO)
+        home = root / "home"
+        (home / "sub").mkdir(parents=True)
+        home_link = root / "home-link"
+        home_link.symlink_to(home)
+        with_home_linked = run_guard(str(home_link / "sub"), home=str(home))
+        with_home_real = run_guard(str(home / "sub"), home=str(home))
+        refused = run_guard(str(checkout_link))
+        problems = []
+        if refused.returncode != 1:
+            problems.append(f"the symlinked checkout exited {refused.returncode}, expected 1: "
+                            f"{refused.stdout}{refused.stderr}")
+        elif str(checkout_link) not in refused.stderr:
+            problems.append(f"the refusal does not name the typed value: {refused.stderr!r}")
+        if with_home_linked.returncode != 1:
+            problems.append(f"a child of $HOME reached through a link exited "
+                            f"{with_home_linked.returncode}, expected 1: "
+                            f"{with_home_linked.stdout}{with_home_linked.stderr}")
+        # The same directory typed without the link stays accepted: the refusal is about the
+        # spelling that hides where the delete lands, not about living under $HOME.
+        if with_home_real.returncode != 0:
+            problems.append(f"the same child of $HOME typed literally exited "
+                            f"{with_home_real.returncode}, expected 0: "
+                            f"{with_home_real.stdout}{with_home_real.stderr}")
+        check(label, not problems, "\n".join(problems))
+
+
+def case_link_to_root() -> None:
+    label = "a symlink pointing at / is refused as the root directory"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-rootlink-") as work:
+        link = Path(work) / "root-link"
+        link.symlink_to("/")
+        result = run_guard(str(link))
+        problems = []
+        if result.returncode != 1:
+            problems.append(f"exit {result.returncode}, expected 1\n{result.stdout}{result.stderr}")
+        elif str(link) not in result.stderr:
+            problems.append(f"the refusal does not name the typed value: {result.stderr!r}")
         check(label, not problems, "\n".join(problems))
 
 
@@ -219,6 +278,8 @@ def main() -> int:
     case_refusals()
     case_acceptances()
     case_home_is_the_shell_home()
+    case_symlinked_spellings()
+    case_link_to_root()
     case_suite_wiring()
     case_suite_benign_run()
 
