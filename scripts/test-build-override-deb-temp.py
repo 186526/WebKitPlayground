@@ -52,6 +52,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The shared runner sits beside this suite, which `runpy.run_path` does not put on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from process_runner import BuildRun  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "packaging" / "build-override-deb.sh"
 
@@ -106,39 +111,6 @@ case "$1" in
     ;;
 esac
 '''
-
-
-class BuildRun(subprocess.CompletedProcess[str]):
-    """One run's output, decoded as UTF-8 with undecodable bytes replaced, and its stderr kept.
-
-    This is a CompletedProcess, so every call site reads `returncode`, `stdout` and `stderr` as it
-    did when the runners asked subprocess for text. Neither runner does now: `text=True` decodes
-    with the locale encoding and strict errors, so one byte outside UTF-8 raised UnicodeDecodeError
-    out of the sibling suite scripts/test-build-override-deb-installed-size.py on macos-15 run
-    49315709459 and took every later check with it. Decoding here turns such a byte into U+FFFD and
-    keeps the raw bytes, which `detail` prints so a reader can see which byte arrived.
-    """
-
-    raw_stderr: bytes
-
-    def __init__(self, result: subprocess.CompletedProcess[bytes]) -> None:
-        stderr = result.stderr or b""
-        super().__init__(result.args, result.returncode,
-                         (result.stdout or b"").decode("utf-8", errors="replace"),
-                         stderr.decode("utf-8", errors="replace"))
-        self.raw_stderr = stderr
-
-    def detail(self) -> str:
-        """Both streams decoded, then the raw stderr as escaped bytes and as hex.
-
-        The decoded text cannot carry the undecodable bytes: each one reads as U+FFFD. The repr
-        escapes them, and the hex listing names each one as a byte value.
-        """
-        return "\n".join([f"exit {self.returncode}",
-                          f"stdout:\n{self.stdout}",
-                          f"stderr:\n{self.stderr}",
-                          f"raw stderr ({len(self.raw_stderr)} bytes): {self.raw_stderr!r}",
-                          f"raw stderr bytes: {self.raw_stderr.hex(' ')}"])
 
 
 failures: list[str] = []

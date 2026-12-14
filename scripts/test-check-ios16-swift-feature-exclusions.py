@@ -22,10 +22,14 @@ Usage: python3 scripts/test-check-ios16-swift-feature-exclusions.py
 from __future__ import annotations
 
 import hashlib
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# The shared runner sits beside this suite, which `runpy.run_path` does not put on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from process_runner import BuildRun  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "check-ios16-swift-feature-exclusions.py"
@@ -1074,7 +1078,7 @@ failures: list[str] = []
 
 
 def run(files: dict[str, str], workflow: str | None,
-        headers: tuple[str, ...] = (PLATFORM_ENABLE_COCOA, PLATFORM_ENABLE)) -> subprocess.CompletedProcess[str]:
+        headers: tuple[str, ...] = (PLATFORM_ENABLE_COCOA, PLATFORM_ENABLE)) -> BuildRun:
     """Run the checker over a tree written from `files`, and a workflow written from `workflow`."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory) / "WebKit"
@@ -1093,7 +1097,7 @@ def run(files: dict[str, str], workflow: str | None,
             header = Path(directory) / f"PlatformEnable{index}.h"
             header.write_text(text, encoding="utf-8")
             header_paths += ["--platform-enable", str(header)]
-        return subprocess.run(arguments + header_paths, capture_output=True, text=True)
+        return BuildRun.run(arguments + header_paths)
 
 
 def case(label: str, expected_status: int, expected: str | tuple[str, ...], **options) -> None:
@@ -1224,7 +1228,7 @@ def case_fixture_arg_errors() -> None:
         (["--workflow", "absent.yml", "--source-root", str(SCRIPTS)], "absent.yml does not exist"),
         (["--workflow", str(SCRIPT), "--source-root", "absent"], "absent does not exist"),
     ):
-        result = subprocess.run([sys.executable, str(SCRIPT), *arguments], capture_output=True, text=True)
+        result = BuildRun.run([sys.executable, str(SCRIPT), *arguments])
         combined = result.stdout + result.stderr
         if result.returncode != 1 or "FAIL:" not in combined or expected not in combined:
             failures.append(f"a missing input must fail naming it, exit {result.returncode}\n{combined}")

@@ -22,11 +22,15 @@ import bz2
 import plistlib
 import re
 import struct
-import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+# The shared runner sits beside this suite, which `runpy.run_path` does not put on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from process_runner import BuildRun  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "check-xpc-service-bundle-identifiers.py"
@@ -119,11 +123,11 @@ def bundle_files(names: tuple[str, ...],
     return files
 
 
-def run(command: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, capture_output=True, text=True, timeout=30)
+def run(command: list[str]) -> BuildRun:
+    return BuildRun.run(command, timeout=30)
 
 
-def case_result(label: str, result: subprocess.CompletedProcess[str], expected_status: int,
+def case_result(label: str, result: BuildRun, expected_status: int,
                 expected: str | tuple[str, ...]) -> None:
     combined = result.stdout + result.stderr
     if result.returncode != expected_status:
