@@ -183,14 +183,14 @@ watchOS 被排除在条件之外而不是给它 26.0 的下限：626 原文就�
 
 ## 8. 工作流里的注册
 
-`.github/workflows/build-webkit.yml` 有六处：
+`.github/workflows/build-webkit.yml` 有六处，每处按构件本身命名，不写行号：
 
-1. **flag 初始化**（`:647`）：`ref_needs_cgalphagate_gates=0`，与其它门禁 flag 放在同一段。
-2. **计划检测**（`:1321` 起，注释从 `:1293` 起）：`PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，`AllowedSPI*.toml` 存在才追加对应参数；退出码 0 置 flag 为 1，3 保持 0，其它打印 `::error::` 并 `exit 1`。
-3. **回显**（`:1428`）：把 flag 写进日志，便于对照补丁是否被跳过。
-4. **跳过分支**（`:1906` 的三文件 `case` 臂）：flag 不为 1 打印「没有可加的部署目标测试」并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。三条补丁共享一个 flag，因为检查脚本一次性判断全部三个门槛。
-5. **应用后检查**（`:2223` 起，注释从 `:2217` 起）：循环结束后，若三条补丁中任一条真的应用了，以普通模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。这一步放在循环外，因为检查脚本一次读三个门槛，单条应用时另外两个还是未打补丁形态，会误报。
-6. **独立门禁步骤**（`:2821` 起的 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets`）：`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
+1. **flag 初始化**：`ref_needs_cgalphagate_gates=0`，与其它门禁 flag 放在同一段。
+2. **计划检测**：以 `if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]` 开头、内部设 `cgalphagate_status=0` 的块；`PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，`AllowedSPI*.toml` 存在才追加对应参数；退出码 0 置 flag 为 1，3 保持 0，其它打印 `::error::` 并 `exit 1`。该块上方的注释以 `# The three patches ios16-cg-path-continuous-rounded-rect-gate.patch,` 开头，写明三条补丁改的是同一段窗口、以及 flag 的三个取值。
+3. **回显**：打印 `the CoreGraphics, CoreText and IOSurface alpha gates are required in ${WEBKIT_REF}:` 的那行 echo，把 flag 写进日志，便于对照补丁是否被跳过。
+4. **跳过分支**：三条补丁共享的 `case` 臂（模式列出三个 patch 文件名）里的 `if [ "$ref_needs_cgalphagate_gates" != 1 ]` 分支：flag 不为 1 打印「没有可加的部署目标测试」并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。同形状的跳过臂不止一个，按 `ref_needs_cgalphagate_gates` 这个名字认这一处。三条补丁共享一个 flag，因为检查脚本一次性判断全部三个门槛。
+5. **应用后检查**：`cgalphagate_applied=0` 初始化，遍历 `$applied_patches` 的 `case` 循环置位，循环后 `if [ "$cgalphagate_applied" = 1 ]` 以普通模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。上方注释以 `# The three CG/CT/IOSurface patches share one checker` 开头，说明这一步为什么放在循环外：检查脚本一次读三个门槛，单条应用时另外两个还是未打补丁形态，会误报。
+6. **独立门禁步骤**：名为 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets` 的 step，`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
 
 计划检测的四种形态做过真实演练：未打补丁 626 → flag 1；已打补丁 626 → flag 0；18.3.1 → flag 0；无 `PlatformHave.h` → flag 0。
 
