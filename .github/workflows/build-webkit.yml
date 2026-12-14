@@ -3370,6 +3370,37 @@ jobs:
           # SKIP.
           python3 scripts/check-interactive-resize-guard.py \
             --webkit-m WebKit/Source/WebKit/UIProcess/API/ios/WKWebViewIOS.mm
+
+      - name: Refuse a build that does not switch off the Swift sources needing iOS 16.4 and 17
+        if: success()
+        run: |
+          set -euo pipefail
+          # Three WebKit Swift sources cannot compile at IPHONEOS_DEPLOYMENT_TARGET=16.1, because
+          # Swift evaluates an availability annotation against the deployment target and the types
+          # they name are annotated above it. Run 49226264239 failed the Build step at exit 65 with
+          # seven errors: APIArray.swift:28:15, :31:35 and :37:20 (API.Object,
+          # API.VectorRefPtrAPIObject, API.RefPtrAPIObject, all iOS 16.4.0), MessageCheck.swift:71,
+          # :83 and :93 (IPC.Connection, iOS 16.4.0) and WebPage.swift:93:2 (Observable(), iOS
+          # 17.0).
+          #
+          # The Build step now passes
+          # GCC_PREPROCESSOR_DEFINITIONS='$(inherited) ENABLE_SWIFTUI=0
+          # ENABLE_BACK_FORWARD_LIST_SWIFT=0', which reaches C++ through ENABLE(F) and Swift through
+          # the platform-enabled-swift-args.<arch>.resp that Source/WTF/Scripts/generate-platform-args
+          # writes. This step reads that assignment back and checks both of its directions: that the
+          # setting still zeroes both macros, and that each of the three files still carries the
+          # guard that reads its macro. A ref that drops the flag, or a file that stops being
+          # guarded, fails here in a second instead of after a 90-minute build.
+          #
+          # It runs whatever apply_patch says, because no patch owns these files and the run that
+          # skips the patches needs the answer as much as the one that applies them. A tree that
+          # holds none of the three files (the 16.x tags) prints SKIP and answers 0.
+          python3 scripts/check-ios16-swift-feature-exclusions.py \
+            --workflow .github/workflows/build-webkit.yml \
+            --source-root WebKit/Source \
+            --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
+            --platform-enable WebKit/Source/WTF/wtf/PlatformEnable.h
+
       - name: Refuse a document that cites a file this repository does not hold
         run: |
           set -euo pipefail
@@ -3633,6 +3664,47 @@ jobs:
           # Tools/Scripts/build-and-analyze:191-192.
           # ENABLE_WEBGPU_SWIFT= is passed empty so the WebGPU target excludes its Swift
           # sources: the SDK annotates the Metal types they wrap @available(iOS 16.4, *).
+          #
+          # GCC_PREPROCESSOR_DEFINITIONS zeroes the two feature switches that three WebKit Swift
+          # sources read, because at this deployment target each of them is a hard error. Run
+          # 49226264239 on the 626 tree failed the Build step at exit 65 with seven of them:
+          #
+          #   Source/WebKit/Shared/API/APIArray.swift:28:15, :31:35, :37:20
+          #     'API.Object', 'API.VectorRefPtrAPIObject' and 'API.RefPtrAPIObject' are only
+          #     available in iOS 16.4.0
+          #   Source/WebKit/Platform/IPC/MessageCheck.swift:71, :83, :93
+          #     'IPC.Connection' is only available in iOS 16.4.0
+          #   Source/WebKit/UIProcess/API/Swift/WebPage.swift:93:2
+          #     'Observable()' is only available in iOS 17.0
+          #
+          # All three already carry a feature guard of their own — APIArray.swift and
+          # MessageCheck.swift under #if ENABLE_BACK_FORWARD_LIST_SWIFT, WebPage.swift under
+          # #if ENABLE_SWIFTUI — so no patch is needed and no source is edited. Why the flags have
+          # to be GCC_PREPROCESSOR_DEFINITIONS rather than an edit to the xcconfigs: nothing maps a
+          # switch onto ENABLE_SWIFTUI or ENABLE_BACK_FORWARD_LIST_SWIFT the way
+          # Source/WebGPU/Configurations/WebGPU.xcconfig maps ENABLE_WEBGPU_SWIFT onto
+          # EXCLUDED_SOURCE_FILE_NAMES, and Source/WebKit/Configurations/Base.xcconfig's
+          # WK_ENABLE_SWIFTUI only feeds the _WebKit_SwiftUI overlay, which is a different target.
+          # GCC_PREPROCESSOR_DEFINITIONS is the one channel both languages read. C++ reads it
+          # through ENABLE(F), which PlatformEnable.h defines as (defined ENABLE_##F && ENABLE_##F),
+          # so -DENABLE_SWIFTUI=0 turns ENABLE(SWIFTUI) off. Swift reads it through
+          # Source/WTF/Scripts/generate-platform-args, which clang-preprocesses wtf/Platform.h with
+          # this same -D list and writes one -Dname into
+          # platform-enabled-swift-args.<arch>.resp for every HAVE_/USE_/ENABLE_/WTF_PLATFORM/
+          # ASSERT_ name that comes out truthy; a macro that is 0 is absent from that file, so
+          # Swift's #if reads false. Base.xcconfig:123 puts that .resp on OTHER_SWIFT_FLAGS.
+          # The -D wins because both headers assign only behind #if !defined(...): ENABLE_SWIFTUI
+          # at PlatformEnableCocoa.h:876-880 and ENABLE_BACK_FORWARD_LIST_SWIFT at
+          # PlatformEnable.h:1112-1118. $(inherited) keeps the rest of the default list from
+          # WebKit.xcconfig:27 and BaseTarget.xcconfig, which a bare assignment would replace.
+          #
+          # Both features have complete C++ arms, so the 16.1 build still has the objects it
+          # ships: WebBackForwardList.h:53 declares the whole WebBackForwardList class when
+          # !ENABLE(BACK_FORWARD_LIST_SWIFT) and :151 aliases WebBackForwardListWrapper to it, and
+          # WKWebView.mm:3350-3374 keeps -_updateScrollGeometryWithContentOffset:contentSize:
+          # declared with an empty body when !ENABLE(SWIFTUI). What changing this setting
+          # costs is that it is part of no ccache key, since the key covers the tree and the
+          # toolchain, so the Swift side of WebKit recompiles once on the first run.
           Tools/Scripts/build-webkit --ios-device --release --use-ccache \
             WK_USE_CCACHE=YES \
             ARCHS="$WK_BUILD_ARCH" \
@@ -3643,6 +3715,7 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             GCC_TREAT_WARNINGS_AS_ERRORS=NO \
             ENABLE_WEBGPU_SWIFT= \
+            GCC_PREPROCESSOR_DEFINITIONS='$(inherited) ENABLE_SWIFTUI=0 ENABLE_BACK_FORWARD_LIST_SWIFT=0' \
             OTHER_CFLAGS='$(inherited) -Wno-error -DUSE_BROWSERENGINEKIT=0 -DUSE_EXTENSIONKIT=0' \
             OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-error -DUSE_BROWSERENGINEKIT=0 -DUSE_EXTENSIONKIT=0' \
             OTHER_TAPI_FLAGS='$(inherited) -DUSE_BROWSERENGINEKIT=0 -DUSE_EXTENSIONKIT=0' \
@@ -3877,6 +3950,16 @@ jobs:
           python3 scripts/test-check-xpc-service-bundle-identifiers.py
           python3 scripts/test-check-network-session-proxy-configurations.py
           python3 scripts/test-asc-guards.py
+          # The built tree still has to carry the setting the Build step passed, and each of the
+          # three Swift files still has to carry the guard that reads its macro. The pre-build step
+          # pinned the workflow's text; this one pins the tree that produced the deb, so a patch or a
+          # local edit that rewrote one of the three files fails here as well.
+          python3 scripts/check-ios16-swift-feature-exclusions.py \
+            --workflow .github/workflows/build-webkit.yml \
+            --source-root WebKit/Source \
+            --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
+            --platform-enable WebKit/Source/WTF/wtf/PlatformEnable.h
+          python3 scripts/test-check-ios16-swift-feature-exclusions.py
 
           # The unrewritten WebKit from this build must trigger the load-path check itself.
           control=$(mktemp -d "$RUNNER_TEMP/load-path-control.XXXXXX")
