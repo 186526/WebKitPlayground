@@ -62,10 +62,18 @@ usage: scripts/check-cgalphagate-deployment-gates.py \
 exit 0  every case matches the table, every consumer sits under its macro, and every allowlist entry
         carries the macro's requires clause; or the tree defines none of the three macros (SKIP)
 exit 1  a case disagrees, a consumer is unguarded, an allowlist entry is wrong, or a file that
-        should be readable is missing
+        should be readable is missing: in particular a listed consumer file that is absent while
+        the header still defines its macro
 exit 3  --needs-gate was asked and the tree needs none of the patches, so the workflow may skip them
 
---needs-gate answers 0 when any of the three still needs its patch and 3 when all three already
+A listed consumer file that is absent is two different answers. The 18.3.1 tree defines none of the
+three macros, so one note per absent file and the documented SKIP / Result: PASS (skipped) stand.
+A tree that still defines a macro and has lost one of that gate's consumer files cannot be checked,
+so each absent file is a finding and the run exits 1; the gate never prints "every consumer sits
+under" for files it did not read, and a partial read names the files it skipped.
+
+--needs-gate answers 0 when any of the three still needs its patch, 1 when the tree cannot be
+decided (a listed consumer file is absent under a defined macro), and 3 when all three already
 answer the way the table asks; an unreadable tree exits 1 from the file checks. It never reads a ref
 name, so a tag and a commit sha decide the same question the same way.
 """
@@ -82,6 +90,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 NEEDED = 0
+CANNOT_TELL = 1
 NOT_NEEDED = 3
 
 # Each case carries the platform and deployment-target macros PlatformLegacy.h and the SDK's own
@@ -369,8 +378,9 @@ def fences(branch: str, macro: str) -> bool:
 def unguarded_consumers(source_root: Path, gate: Gate) -> list[str]:
     """Return each line holding one of the gate's tokens that sits in no arm where the macro is 1.
 
-    A missing file is not an error: the 18.3.1 tree has none of these lines, and a ref that moved a
-    file is caught by the compile and the audit rather than by a path this script must keep current.
+    Only files that exist are scanned. Which listed files were absent is a separate answer, because
+    an absent file is expected in the 18.3.1 tree and a finding in a tree that still defines the
+    macro; `missing_consumers()` names them and the caller decides.
     """
     findings: list[str] = []
     for relative, tokens in gate.consumers:
@@ -400,6 +410,20 @@ def unguarded_consumers(source_root: Path, gate: Gate) -> list[str]:
             if not any(fences(branch, gate.macro) for branch in branches):
                 findings.append(f"{relative}:{number} is outside {gate.macro}: {line.strip()}")
     return findings
+
+
+def missing_consumers(source_root: Path, gate: Gate) -> list[str]:
+    """Return every listed consumer file this gate needs that does not exist under `source_root`.
+
+    The 18.3.1 tree defines none of the three macros, so its consumer files carry no reference this
+    gate would check and an absent one there is expected; the caller only notes it. A tree that
+    still defines the macro and has lost a listed file cannot be scanned at all, and reading that
+    empty scan as "all guarded" is what this function prevents.
+    """
+    return [
+        relative for relative, _ in gate.consumers
+        if not (source_root / relative).is_file()
+    ]
 
 
 def allowed_spi_findings(path: Path, gate: Gate, entry: SpiEntry) -> list[str]:
@@ -447,13 +471,21 @@ def needs_gate(args: argparse.Namespace, clang: str) -> int:
     """Answer whether an unpatched ref needs any of the three patches.
 
     Every gate is reported before the code is returned: a ref that needs two of them is the shape
-    that reaches the build, and stopping at the first would hide the others.
+    that reaches the build, and stopping at the first would hide the others. A listed consumer file
+    that is absent while the header still defines the gate's macro leaves the consumer check
+    unanswered, so that case exits CANNOT_TELL rather than NOT_NEEDED: the workflow reads 3 as
+    permission to skip the patch, and a file it could not read is no evidence for that.
     """
     needed = False
+    cannot_tell = False
     for gate in GATES:
         block, failures, _ = check_header(args.platform_have, gate, clang)
         if block is None:
             print(f"not needed: {args.platform_have} never defines {gate.macro}")
+            if args.source_root is not None:
+                for relative in missing_consumers(args.source_root, gate):
+                    print(f"note: {relative} is not under {args.source_root}, and {gate.macro} is "
+                          f"never defined, so there is no consumer to check there")
             continue
         for failure in failures:
             print(f"needed: {failure}")
@@ -462,6 +494,21 @@ def needs_gate(args: argparse.Namespace, clang: str) -> int:
             for finding in unguarded_consumers(args.source_root, gate):
                 print(f"needed: unguarded consumer {finding}")
                 needed = True
+            missing = missing_consumers(args.source_root, gate)
+            for relative in missing:
+                # The header still opens the surface, so a lost file could hide a reference the
+                # patch has to guard. Neither answer is known, and guessing "not needed" would let
+                # the precheck skip the patch.
+                print(f"cannot tell: {relative} is not under {args.source_root}, so its "
+                      f"{gate.macro} consumer is not checked")
+                cannot_tell = True
+            if missing and len(missing) == len(gate.consumers):
+                print(f"cannot tell: no listed consumer file for {gate.macro} exists under "
+                      f"{args.source_root}")
+            elif missing:
+                print(f"cannot tell: only {len(gate.consumers) - len(missing)} of the "
+                      f"{len(gate.consumers)} listed consumer files for {gate.macro} were read "
+                      f"under {args.source_root}")
         for entry in gate.spi:
             path = getattr(args, entry.file_attr)
             if path is None:
@@ -471,6 +518,8 @@ def needs_gate(args: argparse.Namespace, clang: str) -> int:
                 needed = True
     if needed:
         return NEEDED
+    if cannot_tell:
+        return CANNOT_TELL
     print("not needed: every deployment-target case, every consumer and every allowlist block "
           "already answers the way the table asks")
     return NOT_NEEDED
@@ -509,6 +558,10 @@ def main(argv: list[str] | None = None) -> int:
         block, gate_failures, passes = check_header(args.platform_have, gate, clang)
         if block is None:
             skipped.append(gate.macro)
+            if args.source_root is not None:
+                for relative in missing_consumers(args.source_root, gate):
+                    print(f"note: {relative} is not under {args.source_root}, and {gate.macro} is "
+                          f"never defined, so there is no consumer to check there")
             continue
         print(f"== {gate.macro} block from {args.platform_have}")
         print(block.rstrip())
@@ -521,11 +574,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.source_root is not None:
             print(f"== {gate.macro} consumers under {args.source_root}")
             findings = unguarded_consumers(args.source_root, gate)
+            missing = missing_consumers(args.source_root, gate)
             for finding in findings:
                 print(f"FAIL {finding}")
                 failures.append(finding)
-            if not findings:
+            for relative in missing:
+                detail = f"{relative}: not found under {args.source_root}, so its {gate.macro} " \
+                         f"consumer is not checked"
+                print(f"FAIL {detail}")
+                failures.append(detail)
+            if not findings and not missing:
                 print(f"ok   every consumer sits under {gate.macro}")
+            elif len(missing) == len(gate.consumers):
+                detail = f"no listed consumer file for {gate.macro} exists under {args.source_root}"
+                print(f"FAIL {detail}")
+                failures.append(detail)
 
         for entry in gate.spi:
             path = getattr(args, entry.file_attr)
