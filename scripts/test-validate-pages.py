@@ -115,11 +115,38 @@ def run_publish(root: Path) -> subprocess.CompletedProcess[str]:
 
 
 def commits_in(root: Path) -> list[str]:
+    """分号字段让类型独立成列，行尾不再带 size，因此只能按第二列筛 commit。"""
     listing = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "--batch-all-objects", "--batch-check"],
+        ["git", "-C", str(root), "cat-file", "--batch-all-objects",
+         "--batch-check=%(objectname) %(objecttype)"],
         capture_output=True, text=True, check=True,
     ).stdout
-    return [line.rsplit(" ", 1)[0] for line in listing.splitlines() if line.endswith("commit")]
+    return [line.split(" ")[0] for line in listing.splitlines() if line.split(" ")[1:] == ["commit"]]
+
+
+def objects_in(root: Path) -> set[str]:
+    listing = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch-all-objects",
+         "--batch-check=%(objectname) %(objecttype)"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return {line.split(" ")[0] for line in listing.splitlines() if line.strip()}
+
+
+def publish_success_case() -> None:
+    """一次成功的 dry run 恰好留下一个新提交对象，否则下面的零提交断言是空断言。"""
+    with tempfile.TemporaryDirectory() as work:
+        root = publish_repo(Path(work))
+        before = objects_in(root)
+        result = run_publish(root)
+        after = objects_in(root)
+        commits = commits_in(root)
+    check("publish success exits 0", result.returncode == 0,
+          f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+    check("publish success creates exactly one commit object", len(commits) == 1,
+          f"commit objects: {commits}")
+    check("publish success writes that commit object", all(c in after - before for c in commits),
+          f"new objects: {sorted(after - before)} commits: {commits}")
 
 
 def publish_case(label: str, mutate=None, remove: str | None = None) -> None:
@@ -172,6 +199,44 @@ def main() -> int:
           f"exit {result.returncode}\n{result.stdout}{result.stderr}")
     check("malformed JSON names catalog.json", str(Path(work) / "pages/catalog.json") in result.stdout + result.stderr,
           result.stdout + result.stderr)
+
+    def bad_release_key(data):
+        first = next(iter(data["releases"]))
+        data["releases"]["99.9"] = data["releases"].pop(first)
+
+    # load() must reject a value that parses but is not the mapping each file is built on, on the
+    # same file-naming path as every other violation, instead of raising AttributeError from .get.
+    for label, filename, text in (
+        ("a JSON list at the top level", "catalog.json", "[]"),
+        ("a JSON null at the top level", "macos-availability.json", "null"),
+    ):
+        with tempfile.TemporaryDirectory() as work:
+            pages = planted_pages(Path(work))
+            (pages / filename).write_text(text, encoding="utf-8")
+            result = validate(pages)
+        combined = result.stdout + result.stderr
+        check(f"{label} exits 1", result.returncode == 1,
+              f"exit {result.returncode}\n{combined}")
+        check(f"{label} names {filename}", str(pages / filename) in combined, combined)
+        check(f"{label} reports a traceback", "Traceback" not in combined, combined)
+
+    # A probe id that is itself a list is unhashable, so the uniqueness test must not run before the
+    # type test, or the process dies inside set() instead of naming the file.
+    def list_probe_id(data):
+        data["probes"][0]["id"] = ["x"]
+
+    rejected("a probe id that is a list", list_probe_id, "catalog.json")
+
+    with tempfile.TemporaryDirectory() as work:
+        pages = planted_pages(Path(work))
+        rewrite(pages / "catalog.json", list_probe_id)
+        result = validate(pages)
+    check("a probe id that is a list names the probe position", "第 1 条" in result.stdout,
+          result.stdout + result.stderr)
+
+    # A successful dry run must leave exactly one commit object. Without this, commits_in() could
+    # return [] for a real commit and both 'creates no commit' checks below would pass vacuously.
+    publish_success_case()
 
     def bad_release_key(data):
         first = next(iter(data["releases"]))

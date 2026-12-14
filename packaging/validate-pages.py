@@ -58,9 +58,12 @@ def load(pages: Path, name: str) -> tuple[object, str | None, int]:
     except (OSError, UnicodeDecodeError) as error:
         return None, f"{path}: 读不了：{error}", 2
     try:
-        return json.loads(text), None, 0
+        value = json.loads(text)
     except json.JSONDecodeError as error:
         return None, f"{path}: 不是合法 JSON：{error}", 1
+    if not isinstance(value, dict):
+        return None, f"{path}: 顶层不是对象", 1
+    return value, None, 0
 
 
 def check_catalog(data: dict) -> tuple[str | None, str | None]:
@@ -71,11 +74,12 @@ def check_catalog(data: dict) -> tuple[str | None, str | None]:
     if len(probes) != PROBE_COUNT:
         return f"probes 有 {len(probes)} 条，判据是 {PROBE_COUNT} 条", None
     ids = [probe.get("id") if isinstance(probe, dict) else None for probe in probes]
+    for position, probe_id in enumerate(ids, 1):
+        if not isinstance(probe_id, str):
+            return f"probes 里第 {position} 条的 id 不是字符串", None
     if len(set(ids)) != len(ids):
-        duplicated = sorted({str(i) for i in ids if ids.count(i) > 1})
+        duplicated = sorted({i for i in ids if ids.count(i) > 1})
         return f"probes 的 id 重复：{', '.join(duplicated)}", None
-    if None in ids:
-        return "probes 里有条目没有 id", None
 
     for table in ("safari", "safariIos"):
         rows = data.get(table)
@@ -84,11 +88,12 @@ def check_catalog(data: dict) -> tuple[str | None, str | None]:
         if len(rows) != TABLE_COUNT:
             return f"{table} 有 {len(rows)} 行，判据是 {TABLE_COUNT} 行", None
         versions = [row.get("version") if isinstance(row, dict) else None for row in rows]
+        for position, version in enumerate(versions, 1):
+            if not isinstance(version, str):
+                return f"{table} 里第 {position} 行没有字符串 version", None
         if len(set(versions)) != len(versions):
             return f"{table} 的版本号重复", None
         for row, version in zip(rows, versions):
-            if version is None:
-                return f"{table} 里有行没有 version", None
             features = row.get("features")
             if not isinstance(features, dict):
                 return f"{table} {version} 的 features 不是对象", None
