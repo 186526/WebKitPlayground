@@ -14,7 +14,7 @@ run `47749672477`（`build-jsc-27-probe.yml`，`Xcode_27.2`，同一 commit）�
 print "Xcode 26.2 or later is required to build WebKit.\n";
 ```
 
-条件在 `:2431` 的 `if (eval "v$xcodeVersion" lt v26.2)`。这是 `print` 横幅而不是 `die`，27.2 满足 `>= 26.2`，这条提示不会打印。
+条件在 `:2430` 的 `if (eval "v$xcodeVersion" lt v26.2)`。这是 `print` 横幅而不是 `die`，27.2 满足 `>= 26.2`，这条提示不会打印。
 
 ## 2. additions 树钉住的 `MacOSX27.0.sdk` 在 Xcode 27.2 上不存在，这是唯一被工具链直接改写的预构建步骤
 
@@ -37,7 +37,7 @@ src="${entry//\$(${setting_name})/$real_sdk}"
 
 ## 4. 补丁的锚点全在树的文件上，63 个补丁在 27.2 下与在 18.5 下表现相同
 
-在干净 626 树上实测。逐个 `git apply --check --unidiff-zero`：56 个通过，7 个不通过。按 `LC_ALL=C sort` 的顺序依次 `git apply --unidiff-zero`：58 个成功，5 个不通过。两种测法差的三个是 `ios16-spi-audit-legacy-coregraphics-symbols.patch`（依赖 allowlist split 先落地）与 `ios18-xpc-registered-port-helper.patch`（依赖同族补丁先落地），顺序应用时它们成功。
+在干净 626 树上实测。逐个 `git apply --check --unidiff-zero`：56 个通过，7 个不通过。按 `LC_ALL=C sort` 的顺序依次 `git apply --unidiff-zero`：58 个成功，5 个不通过。两种测法差的两个是 `ios16-spi-audit-legacy-coregraphics-symbols.patch`（依赖 allowlist split 先落地）与 `ios18-xpc-registered-port-helper.patch`（依赖同族补丁先落地），顺序应用时它们成功。
 
 按顺序不通过的五个全部是设计上的跳过：
 
@@ -91,7 +91,7 @@ git checkout -- . && git clean -fd          # 复原后再测顺序应用
 
 这条是本报告认定最可能拦住构建的门禁。机制是一条两段事实：
 
-`Configurations/CommonBase.xcconfig:119` 把 `-Werror=unguarded-availability` 放进 `WK_COMMON_WARNING_CFLAGS`，每个 target 的 `Configurations/Base.xcconfig` 用 `#include "../../../Configurations/CommonBase.xcconfig"` 继承它。626 树上继承它的四处是 `Source/WebKit/Configurations/Base.xcconfig:91`、`Source/WebCore/PAL/Configurations/Base.xcconfig:87`、`Source/WebGPU/Configurations/Base.xcconfig:96`、`Source/ThirdParty/ANGLE/Configurations/Base.xcconfig:61`。
+`Configurations/CommonBase.xcconfig:119` 把 `-Werror=unguarded-availability` 放进 `WK_COMMON_WARNING_CFLAGS`，每个 target 的 `Configurations/Base.xcconfig` 用 `#include "../../../Configurations/CommonBase.xcconfig"` 继承它。在 `.tmp626`（`2c78fb2b`）上计数：`Base.xcconfig` 共 23 个，其中 22 个 include 它，21 个再用 `WARNING_CFLAGS = $(inherited) …` 把这一组接下去（`Tools/SwiftBrowser/Configurations/Base.xcconfig` 在 `:24` include 了，但没有接 `WARNING_CFLAGS`；`PerformanceTests/MediaTime/Configurations/Base.xcconfig` 既不 include 也不接）。本节讨论的五处是 `Source/WebKit/Configurations/Base.xcconfig:91`、`Source/WebCore/Configurations/Base.xcconfig:24` 与 `:90`、`Source/WebCore/PAL/Configurations/Base.xcconfig:87`、`Source/WebGPU/Configurations/Base.xcconfig:96`、`Source/ThirdParty/ANGLE/Configurations/Base.xcconfig:61`。
 
 拿到组级降级的只有三处：
 
@@ -182,10 +182,10 @@ command -v dpkg-deb
 
 `:3840-3866` 的 `Inspect build output` 是 `if: always()` 加 `continue-on-error: true`，它的任何失败都不拦构建。它有两半：一半找 `.LinkFileList` 里的 `dyld_env`，一半用 `otool -l` 找 `LC_DYLD_ENVIRONMENT`。第一半不可能命中，两个独立原因：
 
-- 根目录错。`:3855` 的 `find WebKit/WebKitBuild/Release-iphoneos -name '*.LinkFileList'` 在 `Release-iphoneos` 下找，而 xcodebuild 写出的 `.LinkFileList` 全部在 `*.build/Release-iphoneos/*.build` 下。`49226264239` 的 `build.log` 里有 80 条互不相同的绝对 `.LinkFileList` 路径，全部落在 `*.build/` 下，直接落在 `Release-iphoneos` 下的为 0 条；`49144090972` 同样是 80 条，`49386428831` 是 79 条，后两份也全部在 `*.build/` 下。所以 `:3857` 的 `no LinkFileList mentions dyld_env` 是这一半唯一的输出。
+- 根目录错。`:3855` 的 `find WebKit/WebKitBuild/Release-iphoneos -name '*.LinkFileList'` 在 `Release-iphoneos` 下找，而 xcodebuild 写出的 `.LinkFileList` 全部在 `*.build/Release-iphoneos/*.build` 下。`49226264239` 的 `build.log` 里有 97 条互不相同的绝对 `.LinkFileList` 路径，全部落在 `*.build/` 下，直接落在 `Release-iphoneos` 下的为 0 条；`49144090972` 同样是 97 条，`49386428831` 是 93 条，后两份也全部在 `*.build/` 下。计数规则：xcodebuild 把路径里的空格转义成 `\ `（例如 `ANGLE\ (dynamic).build`），必须先还原转义再按完整绝对路径去重；在 `\ ` 处截断的模式会漏掉 17 / 17 / 14 条含空格的路径，得出 80 / 80 / 79。所以 `:3857` 的 `no LinkFileList mentions dyld_env` 是这一半唯一的输出。
 - 文件类型错。`.LinkFileList` 装的是目标文件路径，不是链接器参数，即便根目录正确也不会出现 `dyld_env` 这个词。
 
-仓库自己在 `:3886-3890` 的 `Prune build intermediates` 注释里写了第一条：`its LinkFileList search is rooted at WebKitBuild/Release-iphoneos, while every LinkFileList xcodebuild writes sits under *.build/Release-iphoneos/*.build (build.log has 68 distinct paths, all under *.build)`。这段注释的结论成立，但它引的 68 条是旧日志的读数，与 `49226264239` 的 80 条不符，属于单独的陈旧数字缺陷。
+仓库自己在 `:3886-3890` 的 `Prune build intermediates` 注释里写了第一条：`its LinkFileList search is rooted at WebKitBuild/Release-iphoneos, while every LinkFileList xcodebuild writes sits under *.build/Release-iphoneos/*.build (build.log has 68 distinct paths, all under *.build)`。这段注释的结论成立，但它引的 68 条是旧日志的读数，与 `49226264239` 的 97 条不符，属于单独的陈旧数字缺陷。
 
 起作用的是 `otool` 那一半（`:3859-3866`）。它扫 `Release-iphoneos` 下的 `.xpc` 二进制，命中就打 `DYLD_ENV FOUND` 并跟三行加载命令。run `47389090388`（18.3.1，success）打印 13 次。这 13 条不是缺陷：`docs/dopamine-basebin-webkit-override.md:340` 写明五个 WebKit `.xpc` 的 `LC_DYLD_ENVIRONMENT` 里有一条 library 路径，来自 `patches/ios18-public-sdk-xpc-main.patch` 的 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES`，是链接期常量，按设计存在。
 
@@ -205,7 +205,7 @@ command -v dpkg-deb
 | --- | --- | --- | --- |
 | `Select Xcode` | `:102-107` | 装配 27.2 并读 SDK 版本 | run `49403564801` 已 success |
 | `Free runner disk` | `:281-295` | 删掉六个平台，保留 Simulator | 已 success |
-| `Configure ccache` 的 key 含 `inputs.xcode` | `:82` | 缓存键随之不同，只影响命中率 | 已 success |
+| `WK_CCACHE_KEY` 含 `inputs.xcode`（`Restore ccache` 与 `Save ccache` 使用它） | `:81` | 缓存键随之不同，只影响命中率 | 已 success |
 | `Provide the macOS SDK the additions tree names` | `:627-650` | 钉住的 `MacOSX27.0.sdk` 不存在，走扫描加覆盖分支 | run `49403564801` 已 success，见第 2 节 |
 | `Check the ExtensionKit exclusion` | `:2809-2831` | `sdk=iphoneos27.2` | 已验证答 OK，见第 5 节 |
 | 补丁循环里的 `-Werror=unguarded-availability` | `:3186-3189` | 27.2 SDK 让该组命中的诊断变多，三个 target 无降级 | 三次实测均在 target 内命中，见第 6 节 |
