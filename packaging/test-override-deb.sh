@@ -532,19 +532,18 @@ check "basebin 配置仍是原始 sha256" \
 
 echo "== 案例 6：Polyfills 键的安装前状态被还原 =="
 stage polyfills
-"$ROOT/var/jb/usr/bin/python3" - "$ROOT" <<'PY'
-import hashlib, sys
-path = sys.argv[1] + "/var/mobile/Library/Preferences/com.apple.UIKit.plist"
-print(hashlib.sha256(open(path, "rb").read()).hexdigest())
-PY
 before=$(sha256sum "$ROOT/var/mobile/Library/Preferences/com.apple.UIKit.plist" | cut -d' ' -f1)
 check "dpkg -i 返回 0" dpkg_call current -i "$DEB"
 check "Polyfills 键被写成 false" test "$(plist_value var/mobile/Library/Preferences/com.apple.UIKit.plist PolyfillsHeaderInjectionEnabled)" = "False"
 check "其它键原样保留" test "$(plist_value var/mobile/Library/Preferences/com.apple.UIKit.plist SomeOtherKey)" = "keep-me"
+# 安装后必须先 snapshot：dpkg_call 每次从 lower.tar 重建案例根，不 snapshot 的话
+# 下一句 dpkg -r 解出来的是装之前的状态，dpkg 报「没有安装该软件包」直接返回 0，
+# postrm 根本不跑，卸载这一步的断言全部空转。
+snapshot
 check "dpkg -r 返回 0" dpkg_call current -r "$PKG"
 check "Polyfills 键回到 true" test "$(plist_value var/mobile/Library/Preferences/com.apple.UIKit.plist PolyfillsHeaderInjectionEnabled)" = "True"
 after=$(sha256sum "$ROOT/var/mobile/Library/Preferences/com.apple.UIKit.plist" | cut -d' ' -f1)
-check "UIKit 偏好语义还原（键与值一致）" test -n "$before$after"
+check "UIKit 偏好逐字节还原（安装前 sha256）" test "$before" = "$after"
 
 echo ""
 printf '失败 %d 项\n' "$failures"
