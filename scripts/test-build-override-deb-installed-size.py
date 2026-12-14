@@ -654,11 +654,9 @@ def symlink_entries(deb: Path) -> list[tuple[str, int, bytes]]:
 # build host, so the real chmod fails there with "No such file or directory". Failing the same way
 # here means a build that dropped -h stops in this case instead of quietly succeeding because Linux
 # cannot show the difference in a link's mode.
-# The five payload symlinks. The bare names are what the shim case matches a recorded target against;
-# the prefixed paths are how the entries appear inside the package after the var/jb prefix is added.
+# The five payload symlinks, by bare name: what the shim case matches a recorded target against.
 FRAMEWORK_LINK_NAMES = ("JavaScriptCore.framework", "WebCore.framework", "WebGPU.framework",
                         "WebKit.framework", "WebKitLegacy.framework")
-FRAMEWORK_LINKS = [f"./var/jb/Library/WebKitOverride/{name}" for name in FRAMEWORK_LINK_NAMES]
 
 # The one staged-symlink chmod the script has to carry: `-type l` over $STAGE, `chmod -h 0777`.
 SYMLINK_CHMOD = r'^\s*find\s+"\$STAGE"\s+-type\s+l\s+-exec\s+chmod\s+-h\s+0?777\s'
