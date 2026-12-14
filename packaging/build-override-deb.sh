@@ -201,6 +201,30 @@ PY
 
 say "== 7. 出包 =="
 rm -f "$DEB"
+# 同一个源码树要打出逐字节相同的包，靠两步：给 dpkg-deb 一个固定的
+# SOURCE_DATE_EPOCH，再把暂存树里每个条目的 mtime 都改成这个值。只做第一步不够：
+# dpkg-deb 1.23.12 的手册说这个变量「used to clamp the mtime in the tar file entries」，
+# 也就是只把更新的时间压到该值，本来就更旧的 mtime 会原样落进 tar 头。实测把
+# override_merge.py 改成 2020-01-01 后，两次构建的包从 40110 变成 40120 字节
+# （cmp -l 差 5688 字节），tar 头里就是 2020-01-01；改成 2030 年则被压下、包不变。
+#
+# 默认取检出 HEAD 的提交时间：同一个提交在哪台机器上打包都是同一个包。调用方若已
+# 设了 SOURCE_DATE_EPOCH 就用它的，发版时可以据此把包钉到某个时间点。仓库里没有提交
+# （导出的源码树、复制出来的 packaging/ 目录）时退回 0 并说明，因为这时没有提交时间
+# 可推；它仍然是个常量，两次构建照样逐字节相同。
+SOURCE_DATE_EPOCH_FALLBACK=0
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+  if epoch_from_git=$(git -C "$REPO" log -1 --format=%ct 2>/dev/null) && [ -n "$epoch_from_git" ]; then
+    SOURCE_DATE_EPOCH=$epoch_from_git
+  else
+    SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH_FALLBACK
+    say "提示：$REPO 里取不到提交时间，SOURCE_DATE_EPOCH 退回 $SOURCE_DATE_EPOCH"
+  fi
+fi
+case $SOURCE_DATE_EPOCH in
+  ''|*[!0-9]*) die "SOURCE_DATE_EPOCH 必须是秒数，当前是 $SOURCE_DATE_EPOCH" ;;
+esac
+export SOURCE_DATE_EPOCH
 # 第 7 步到第 9 步的临时路径都登记在这里，由唯一的一个 EXIT trap 删除。bash 只保留
 # 最后安装的那个 EXIT trap，所以第二个 trap 语句会悄悄丢掉第一个的清理，出包阶段的
 # 暂存目录就会留在 /tmp 里。清理函数在 trap 安装时就已定义，后面再新增临时文件只需
@@ -227,6 +251,10 @@ find "$STAGE/var/jb" -type f -exec chmod 644 {} +
 find "$STAGE/var/jb" -type f \( -name 'webkit-override-*' -o -name '*.py' \) -exec chmod 755 {} +
 find "$STAGE/var/jb" -type f -perm -u+x -exec chmod 755 {} +
 chmod 644 "$STAGE/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs"
+# 上面两条 cp 把源码树的 mtime 一起带进暂存树，这一行把它们全部改成同一个时间。
+# -h 必须带上：载荷里有五条指向 Frameworks 的符号链接，不带 -h 的 touch 会跟过去
+# 改目标（那里在构建机上并不存在），链接自己的 mtime 留在原处，tar 头就把它写进去。
+find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 dpkg-deb --build --root-owner-group -Zgzip "$STAGE" "$DEB" >/dev/null
 say "$(basename "$DEB") $(stat -c %s "$DEB") 字节"
 

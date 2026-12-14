@@ -92,6 +92,32 @@ sudo rm -rf $JB/Library/WebKitOverride
 
 顺序不能反：先还原配置，再停守护进程，最后删目录。反过来的话守护进程会在下一次轮询里把关闭状态又写回去。停掉之后用 `launchctl print user/501/net.sunoaki.webkit-override-sync` 确认没有 `state = running`，再删目录。
 
+## 同一个源码树打出同一个包
+
+出包时间由 `SOURCE_DATE_EPOCH` 固定：脚本在 `dpkg-deb --build` 之前导出这个变量，值默认取 `git log -1 --format=%ct`，也就是检出 HEAD 的提交时间；调用方已经设了 `SOURCE_DATE_EPOCH` 时用调用方的值。仓库里取不到提交时间（导出的源码树、复制出来的 `packaging/` 目录）时退回 `0`，构建打印一行提示；`0` 同样是常量，两次构建仍然逐字节相同。
+
+只导出这个变量不够。`dpkg-deb` 1.23.12 的手册说 `SOURCE_DATE_EPOCH` 用来「clamp the mtime in the tar file entries」，它对暂存条目的作用是单向的：比该时间更新的 mtime 被压到该时间，比它更旧的 mtime 原样写进 tar 头。所以脚本在 `chmod` 之后、`dpkg-deb` 之前多跑一行：
+
+```bash
+find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+```
+
+这条命令把暂存树里每个条目（文件、目录、符号链接）的 mtime 都改成该时间。`-h` 必须有：载荷里有五条指向 `../Frameworks/` 的符号链接，不带 `-h` 的 `touch` 会跟到目标上去，链接自己的 mtime 留在原地，tar 头照样把它写进去。
+
+省掉这一行的后果可以直接量出来：把 `override_merge.py` 的 mtime 改成 `2020-01-01` 再构建，包会从 40110 变成 40120 字节，`cmp -l` 差 5688 字节，通读两边的 tar 头能看见 `2020-01-01` 落在这一条的 mtime 字段；把同一个文件改成 2030 年则被压回该时间，包不变。差异只有更旧这一侧会漏出来。
+
+同一个检出连续两次构建因此给出同一个 40110 字节的包，sha256 相同；改动一个载荷文件的 mtime（向旧或向新）都不改变这个包。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
+
+核对方法：
+
+```bash
+bash packaging/build-override-deb.sh --out /tmp/a
+bash packaging/build-override-deb.sh --out /tmp/b
+sha256sum /tmp/a/*.deb /tmp/b/*.deb   # 两行相同
+```
+
+要钉到别的时刻就显式给值：`SOURCE_DATE_EPOCH=1600000000 bash packaging/build-override-deb.sh --out /tmp/c`。这个值必须是秒数，其它内容会让构建在第 7 步报错退出。`scripts/test-build-override-deb-reproducible.py` 覆盖固定时间下的两次构建、更旧 mtime、更新 mtime、脚本结构（导出与 `touch -h` 都在 `dpkg-deb` 之前）以及默认时间取提交时间这五种情况。
+
 ## 排障
 
 判据索引在 `../AGENTS.md` 的「判据索引」表里，这里只列与本包直接相关的四条。
@@ -153,7 +179,7 @@ sudo launchctl print system | sed -n '/environment = {/,/}/p'
 
 | 文件 | 作用 |
 | --- | --- |
-| `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与脱敏检查（覆盖 `packaging/`、`pages/`、`scripts/`、`docs/` 四个树，见 [`scan-secrets-gate.md`](scan-secrets-gate.md)） |
+| `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与脱敏检查（覆盖 `packaging/`、`pages/`、`scripts/`、`docs/` 四个树，见 [`scan-secrets-gate.md`](scan-secrets-gate.md)）；第 7 步用固定的 `SOURCE_DATE_EPOCH` 出包，见上文「同一个源码树打出同一个包」 |
 | `packaging/test-override-deb.sh` | 隔离根里的入口 × action 回归，八个案例（0、1、2、3、3b、4、5、6），删掉 `SIM_ROOT` 之前先用 `packaging/sim-root-guard.sh` 拒绝 `/`、`//`、`$HOME`、仓库根这类取值；`HERE` 取 `pwd -P`，所以检出目录经符号链接拼写时默认 `SIM_ROOT` 仍能跑；`.github/workflows/override-deb-test.yml` 在 `ubuntu-latest` 上随每次推送到 `main` 先出包再跑它，非零退出码让任务失败，它不需要 macOS 与设备 |
 | `packaging/sim-root-guard.sh` | 被套件 source 的 `SIM_ROOT` 判据，只用 bash 内建：拒绝空值、相对路径、本身是符号链接的取值（含 `/lib/` 这种带尾斜杠的写法，`rm -rf` 会顺着它清空链接目标）、`..` 落在符号链接之后的取值（`/lib/../lib` 经 `lib -> usr/lib` 清空 `/usr/lib`，字面折叠却读成 `/lib`）、规范化后是根目录的路径、单层目录、仓库根与 `$HOME`，`scripts/test-sim-root-guard.py` 逐项钉住接受与拒绝两侧 |
 | `packaging/override/payload/usr/libexec/sunoaki/override_merge.py` | 规则唯一实现：默认值、生效名单、写 `basebin`、写 Polyfills 键 |
