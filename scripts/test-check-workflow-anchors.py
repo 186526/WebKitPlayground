@@ -53,14 +53,17 @@ the scope it must not exceed:
                a run-block range only has to open on code, and a comment-only opening always fails.
                An out-of-bounds bare-name citation fails naming the resolved path, and a citation
                naming a workflow the checkout does not hold fails naming it;
-  sources      a ``patches/<name>.patch``, ``dopamine-basebin/<name>.patch`` or ``scripts/<name>.<ext>``
-               citation in docs/ or the README is resolved against that file at the root: it must
-               exist, the number or range must be in bounds, and a range must cover one non-blank
-               line. The landing line is not required to hold code and no quoted span is required,
-               because a document may describe a patch's own comment on purpose. Both a patch and a
-               script are pinned in both directions, a blank single line and a blank range fail, a
-               missing file fails naming it, and a ``../``-prefixed citation is skipped rather than
-               failed, since it names the outer repository this checkout does not hold.
+  sources      a ``patches/<name>.patch``, ``dopamine-basebin/<name>.patch`` or a file under
+               ``scripts/``, ``tools/`` or ``packaging/`` citation in docs/ or the README is resolved
+               against that file at the root: it must exist, the number or range must be in bounds, and
+               a range must cover one non-blank line. The landing line is not required to hold code and
+               no quoted span is required, because a document may describe a patch's own comment on
+               purpose. Both a patch and a script are pinned in both directions, and so is a tool and a
+               packaging file, whose nested paths are the shape docs/ cites: a stale tools/ line fails,
+               a valid one passes, and a packaging/ citation is read at all. A blank single line and a
+               blank range fail, a missing file fails naming it, and a ``../``-prefixed citation is
+               skipped rather than failed, since it names the outer repository this checkout does not
+               hold.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -143,6 +146,27 @@ DOC_TARGET_BODY = """# 目标文档
 # lines and line 5 is blank, so a range that reaches it still passes (one non-blank line is enough)
 # while a range of line 5 alone fails. The script is four lines and line 3 is blank, which is the
 # shape a range of ``:3`` takes when an edit leaves the cited code two lines lower.
+#
+# A tool and a packaging file are cited by their nested paths, the shape docs/ uses for a source file
+# under ``tools/<tool>/src/``. The tool is five lines and its comment opens on line 3, so a citation
+# that opens on line 1 — the ``#include`` the doc meant to skip — is in bounds but the wrong line,
+# which is the mistake ``claim_images.c:6-52`` made in the real doc. The packaging file is five lines
+# and line 3 is blank, so a range that reaches it still passes while a citation of line 3 alone fails.
+SOURCE_TOOL = "tools/idevice-webkit/src/tool-citation-fixture.c"
+SOURCE_TOOL_BODY = """#include "tool-citation-fixture.h"
+
+/* The comment the document cites.
+   It opens on line 3, not line 1. */
+int tool_fixture_symbol;
+"""
+
+SOURCE_PACKAGING = "packaging/override/fixture.plist"
+SOURCE_PACKAGING_BODY = """<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+
+<dict><key>com.apple.mobilesafari</key></dict>
+</plist>
+"""
 SOURCE_PATCH = "patches/source-citation-fixture.patch"
 SOURCE_PATCH_BODY = """diff --git a/fixture b/fixture
 @@ -1,2 +1,3 @@
@@ -165,6 +189,17 @@ SOURCE_DOC = "docs/source-citation-fixture.md"
 SOURCE_CITATION = """# 引用
 
 补丁在 `patches/source-citation-fixture.patch:2-5` 加了一行；脚本在 `scripts/source-citation-fixture.sh:2` 设 `PREFIX`。
+"""
+
+# The tool and packaging document. It cites the tool by its nested path and the packaging file by its
+# own, both in bounds and both covering a non-blank line, so the clean case proves the two directories
+# are read at all: before the pattern knew them, this sentence produced no match and the checker
+# reported nothing. The tool citation opens on the comment line the doc discusses, exactly the shape
+# ``claim_images.c:7-52`` takes.
+SOURCE_TOOL_DOC = "docs/tool-citation-fixture.md"
+SOURCE_TOOL_CITATION = """# 引用
+
+注释在 `tools/idevice-webkit/src/tool-citation-fixture.c:3-5`；策略文件在 `packaging/override/fixture.plist:4` 里写着 `com.apple.mobilesafari`。
 """
 
 DOC_SPAN_DOC = "docs/docline-span-fixture.md"
@@ -552,6 +587,23 @@ def source_citation_fixture(root: Path) -> None:
     (root / SOURCE_SCRIPT).parent.mkdir(parents=True, exist_ok=True)
     (root / SOURCE_SCRIPT).write_text(SOURCE_SCRIPT_BODY, encoding="utf-8")
     (root / SOURCE_DOC).write_text(SOURCE_CITATION, encoding="utf-8")
+
+
+def source_tool_fixture(root: Path) -> None:
+    """The clean tree plus a tool, a packaging file and a document that cites both.
+
+    Both targets are written under the nested paths docs/ cites tools/ and packaging/ by, so a case
+    that mutates a citation edits text nothing outside this suite can rewrite. Neither directory
+    exists in the copied tree — ``copy_tree`` copies only the registered documents, the workflow and
+    the README — so a target that this fixture fails to write leaves the citation naming no file
+    rather than resolving against a real one.
+    """
+    copy_tree(root)
+    (root / SOURCE_TOOL).parent.mkdir(parents=True, exist_ok=True)
+    (root / SOURCE_TOOL).write_text(SOURCE_TOOL_BODY, encoding="utf-8")
+    (root / SOURCE_PACKAGING).parent.mkdir(parents=True, exist_ok=True)
+    (root / SOURCE_PACKAGING).write_text(SOURCE_PACKAGING_BODY, encoding="utf-8")
+    (root / SOURCE_TOOL_DOC).write_text(SOURCE_TOOL_CITATION, encoding="utf-8")
 
 
 def source_absent_fixture(root: Path) -> None:
@@ -1550,7 +1602,7 @@ def main() -> int:
             "a patch and a script citation in bounds passes",
             run(root),
             0,
-            ["Result: PASS", "ok   every patch and script citation in docs/ and README.md is in bounds and non-blank"],
+            ["Result: PASS", "ok   every patch, script, tool and packaging citation in docs/ and README.md is in bounds and non-blank"],
         )
         edit(root / SOURCE_DOC, replace("patch:2-5", "patch:2-9"))
         check(
@@ -1634,6 +1686,76 @@ def main() -> int:
             0,
             ["Result: PASS"],
             absent="this checkout holds no ../",
+        )
+
+    # The tool and packaging directories, in both directions. A valid tool citation passes and a
+    # stale one fails, and both are proven on the fixture's own nested path, so the case cannot pass
+    # because the pattern happened to read some other file. The packaging citation is a single line
+    # that resolves, which is the only thing that proves the directory is read at all: without a
+    # match the checker reports nothing and this case's mutation would still exit 0. The last case
+    # is the blank line inside the packaging file, which must fail rather than be skipped.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_tool_fixture(root)
+        check(
+            "a tool and a packaging citation in bounds passes",
+            run(root),
+            0,
+            ["Result: PASS", "ok   every patch, script, tool and packaging citation in docs/ and README.md is in bounds and non-blank"],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_tool_fixture(root)
+        edit(root / SOURCE_TOOL_DOC, replace("fixture.c:3-5", "fixture.c:999"))
+        check(
+            "a tool citation past the end of the file fails",
+            run(root),
+            1,
+            [
+                "cites tools/idevice-webkit/src/tool-citation-fixture.c:999",
+                "tools/idevice-webkit/src/tool-citation-fixture.c has 5 lines, so the range is out of bounds",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_tool_fixture(root)
+        (root / SOURCE_TOOL).unlink()
+        check(
+            "a tool citation naming a file the checkout does not hold fails",
+            run(root),
+            1,
+            [
+                "cites tools/idevice-webkit/src/tool-citation-fixture.c:3-5",
+                "this checkout holds no tools/idevice-webkit/src/tool-citation-fixture.c, so the citation names no file",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_tool_fixture(root)
+        edit(root / SOURCE_TOOL_DOC, replace("`tools/", "`../tools/"))
+        check(
+            "a ../-prefixed tools citation is skipped rather than failed",
+            run(root),
+            0,
+            ["Result: PASS"],
+            absent="this checkout holds no ../",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        source_tool_fixture(root)
+        edit(root / SOURCE_TOOL_DOC, replace("fixture.plist:4", "fixture.plist:3"))
+        check(
+            "a packaging citation on a blank line fails",
+            run(root),
+            1,
+            [
+                "cites packaging/override/fixture.plist:3",
+                "every line in the range is blank",
+            ],
         )
 
     # A citation written inside a patch is resolved against the workflow it names. The fixture patch
