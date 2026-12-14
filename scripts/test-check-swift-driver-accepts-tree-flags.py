@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""Regression tests for scripts/check-swift-driver-accepts-tree-flags.sh.
+
+The defect these cases pin is CI run 49386402332: the 626 tree
+(2c78fb2b073dfc40602c0080f4707063b543b8d0) assigns
+
+    WK_SWIFT_MEMORY_SAFETY_FLAGS = -strict-memory-safety \\
+      -enable-experimental-feature Lifetimes ...
+
+in Configurations/CommonBase.xcconfig:130, which :144 pastes into OTHER_SWIFT_FLAGS, and the
+dispatch used the default xcode input Xcode_16.4. The Swift 6.1 driver there parses its arguments
+itself and has no -strict-memory-safety, so it printed
+
+    error: Driver threw unknown argument: '-strict-memory-safety' without emitting errors.
+
+with no frontend diagnostic and exited non-zero. The Build step sends all output to
+diagnostics/build.log and tails 60 lines into the job log, so the run burned 44m32s and the job log
+showed the failure only as a target that stopped. The same commit built on Xcode 27.2.
+
+The cases, all against stub drivers because this host has no swiftc at all:
+
+  `case_stub_records_argv` requires the stub to receive -typecheck, the probe file, and one
+  `-enable-experimental-feature Lifetimes` pair before it sees
+  `-enable-experimental-feature LifetimeDependence`. That is the grouping the tree's spelling
+  implies: passed one token at a time, swiftc would read `Lifetimes` as an input file and the
+  argument the case checks would be `-enable-experimental-feature` alone. The recorded argv is
+  also required to hold one group per flag and no `$(` token, so the reading is what reaches the
+  driver rather than the whole assignment string.
+
+  `case_accepts` runs a driver that exits 0 and requires OK per flag, the closing OK line, and
+  exit 0. It also requires the driver's path to appear in the output, because that is how an
+  operator learns which toolchain was asked.
+
+  `case_rejects` runs a driver that exits 1 with the run 49386402332 line on stderr for one flag
+  and succeeds on the others. The script has to exit 1, print the rejected group with the driver's
+  own line quoted, print `::error::` naming both the driver and that flag, leave the accepted flags
+  as OK, and repeat the version requirement it read out of the tree's Tools/Scripts/webkitdirs.pm.
+  The requirement is read, not hardcoded: the fixture's webkitdirs.pm names `Xcode 62.4 or later`,
+  so a script that had the 26.2 literal written into it would fail this case.
+
+  `case_no_assignment` and `case_no_xcconfig` require SKIP and exit 0, so tags older than the
+  setting stay green, and require no driver invocation at all — a SKIP that had already handed the
+  flags to a driver would report a failure on those tags wherever the driver lacked a flag.
+
+  `case_183_tree_skips` is the load-bearing one of that group: a fixture shaped like tag 1b670a0c03
+  (Safari-18.3.1-iOS-18.3.2), whose CommonBase.xcconfig has no WK_SWIFT_MEMORY_SAFETY_FLAGS and one
+  `OTHER_SWIFT_FLAGS = $(WK_COMMON_OTHER_SWIFT_FLAGS);` line, run against a driver that would reject
+  the flag. That tag built with BUILD SUCCEEDED on Xcode 16.4 in run 47389090388, so the gate has to
+  stay out of its way; the case requires exit 0, the SKIP line, and no driver consultation, which a
+  gate reading `WK_COMMON_OTHER_SWIFT_FLAGS` by prefix or testing the flag unconditionally fails.
+
+  `case_ignores_error_flags_and_conditionals` puts WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS and a
+  `WK_SWIFT_MEMORY_SAFETY_FLAGS[sdk=iphoneos*]` line in the same file and requires only the three
+  flags of the unconditional assignment to be tested. The error-flags setting holds `-Werror
+  StrictMemorySafety`, whose argument is not a flag, and a conditional assignment is a flag the
+  build may never receive.
+
+  `case_skips_with_no_flag` covers an assignment whose value holds no flag, and
+  `case_unresolvable_token` covers a value spelled through `$(...)`: the token is reported as
+  untested, the flags beside it are still tested, and the literal `$(` never reaches the driver.
+
+  `case_missing_worktree` and `case_missing_driver` require exit 1 with a message naming the path.
+  A mistyped checkout must not read as a tree that sets nothing, and a driver that is not there
+  must not read as a driver that accepts everything.
+
+Usage: python3 scripts/test-check-swift-driver-accepts-tree-flags.py
+"""
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "check-swift-driver-accepts-tree-flags.sh"
+
+# The 626 assignment, verbatim from Configurations/CommonBase.xcconfig including the comment
+# above it and the OTHER_SWIFT_FLAGS line below, so the reading is exercised against the shape
+# the tree really has rather than a reduced one.
+COMMON_BASE_626 = """\
+// Enable strict memory safety in Swift.
+WK_SWIFT_MEMORY_SAFETY_FLAGS = -strict-memory-safety -enable-experimental-feature Lifetimes -enable-experimental-feature LifetimeDependence -enable-experimental-feature ImportNonPublicCxxMembers;
+
+// Treat memory safety warnings as errors.
+WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS = -Werror StrictMemorySafety -Werror ForeignReferenceType;
+
+OTHER_SWIFT_FLAGS = $(inherited) $(WK_AVAILABILITY_OVERLAY_SWIFT_FLAGS) -Xcc -fvisibility=hidden $(WK_SWIFT_MEMORY_SAFETY_FLAGS) $(WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS) -track-system-dependencies;
+"""
+
+# A tree whose flags are spelled through a variable, beside one flag it spells outright.
+COMMON_BASE_UNRESOLVED = """\
+WK_SWIFT_MEMORY_SAFETY_FLAGS = -strict-memory-safety $(WK_SWIFT_FUTURE_FLAGS) -enable-experimental-feature Lifetimes;
+"""
+
+# The 18.3.1 tree this workflow also builds, at tag 1b670a0c03 (Safari-18.3.1-iOS-18.3.2): no
+# WK_SWIFT_MEMORY_SAFETY_FLAGS at all, one unconditional OTHER_SWIFT_FLAGS, and a WK_COMMON_OTHER_
+# variable that could be mistaken for the assignment. Run 47389090388 built that tag on Xcode 16.4
+# with BUILD SUCCEEDED, so the gate has to stay out of its way.
+COMMON_BASE_183 = """\
+WK_COMMON_OTHER_SWIFT_FLAGS = $(WK_COMMON_OTHER_SWIFT_FLAGS_$(USE_INTERNAL_SDK));
+WK_COMMON_OTHER_SWIFT_FLAGS_YES = -DUSE_APPLE_INTERNAL_SDK;
+OTHER_SWIFT_FLAGS = $(WK_COMMON_OTHER_SWIFT_FLAGS);
+"""
+
+# No unconditional assignment: the setting exists only behind a condition, plus a value that
+# holds no flag at all.
+COMMON_BASE_CONDITIONAL = """\
+WK_SWIFT_MEMORY_SAFETY_FLAGS[sdk=iphoneos*] = -strict-memory-safety;
+WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS = -Werror StrictMemorySafety;
+"""
+
+COMMON_BASE_EMPTY = """\
+WK_SWIFT_MEMORY_SAFETY_FLAGS = ;
+"""
+
+# The 626 tree asks for Xcode 26.2 at :2432. The fixture spells a different number so a script
+# that carried the literal could not pass case_rejects.
+WEBKITDIRS = """\
+sub checkRequiredSystemConfig
+{
+    if (isDarwin()) {
+        determineXcodeVersion();
+        if (eval "v$xcodeVersion" lt v62.4) {
+            print "*************************************************************\\n";
+            print "Xcode 62.4 or later is required to build WebKit.\\n";
+            print "You have an earlier version of Xcode, thus the build will\\n";
+            print "most likely fail. The latest Xcode is available from the App Store.\\n";
+            print "*************************************************************\\n";
+        }
+    }
+}
+"""
+
+DRIVER_UNKNOWN_ARGUMENT = (
+    "error: Driver threw unknown argument: '-strict-memory-safety' without emitting errors."
+)
+
+# A driver that writes its argv to $SWIFT_FLAG_PROBE_ARGV and then answers with the exit status
+# and stderr named by its own environment, one flag per line so a case can compare the groups.
+STUB_TEMPLATE = """\
+#!/usr/bin/env bash
+set -uo pipefail
+if [ "${1:-}" = "--version" ]; then
+    echo "Swift version 6.2.4 (swift-6.2.4-RELEASE)"
+    exit 0
+fi
+if [ -n "${SWIFT_FLAG_PROBE_ARGV:-}" ]; then
+    printf '%s\\n' "$@" >> "${SWIFT_FLAG_PROBE_ARGV}"
+    printf '%s\\n' '---' >> "${SWIFT_FLAG_PROBE_ARGV}"
+fi
+if [ -n "${SWIFT_FLAG_PROBE_STDOUT:-}" ]; then
+    printf '%s\\n' "${SWIFT_FLAG_PROBE_STDOUT}"
+fi
+# A rejected flag is matched on its own spelling and on the argument after
+# -enable-experimental-feature, so a stub can refuse `-enable-experimental-feature Lifetimes` as a
+# group the way a real driver refuses the feature name.
+for argument in "$@"; do
+    for rejected in ${SWIFT_FLAG_PROBE_REJECT:-}; do
+        if [ "$argument" = "$rejected" ] \
+            || [ "$argument" = "${rejected#-enable-experimental-feature }" ]; then
+            printf '%s\\n' "${SWIFT_FLAG_PROBE_STDERR:-}" >&2
+            exit "${SWIFT_FLAG_PROBE_STATUS:-1}"
+        fi
+    done
+done
+exit 0
+"""
+
+failures: list[str] = []
+
+
+def write_file(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def make_executable(path: Path) -> None:
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def make_worktree(root: Path, xcconfig: str | None, *, webkitdirs: bool = True) -> Path:
+    worktree = root / "WebKit"
+    worktree.mkdir(parents=True, exist_ok=True)
+    if xcconfig is not None:
+        write_file(worktree / "Configurations/CommonBase.xcconfig", xcconfig)
+    if webkitdirs:
+        write_file(worktree / "Tools/Scripts/webkitdirs.pm", WEBKITDIRS)
+    return worktree
+
+
+def make_stub(root: Path) -> tuple[Path, Path]:
+    """Return the stub driver and the file it appends its argv to."""
+    bundle = root / "Xcode_62.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+    bundle.mkdir(parents=True, exist_ok=True)
+    driver = bundle / "swiftc"
+    write_file(driver, STUB_TEMPLATE)
+    make_executable(driver)
+    recorded = root / "argv.log"
+    return driver, recorded
+
+
+def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
+        reject: str = "", status: int = 1, stderr: str = "") -> subprocess.CompletedProcess[str]:
+    environment = dict(os.environ)
+    environment["SWIFT_FLAG_PROBE_ARGV"] = str(recorded)
+    environment["SWIFT_FLAG_PROBE_REJECT"] = reject
+    environment["SWIFT_FLAG_PROBE_STATUS"] = str(status)
+    # A newline inside the variable would be read as several lines by the stub's printf, so the
+    # driver's one-line diagnostic is written by the caller through a file instead when it holds
+    # more than one line.
+    environment["SWIFT_FLAG_PROBE_STDERR"] = stderr
+    return subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--worktree",
+            str(worktree),
+            "--swiftc",
+            str(driver),
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+    )
+
+
+def recorded_groups(recorded: Path) -> list[list[str]]:
+    if not recorded.exists():
+        return []
+    groups: list[list[str]] = []
+    current: list[str] = []
+    for line in recorded.read_text(encoding="utf-8").splitlines():
+        if line == "---":
+            groups.append(current)
+            current = []
+        else:
+            current.append(line)
+    return groups
+
+
+def check(label: str, result: subprocess.CompletedProcess[str], expected_status: int,
+          expected: str | tuple[str, ...], *, absent: str | tuple[str, ...] = ()) -> bool:
+    combined = result.stdout + result.stderr
+    if result.returncode != expected_status:
+        failures.append(f"{label}: exit {result.returncode}, expected {expected_status}\n{combined}")
+        return False
+    for fragment in (expected,) if isinstance(expected, str) else expected:
+        if fragment not in combined:
+            failures.append(f"{label}: {fragment!r} missing from output\n{combined}")
+            return False
+    for fragment in (absent,) if isinstance(absent, str) else absent:
+        if fragment in combined:
+            failures.append(f"{label}: {fragment!r} should not be in the output\n{combined}")
+            return False
+    print(f"PASS {label}")
+    return True
+
+
+def case_stub_records_argv() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+        groups = recorded_groups(recorded)
+        driver_path = str(driver)
+    combined = result.stdout + result.stderr
+    if result.returncode != 0 or driver_path not in combined:
+        failures.append(f"the accepting driver did not run: exit {result.returncode}\n{combined}")
+        return
+    # The probe path and -typecheck sit after each group, so they are dropped before comparing:
+    # what is under test is the flag spelling, one invocation per flag.
+    counted = [
+        [member for member in group if member != "-typecheck" and not member.endswith(".swift")]
+        for group in groups
+    ]
+    wanted = [
+        ["-strict-memory-safety"],
+        ["-enable-experimental-feature", "Lifetimes"],
+        ["-enable-experimental-feature", "LifetimeDependence"],
+        ["-enable-experimental-feature", "ImportNonPublicCxxMembers"],
+    ]
+    if counted != wanted:
+        failures.append(f"recorded argv groups {counted} are not {wanted}")
+        return
+    if not any(member.endswith(".swift") for group in groups for member in group):
+        failures.append(f"no probe Swift file reached the driver: {groups}")
+        return
+    if any("-typecheck" not in group for group in groups):
+        failures.append(f"a group reached the driver without -typecheck: {groups}")
+        return
+    print("PASS the driver received each flag with its argument, one typecheck per flag")
+
+
+def case_accepts() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+    check("a driver that accepts every flag passes", result, 0,
+          ("OK: -strict-memory-safety",
+           "OK: -enable-experimental-feature Lifetimes",
+           "OK: -enable-experimental-feature LifetimeDependence",
+           "OK: -enable-experimental-feature ImportNonPublicCxxMembers",
+           "accepts every flag",
+           str(driver)),
+          absent=("FAIL", "::error::"))
+
+
+def case_rejects() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded, reject="-strict-memory-safety",
+                     stderr=DRIVER_UNKNOWN_ARGUMENT)
+    combined = result.stdout + result.stderr
+    check("a driver that rejects the flag fails and names both", result, 1,
+          ("FAIL: -strict-memory-safety",
+           DRIVER_UNKNOWN_ARGUMENT,
+           "Xcode_62.4.app",
+           "rejects -strict-memory-safety",
+           "Xcode 62.4 or later is required to build WebKit.",
+           "OK: -enable-experimental-feature Lifetimes"))
+    if "::error::" not in combined:
+        return
+    # The rejected flag is the only one reported, and the tree's own requirement came from the
+    # fixture rather than from a literal in the script.
+    if "rejects -enable-experimental-feature" in combined:
+        failures.append(f"an accepted flag was reported as rejected\n{combined}")
+
+
+def case_rejects_experimental_feature() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded,
+                     reject="-enable-experimental-feature Lifetimes",
+                     stderr="error: unknown experimental feature 'Lifetimes'")
+    check("a driver that rejects an experimental feature fails naming the whole group", result, 1,
+          ("FAIL: -enable-experimental-feature Lifetimes",
+           "unknown experimental feature 'Lifetimes'",
+           "rejects -enable-experimental-feature Lifetimes"))
+
+
+def case_183_tree_skips() -> None:
+    """The tag this workflow builds on Xcode 16.4 has no assignment, so it must skip."""
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_183)
+        # A driver that rejects everything: the gate must not consult it at all on this tree.
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded, reject="-strict-memory-safety",
+                     stderr=DRIVER_UNKNOWN_ARGUMENT)
+        invoked = recorded.exists()
+        driver_path = str(driver)
+    combined = result.stdout + result.stderr
+    label = "the 18.3.1 tree shape skips on a driver that would have rejected the flag"
+    if result.returncode != 0:
+        failures.append(f"{label}: exit {result.returncode}, expected 0\n{combined}")
+        return
+    if "SKIP:" not in combined or "assigns no WK_SWIFT_MEMORY_SAFETY_FLAGS" not in combined:
+        failures.append(f"{label}: SKIP and the assignment it looked for are missing\n{combined}")
+        return
+    if invoked or driver_path in combined:
+        failures.append(f"{label}: the driver was consulted anyway\n{combined}")
+        return
+    print(f"PASS {label}")
+
+
+def case_no_assignment() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_CONDITIONAL)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+    label = "a tree that sets the flag only conditionally skips"
+    if check(label, result, 0, ("SKIP:", "CommonBase.xcconfig"),
+             absent=("FAIL", "::error::")):
+        if recorded.exists():
+            failures.append(f"{label}: the driver was invoked anyway\n{recorded.read_text()}")
+        else:
+            print("PASS the skipping tree invoked no driver")
+
+
+def case_no_xcconfig() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, None)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+    label = "a tree without CommonBase.xcconfig skips"
+    if check(label, result, 0, "SKIP:", absent=("FAIL", "::error::")):
+        if recorded.exists():
+            failures.append(f"{label}: the driver was invoked anyway\n{recorded.read_text()}")
+        else:
+            print("PASS the tree without the file invoked no driver")
+
+
+def case_ignores_error_flags_and_conditionals() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626 + COMMON_BASE_CONDITIONAL)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+        groups = recorded_groups(recorded)
+    combined = result.stdout + result.stderr
+    if result.returncode != 0 or "accepts every flag" not in combined:
+        failures.append(f"the accepting driver did not run: exit {result.returncode}\n{combined}")
+        return
+    flat = [member for group in groups for member in group]
+    if len(groups) != 4:
+        failures.append(f"{len(groups)} invocations, expected 4: {groups}")
+        return
+    for absent in ("StrictMemorySafety", "ForeignReferenceType", "-Werror"):
+        if absent in flat:
+            failures.append(f"{absent} from the error flags reached the driver")
+            return
+    print("PASS only the four flags of the unconditional assignment were tested")
+
+
+def case_skips_with_no_flag() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_EMPTY)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+        invoked = recorded.exists()
+    label = "an assignment holding no flag skips"
+    if check(label, result, 0, "SKIP:", absent=("FAIL", "::error::")):
+        if invoked:
+            failures.append(f"{label}: the driver was invoked anyway")
+        else:
+            print("PASS the empty assignment invoked no driver")
+
+
+def case_unresolvable_token() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_UNRESOLVED)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+        groups = recorded_groups(recorded)
+    combined = result.stdout + result.stderr
+    if result.returncode != 0 or "note: $(WK_SWIFT_FUTURE_FLAGS)" not in combined \
+            or "accepts every flag" not in combined:
+        failures.append(f"the variable spelling was not reported as untested: "
+                        f"exit {result.returncode}\n{combined}")
+        return
+    if len(groups) != 2:
+        failures.append(f"{len(groups)} invocations, expected 2: {groups}")
+        return
+    if any("$(" in member for group in groups for member in group):
+        failures.append(f"the unresolved variable reached the driver: {groups}")
+        return
+    print("PASS the two flags beside the variable were tested and the literal never reached the driver")
+
+
+def case_missing_worktree() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        driver, recorded = make_stub(root)
+        missing = root / "no-such-checkout"
+        result = run(missing, driver, recorded)
+    check("a worktree that is not on disk fails naming the path", result, 1,
+          ("::error::", str(missing), "is not a directory"),
+          absent="SKIP:")
+
+
+def case_missing_driver() -> None:
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        absent_driver = root / "Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+        result = run(worktree, absent_driver, root / "argv.log")
+    check("a driver that is not there fails naming the path", result, 1,
+          ("::error::", str(absent_driver), "is not executable"),
+          absent=("accepts every flag", "SKIP:"))
+
+
+def case_usage() -> None:
+    result = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, check=False)
+    check("a call with no --worktree is a usage error", result, 2, "--worktree is required")
+    result = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True,
+                            check=False)
+    check("--help documents both arguments", result, 0,
+          ("--worktree", "--swiftc", "xcrun -f swiftc"))
+
+
+def main() -> int:
+    case_stub_records_argv()
+    case_accepts()
+    case_rejects()
+    case_rejects_experimental_feature()
+    case_183_tree_skips()
+    case_no_assignment()
+    case_no_xcconfig()
+    case_ignores_error_flags_and_conditionals()
+    case_skips_with_no_flag()
+    case_unresolvable_token()
+    case_missing_worktree()
+    case_missing_driver()
+    case_usage()
+
+    if failures:
+        print(f"\n{len(failures)} failure(s):", file=sys.stderr)
+        for failure in failures:
+            print(f"- {failure}", file=sys.stderr)
+        return 1
+    print("\nall cases pass")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

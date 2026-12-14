@@ -425,6 +425,24 @@ jobs:
           du -sh .git || true
           df -h / || true
 
+      - name: Refuse a build whose Swift driver rejects a flag the tree sets
+        run: |
+          set -euo pipefail
+          # Configurations/CommonBase.xcconfig at the 626 commit pastes
+          # WK_SWIFT_MEMORY_SAFETY_FLAGS into OTHER_SWIFT_FLAGS, so every Swift target receives
+          # -strict-memory-safety and three -enable-experimental-feature arguments. The Swift 6.1
+          # driver that Xcode 16.4 ships has no such flag and exits non-zero while parsing its own
+          # arguments, so run 49386402332 built that commit with the default xcode input and spent
+          # 44m32s in Build before JavaScriptCore died on
+          # "Driver threw unknown argument: '-strict-memory-safety' without emitting errors."
+          # That line reached only diagnostics/build.log, because the Build step redirects its whole
+          # output and tails 60 lines into the job log. Asking the selected driver about each flag
+          # here costs seconds instead.
+          #
+          # The tree is on disk by now and Select Xcode has already run, which is the whole reason
+          # this step sits here: it is the first point where both sides of the mismatch exist.
+          bash scripts/check-swift-driver-accepts-tree-flags.sh --worktree "$GITHUB_WORKSPACE/WebKit"
+
       - name: Refuse a package that names a private address or a credential
         run: |
           set -euo pipefail
