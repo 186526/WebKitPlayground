@@ -24,6 +24,11 @@ REMOTE=${PAGES_REMOTE:-origin}
 [ -f "$PAGES/catalog.json" ] || { echo "缺文件：$PAGES/catalog.json" >&2; exit 1; }
 [ -f "$PAGES/detectors.js" ] || { echo "缺文件：$PAGES/detectors.js" >&2; exit 1; }
 [ -f "$PAGES/matcher.js" ] || { echo "缺文件：$PAGES/matcher.js" >&2; exit 1; }
+[ -f "$PAGES/macos-availability.json" ] || { echo "缺文件：$PAGES/macos-availability.json" >&2; exit 1; }
+
+# 两份数据文件的判据见 docs/webkit-override-agent.md 第十一节。校验放在造树之前，
+# 数据不成立时连提交对象都不创建。
+python3 "$HERE/validate-pages.py" "$PAGES"
 
 push=0
 case "${1:-}" in

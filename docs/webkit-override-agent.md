@@ -245,9 +245,13 @@ PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push     # 推 gh-pages
 
 `PAGES_REMOTE` 默认是 `origin`；本仓库的 `origin` 是 HTTPS 且缺 workflow scope，推送会失败，所以这里显式指定 `sshpush`。
 
-站点是静态文件，发布前不再跑生成脚本。`packaging/publish-pages.sh` 逐项检查 `pages/index.html`、`catalog.json`、`detectors.js`、`matcher.js` 四个文件存在，缺任一个就退出 1。原先的生成器 `pages/build-versions.py` 与其输出 `versions.json` 已在提交 `5795d8b` 删除，那一版按 WebKit tag 逐个 probe 版本；现在的 `catalog.json` 直接取 MDN 的 browser-compat-data（`8.1.12`）里的 `browsers.safari` 与 `browsers.safari_ios`。
+站点是静态文件，发布前不再跑生成脚本。`packaging/publish-pages.sh` 先逐项检查 `pages/index.html`、`catalog.json`、`macos-availability.json`、`detectors.js`、`matcher.js` 五个文件存在，缺任一个就退出 1，再调用 `packaging/validate-pages.py` 校验两份数据文件，通过之后才造树、建提交。原先的生成器 `pages/build-versions.py` 与其输出 `versions.json` 已在提交 `5795d8b` 删除，那一版按 WebKit tag 逐个 probe 版本；现在的 `catalog.json` 直接取 MDN 的 browser-compat-data（`8.1.12`）里的 `browsers.safari` 与 `browsers.safari_ios`。
 
-**判据**：`catalog.json` 能解析成 JSON，`probes` 有 63 条，`safari` 与 `safariIos` 各 51 行，每行的 `features` 覆盖全部 63 个 probe id。
+```bash
+python3 packaging/validate-pages.py        # 只跑校验，打印两项读数
+```
+
+**判据**：`catalog.json` 能解析成 JSON，`probes` 有 63 条，`safari` 与 `safariIos` 各 51 行，每行的 `features` 恰好覆盖全部 63 个 probe id；`macos-availability.json` 的 `releases` 有 23 个键，每个键去掉末尾 `.0` 后都在 `catalog.json` 的 `safari` 版本号里，每条 `macos` 名字都能在自己的 `quote` 里找到。任何一条不成立时 `validate-pages.py` 以 1 退出，打印文件路径与第一条不成立的判定，`publish-pages.sh` 随即停止，gh-pages 上不会出现半个站点。
 
 ### macOS 这一列的数据从哪来
 
