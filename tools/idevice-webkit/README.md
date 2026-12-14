@@ -403,7 +403,7 @@ ARCH=arm64e ./build.sh                       # the arm64e slice, on the device
 LIPO=llvm-lipo ./package-deb.sh              # both slices into one .deb
 bash tests/run.sh                            # the C suite, the slice checks, the signer
 python3 tests/test-slice-checks.py           # each check's failure when its tool is missing
-./simulate-install.sh                        # postinst/prerm through dpkg, 11 cases
+./simulate-install.sh                        # postinst/prerm through dpkg, 11 cases; SIM_ROOT guarded
 ```
 
 `tests/run.sh` stops when `llvm-objdump` or `llvm-nm` is absent, because its
@@ -419,3 +419,12 @@ without `_write_file`, a Python reader given a file it cannot open, a
 name them. A missing slice stops the packaging: one slice loads only in a
 process of its own architecture. On Linux, `lipo` is usually `llvm-lipo`, so
 pass `LIPO=llvm-lipo`.
+
+`simulate-install.sh` clears its own root with `rm -rf "$SIM_ROOT"`, so it
+passes the value through `packaging/sim-root-guard.sh` before that line and
+exits 1 with the guard's message when the value is refused: a symlink
+(`SIM_ROOT=<root>/lib/` empties the link target under GNU coreutils), a `..`
+that crosses a link (`<root>/lib/../lib` empties what the link points at while
+the link survives), the root directory, a single-component directory, the
+repository root or `$HOME`. The default `<tmpdir>/idevice-webkit-sim` is
+accepted. `scripts/test-idevice-simulate-install-guard.py` pins both sides.
