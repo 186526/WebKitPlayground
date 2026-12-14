@@ -130,4 +130,23 @@ python3 scripts/test-check-workflow-context-availability.py
 
 行号是否落在表达式所在的那一行，用本机 `~/go/bin/actionlint`（`v1.7.12`，Go 源码编译）对照过一次：一份写了 run-name、顶层 concurrency、顶层 env、runs-on、`jobs.<job_id>.if`、timeout-minutes、name、`steps.if` 八处违规的合成工作流，actionlint 报 9 条 `[expression]`，检查器报出同样的 9 条，行号与上下文名逐条相同。这次对照是手工执行的一次核对，不是 CI 的一环；检查器本身不调用 actionlint，见第 4 节。
 
-`scripts/test-check-workflow-context-availability.py` 在本机跑完 88 项检查用时约 2 秒，最后一行 `all cases pass`。新增的用例把本节改掉的识别缺陷各自钉住两个方向：`RUNNER.TEMP` 被拒而 `GITHUB.REF` 通过；`toJson(runner)` 被拒而 `toJson(github)` 通过；裸 `if: runner != null` 被拒且计入受表管辖的计数，而 `if: github.ref == ...` 通过；引号字面量里的 `runner.temp` 不判为上下文，而同一行字面量之外的 `runner.os` 仍被拒；单引号字面量里的 `}}` 不结束表达式，而同一字面量里没有 `}}` 时照常通过；键上的表达式按父键判定，父键允许时通过；折行块里跨源码行的表达式报开始那一行；只有开头标记、没有引号外闭合 `}}` 的表达式在单独一棵树与真实 5 文件树上都落一条文件级 finding 并退出 1。另有折行 `>` 块报真实行号、同一折行块里两处相同表达式各报自己那一行、非 UTF-8 文件落成 finding 而不是 traceback 三个用例。拿整套 88 项去跑改动前更早的检查器（`8f3ba43`），15 项失败，说明这些断言不是空转的；其中 `a bare if: github.ref == 'refs/heads/main' passes` 与 `a refused context outside the literal on the same line is still refused` 在旧检查器上恰好也给出正确结论。本轮修复对应的用例拿最近两版 tip 的检查器跑：`372c541` 上六项失败，分别是字面量里的 `}}`、键上表达式两例、跨行的表达式行号、未闭合表达式的两例；`1a63b80` 上两项失败，即未闭合表达式的两例。另有一项（字面量里 `}}` 之后没有点名任何被拒上下文则该通过）在旧检查器上本来就通过，它守的是不要修过头。
+`scripts/test-check-workflow-context-availability.py` 在本机跑完 99 项检查用时约 4 秒，最后一行 `all cases pass`。第 8 节那 11 项由权限守卫带来，其余用例把本节改掉的识别缺陷各自钉住两个方向：`RUNNER.TEMP` 被拒而 `GITHUB.REF` 通过；`toJson(runner)` 被拒而 `toJson(github)` 通过；裸 `if: runner != null` 被拒且计入受表管辖的计数，而 `if: github.ref == ...` 通过；引号字面量里的 `runner.temp` 不判为上下文，而同一行字面量之外的 `runner.os` 仍被拒；单引号字面量里的 `}}` 不结束表达式，而同一字面量里没有 `}}` 时照常通过；键上的表达式按父键判定，父键允许时通过；折行块里跨源码行的表达式报开始那一行；只有开头标记、没有引号外闭合 `}}` 的表达式在单独一棵树与真实 5 文件树上都落一条文件级 finding 并退出 1。另有折行 `>` 块报真实行号、同一折行块里两处相同表达式各报自己那一行、非 UTF-8 文件落成 finding 而不是 traceback 三个用例。拿整套 88 项去跑改动前更早的检查器（`8f3ba43`），15 项失败，说明这些断言不是空转的；其中 `a bare if: github.ref == 'refs/heads/main' passes` 与 `a refused context outside the literal on the same line is still refused` 在旧检查器上恰好也给出正确结论。本轮修复对应的用例拿最近两版 tip 的检查器跑：`372c541` 上六项失败，分别是字面量里的 `}}`、键上表达式两例、跨行的表达式行号、未闭合表达式的两例；`1a63b80` 上两项失败，即未闭合表达式的两例。另有一项（字面量里 `}}` 之后没有点名任何被拒上下文则该通过）在旧检查器上本来就通过，它守的是不要修过头。
+
+## 8. 每个工作流只申请读权限
+
+五个工作流都只做两件事：`actions/checkout@v4` 取本仓库的树，`actions/upload-artifact@v4` 上传产物；`build-webkit.yml` 另用 `actions/cache/restore@v4`、`actions/cache/save@v4` 与 `actions/setup-node@v4`。没有一份执行 `git push`、创建 release、评论 PR，也没有一处读 `secrets` 或在表达式里点 `GITHUB_TOKEN`。这些都不需要写权限，而没写顶层 `permissions:` 的工作流会继承仓库默认值，那个默认值可能是可写的。
+
+所以五份文件都声明同一个顶层块：
+
+```yaml
+permissions:
+  contents: read
+```
+
+这份声明放在文件末尾，不放在顶部的 `name:` 之后。每个门禁都会把下方每一行往下推，而仓库里已有按行号引用这些工作流的句子，一共七处：`patches/ios16-ipc-message-number-translation.patch` 引用 `build-webkit.yml` 的一处行号（`77`），它的 `-626` 双胞胎引用两处（`77` 与 `706-707`），`docs/ios16-patched-dyld-install-and-verify.md` 引用 `basebin-build.yml` 的三处行号，本文第 4 节引用 `build-jsc-27-probe.yml` 的 `runs-on` 那一行。在 `name:` 之后插入三行会把这些行号整体移动，`scripts/check-workflow-anchors.py` 随即对这七处各报一条 finding，`Result: FAIL (7 finding(s))`。放在文件末尾时下方没有被引用的行，行号一个都不动，该检查器在改动后仍 `Result: PASS`。
+
+YAML 里顶层键的先后不影响语义，GitHub 读的是映射而不是行序，所以末尾这份块与写在顶部等价。它属于最上层的映射：与 `jobs:` 同缩进、前面不接任何列表项，所以不会被读成某个 step 的键。
+
+真的需要更高权限的 job 应当写在 `jobs.<job_id>.permissions` 下，顶层这份默认值继续压住其余 job；当前五份文件没有这样的 job，因此没有一条 job 级声明。
+
+`scripts/test-check-workflow-context-availability.py` 读真实的 `.github/workflows/` 目录，后缀取检查器自己的 `WORKFLOW_SUFFIXES`（`*.yml` 与 `*.yaml` 两种，GitHub 两种都加载），要求每份文件都有顶层 `permissions:`，且值恰好是 `{contents: read}`，缺块、空块、更宽的作用域各自失败。它读的是目录而不是写死的文件名列表，所以新增第六份工作流却没写这份块时，这个用例会在下一次运行时失败，不需要有人改脚本；只看 `*.yml` 的话，新增的 `.yaml` 工作流会被放过，那正是这份守卫要拦的形状。另有一组用例把树复制到临时目录后种一份第六工作流，分别钉住「没有块」「`contents: write`」「空块」三种失败与「job 级例外」那种通过，再为 `.yaml` 种三份：没有块、`contents: write`、`contents: read`，钉住放宽后缀后既不漏判也不误判。目录里一份工作流都没有时这个用例失败，所以更宽的通配符不会变成空转。

@@ -464,3 +464,8 @@ jobs:
             diagnostics/artifact/dopamine-commit.txt
           if-no-files-found: error
           retention-days: 14
+
+# Least privilege: every job here checks out the tree and uploads artifacts, so the
+# token only needs read access to the repository contents.
+permissions:
+  contents: read

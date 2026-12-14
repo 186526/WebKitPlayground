@@ -17,25 +17,52 @@ row edited in one place and not the other fails here, and it requires the real t
 non-zero count of governed expressions, so a checker that stopped reading workflows cannot pass by
 finding nothing.
 
+The workflow shape is the subject here too, so the suite also reads every file in
+`.github/workflows/` and requires a top-level `permissions:` block of exactly `contents: read`. A
+workflow with none inherits the repository default, which grants write access a checkout-and-upload
+job never needs; a sixth workflow added without the block fails without anyone editing this suite,
+and a planted copy pins that in both directions. A job that genuinely needs another scope declares
+it under `jobs.<job_id>.permissions`, which this check leaves to that job.
+
 Usage: python3 scripts/test-check-workflow-context-availability.py
 """
 from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts/check-workflow-context-availability.py"
 DOC = REPO / "docs/ios16-workflow-context-availability.md"
 WORKFLOWS = REPO / ".github/workflows"
 BUDGET_SECONDS = 15.0
+PERMISSIONS = {"contents": "read"}
 
 failures: list[str] = []
+
+
+def checker_module():
+    """The context checker, loaded once so this suite reads its own list of workflow suffixes.
+
+    GitHub loads ``.yml`` and ``.yaml`` alike, and the checker enumerates both. Taking the tuple
+    from there means a suffix added to one side cannot leave the other enumerating less.
+    """
+    spec = importlib.util.spec_from_file_location("context_availability", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+WORKFLOW_SUFFIXES = checker_module().WORKFLOW_SUFFIXES
 
 
 def check(label: str, condition: bool, detail: str) -> None:
@@ -80,6 +107,58 @@ def case(label: str, workflow: str, expected_status: int,
 def finding_count(result: subprocess.CompletedProcess[str]) -> int:
     match = re.search(r"Result: FAIL \((\d+) finding", result.stdout + result.stderr)
     return int(match.group(1)) if match else 0
+
+
+def permissions_problem(path: Path) -> str | None:
+    """Why ``path`` does not declare the least-privilege block, or ``None`` when it does.
+
+    A workflow with no top-level ``permissions:`` inherits whatever the repository default grants,
+    which is write access on the token a build job never needs. Every workflow here only checks out
+    the tree and uploads artifacts, so the block is the same one in all of them and the check reads
+    it by value rather than trusting the key's presence. A job that needs more declares it under
+    ``jobs.<job_id>.permissions``: that is a job-level exception, and this check leaves it alone
+    because the top-level block still holds the default down for every other job.
+    """
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as error:
+        return f"{path} is not loadable as YAML: {error}"
+    if not isinstance(document, dict):
+        return f"{path} is not a workflow mapping"
+    if "permissions" not in document:
+        return f"{path} declares no top-level permissions: block"
+    declared = document["permissions"]
+    if not isinstance(declared, dict) or not declared:
+        return f"{path} declares permissions: {declared!r} instead of a mapping"
+    if declared != PERMISSIONS:
+        return f"{path} declares permissions: {declared!r} instead of {PERMISSIONS!r}"
+    return None
+
+
+def workflow_files(root: Path) -> list[Path]:
+    """Every workflow under ``root``, whichever extension GitHub would load.
+
+    GitHub runs ``.yml`` and ``.yaml`` alike, and the context checker reads both through the same
+    ``WORKFLOW_SUFFIXES`` tuple this mirrors. A guard that globbed only ``*.yml`` would pass a
+    ``.yaml`` workflow added without the block, which is the case the guard exists to catch.
+    """
+    return sorted({path for pattern in WORKFLOW_SUFFIXES for path in root.glob(pattern)})
+
+
+def permissions_report(root: Path) -> str | None:
+    """The first workflow under ``root`` that does not declare the block, or ``None`` for none.
+
+    The real tree is read rather than a list of names written here, so a sixth workflow added
+    without the block fails the suite on the next run, without anyone editing it.
+    """
+    workflows = workflow_files(root)
+    if not workflows:
+        return f"{root} holds no *.yml or *.yaml workflow, so nothing was checked"
+    for workflow in workflows:
+        problem = permissions_problem(workflow)
+        if problem is not None:
+            return problem
+    return None
 
 
 def exact_findings(label: str, workflow: str, expected_findings: int,
@@ -342,7 +421,7 @@ jobs:
           "literal, so GitHub refuses this file at load time"))
     with tempfile.TemporaryDirectory(prefix="context-availability-") as directory:
         root = Path(directory)
-        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        for workflow in workflow_files(WORKFLOWS):
             (root / workflow.name).write_text(workflow.read_text(encoding="utf-8"),
                                               encoding="utf-8")
         (root / "alien.yml").write_text(
@@ -754,6 +833,99 @@ jobs:
           "runner-label" not in result.stdout + result.stderr
           and "xcode-27" not in result.stdout + result.stderr,
           result.stdout + result.stderr)
+
+    # Least privilege: every workflow checks out the tree and uploads artifacts, so a workflow with
+    # no top-level permissions: block inherits the repository default, which can write. The check is
+    # read off the real tree, so a sixth workflow added without the block fails here; the control
+    # cases below plant one so this assertion cannot pass by finding nothing to examine.
+    problem = permissions_report(WORKFLOWS)
+    check("every workflow in the real tree declares only contents: read",
+          problem is None, problem or "")
+    check("the real tree check reads more than one workflow",
+          len(workflow_files(WORKFLOWS)) > 1,
+          f"{len(workflow_files(WORKFLOWS))} workflow(s) under {WORKFLOWS}")
+
+    with tempfile.TemporaryDirectory(prefix="workflow-permissions-") as directory:
+        root = Path(directory)
+        for workflow in workflow_files(WORKFLOWS):
+            shutil.copy2(workflow, root / workflow.name)
+        check("the copied tree passes before a workflow is planted",
+              permissions_report(root) is None, permissions_report(root) or "")
+        # A sixth workflow with no block, exactly the shape the next mission could add by copying a
+        # job into a new file. It carries no expression, which is why the context checker stays
+        # silent about it: this check is the only thing that would catch it.
+        (root / "sixth.yml").write_text(
+            "name: sixth\non:\n  workflow_dispatch:\n"
+            "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        planted = permissions_report(root)
+        check("a planted sixth workflow with no permissions block fails",
+              planted is not None and "sixth.yml" in planted and "no top-level permissions" in planted,
+              planted or "the planted workflow passed")
+        (root / "sixth.yml").unlink()
+        # A block that names a wider scope is the other way to get this wrong: present, non-empty,
+        # and still more than a checkout-and-upload job needs.
+        (root / "sixth.yml").write_text(
+            "name: sixth\non:\n  workflow_dispatch:\npermissions:\n  contents: write\n"
+            "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        widened = permissions_report(root)
+        check("a planted sixth workflow with contents: write fails",
+              widened is not None and "sixth.yml" in widened and "contents" in widened,
+              widened or "the widened workflow passed")
+        # An empty mapping is not a declaration: it declares nothing and inherits the default.
+        (root / "sixth.yml").write_text(
+            "name: sixth\non:\n  workflow_dispatch:\npermissions:\n"
+            "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        empty = permissions_report(root)
+        check("a planted sixth workflow with an empty permissions block fails",
+              empty is not None and "sixth.yml" in empty,
+              empty or "the empty block passed")
+        (root / "sixth.yml").write_text(
+            "name: sixth\non:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n"
+            "  j:\n    runs-on: ubuntu-latest\n    permissions:\n      actions: write\n"
+            "    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        # The job-level block is the declared escape hatch: a job that genuinely needs something
+        # else says so there, and the workflow default stays read-only. Both directions are pinned —
+        # the top-level block still has to be exactly contents: read.
+        check("a job-level exception under a read-only default passes",
+              permissions_report(root) is None, permissions_report(root) or "")
+        (root / "sixth.yml").unlink()
+        # GitHub loads `.yaml` as readily as `.yml`, and a guard that globbed only the latter would
+        # pass a new workflow added with the other extension. The three cases below pin the widening
+        # in both directions, so it neither misses a `.yaml` nor rejects a correct one.
+        (root / "seventh.yaml").write_text(
+            "name: seventh\non:\n  workflow_dispatch:\n"
+            "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        planted_yaml = permissions_report(root)
+        check("a planted .yaml workflow with no permissions block fails",
+              planted_yaml is not None and "seventh.yaml" in planted_yaml
+              and "no top-level permissions" in planted_yaml,
+              planted_yaml or "the planted .yaml workflow passed")
+        (root / "seventh.yaml").write_text(
+            "name: seventh\non:\n  workflow_dispatch:\npermissions:\n  contents: write\n"
+            "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        widened_yaml = permissions_report(root)
+        check("a planted .yaml workflow with contents: write fails",
+              widened_yaml is not None and "seventh.yaml" in widened_yaml,
+              widened_yaml or "the widened .yaml workflow passed")
+        (root / "seventh.yaml").write_text(
+            "name: seventh\non:\n  workflow_dispatch:\npermissions:\n  contents: read\n"
+            "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        check("a planted .yaml workflow that declares contents: read passes",
+              permissions_report(root) is None, permissions_report(root) or "")
+        (root / "seventh.yaml").unlink()
+        empty_tree = root / "empty"
+        empty_tree.mkdir()
+        report = permissions_report(empty_tree)
+        check("a tree with no workflow at all fails instead of passing over nothing",
+              report is not None and "nothing was checked" in report,
+              report or "the empty tree passed")
 
     # The document prints the table, and both copies must agree row for row. A row added to the
     # checker and not to the document, or a context dropped from one side, fails here.

@@ -158,3 +158,8 @@ jobs:
               echo
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+# Least privilege: every job here checks out the tree and uploads artifacts, so the
+# token only needs read access to the repository contents.
+permissions:
+  contents: read
