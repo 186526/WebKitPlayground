@@ -12,8 +12,9 @@ resolves it, and fails on the ones that do not exist. Only these forms count as 
 under docs/, scripts/, tools/, patches/, packaging/ or pages/, written with that prefix. The last
 three are read the same way as the first three, and for the same reason: a document that cites a
 patch, a packaging script or a site file is pointing at evidence, and the prefix it happens to
-carry says nothing about whether the file is there. Measured before the prefixes were added, 60
-cited paths under patches/, packaging/ and pages/ were never looked at.
+carry says nothing about whether the file is there. Measured before the prefixes were added, 69
+distinct cited paths under patches/, packaging/ and pages/ never matched the extractor at all, 63
+of them ending in a file extension and 60 of those resolving to a regular file.
 
 A path is resolved, not pattern-matched. A citation is read as written from the repository root
 first (`./docs/x.md`, `docs/x.md` and `../../docs/x.md` all land on the same file), and when that
