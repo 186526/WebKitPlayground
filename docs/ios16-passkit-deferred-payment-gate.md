@@ -129,8 +129,9 @@ PassKit 没有这个类，软链接本来也取不到它，保留声明只会得
 
 上下文选的是两棵树里逐字节相同的那些行：`HAVE_PASSKIT_AUTOMATIC_RELOAD_PAYMENTS`、
 `HAVE_PASSKIT_MULTI_MERCHANT_PAYMENTS` 与 `HAVE_PASSKIT_PAYMENT_ORDER_DETAILS` 在上，
-`HAVE_PASSKIT_DEFAULT_SHIPPING_METHOD`、块自己的 `#endif` 和它后面那一行空行在下。两棵树的绝对行号差 8
-行，但这段上下文一致，所以普通 `git apply` 在两边都干净应用，不需要按行号钉死。
+`HAVE_PASSKIT_DEFAULT_SHIPPING_METHOD`、块自己的 `#endif` 和它后面那一行空行在下。两棵树的绝对行号差 3
+行（`git apply -v` 在 626 树报偏移 0、在 18.3.1 树报偏移 3），但这段上下文一致，所以普通 `git apply` 在
+两边都干净应用，不需要按行号钉死。
 
 ## 7. checker 的三个答案
 
@@ -193,9 +194,9 @@ git -C /tmp/wk626chk show HEAD:Source/WTF/wtf/PlatformHave.h > /tmp/passkit/Sour
 python3 scripts/check-passkit-deferred-payments-gate.py --needs-gate \
   --platform-have /tmp/passkit/Source/WTF/wtf/PlatformHave.h                       # 0
 
-git -C /tmp/wk626chk apply --check patches/ios16-passkit-deferred-payment-gate.patch      # 0
+git -C /tmp/wk626chk apply --check "$PWD/patches/ios16-passkit-deferred-payment-gate.patch"      # 0
 git -C /home/real186/project/ipad-pro-m2/.tmp183/wk183 apply --check \
-  patches/ios16-passkit-deferred-payment-gate.patch                                # 0
+  "$PWD/patches/ios16-passkit-deferred-payment-gate.patch"                         # 0
 
 cd /tmp/passkit && git init -q . && git add -A && git commit -qm base
 git apply /home/real186/project/ipad-pro-m2/WebKitPlayground/patches/ios16-passkit-deferred-payment-gate.patch
