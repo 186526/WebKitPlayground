@@ -152,6 +152,8 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 否定形态单独处理：`#if !HAVE(...)`、`#ifndef HAVE_...`、`#if !defined(HAVE_...)`、`#if HAVE(...) == 0` 都是宏为 0 的分支，正是 16.1 上编译进去的那一支，绝不能算门。`CGImageGetContentHeadroom` 接受两个门中的任意一个（`_WKThumbnailView.mm` 走 HDR 宏、`NativeImageCG.cpp` 走自己的宏），其余名字各只有一个。
 
+`CONSUMERS` 的九个文件按路径读取，文件读不到时其中的名字就离开了覆盖范围。表头为某个文件所需的宏定义了块、而该文件缺失时，它算一条 finding：普通模式打印 `FAIL <path>: not found under <root>, so its absent ImageIO names are not checked` 并退出 1；`--needs-gate` 打印 `cannot tell: <path> is not under <root>, so it cannot be checked for an absent ImageIO name` 并退出 1。一个文件需要几个宏时，只有这些宏全都没有块才算可以缺失，`ShareableGainMap.cpp` 在 18.3.1 树上就属于这种情形：那里没有 `HAVE_SUPPORT_HDR_DISPLAY_APIS` 的块，文件缺失只打印一条点名 note。该树仍带着两个 `CGImageSource` 宏的块，所以普通模式照常走用例比对并以 `Result: PASS` 收尾，`--needs-gate` 保持 3；一个门禁宏的块都没有的树则在 note 之后以 `Result: PASS (skipped)` 收尾。九个文件全部缺失时，脚本不打印 `ok   every absent ImageIO name sits behind a guard that is off`，改说 `FAIL no listed consumer file exists under <root>`。有文件被豁免缺失时该句也不打印，脚本逐个打印点名 note 说明这个文件没有被读到；`--needs-gate` 在部分文件缺失时打印 `not needed: only N of the M listed consumer files were read under <root>`。626 树带齐九个文件，普通模式照旧 38 条 FAIL、退出 1，判定模式 38 条 `needed`、退出 0；`.tmp183/wk183` 缺 `ShareableGainMap.cpp`，它的 HDR 宏没有块，属于豁免缺失，普通模式打印一条点名 note 后 `Result: PASS`、退出 0，判定模式打印同一条 note 与 `not needed: only 8 of the 9 listed consumer files were read under ...`、退出 3。
+
 退出码：`0` 需要补丁、`1` 无法判断、`3` 不需要。`--needs-gate` 时 `0` 与 `3` 的含义不变，`1` 仍表示无法读取。
 
 ## 8. 四棵树上的读数
@@ -165,7 +167,7 @@ WebCore 与 WebKit 两个 target 各有一份 allowlist，宏关闭后对应名�
 
 未打补丁那 38 条 = 宏表 8 条（`HAVE_SUPPORT_HDR_DISPLAY_APIS` 在 iOS 16.1/17.0/18.4/25.0 上为 1；`HAVE_SUPPORT_HDR_DISPLAY` 在 iOS 16.1/17.5、macCatalyst 16.1 与 macOS 15 上为 1）加可达引用 30 条。18.3.1 树整棵 `grep -c SUPPORT_HDR_DISPLAY` 得 0，没有 `ShareableGainMap` 文件，`ImageIOSPI.h` 只有 7 个 `IMAGEIO_EXTERN` 声明（5 个常量、2 个函数）加 2 个裸声明，因此没有可达引用。该树的 `PlatformHave.h:1521-1529` 带着两个 `CGImageSource` 宏的 17.0 条件块，所以普通模式走用例比对并以 `Result: PASS` 收尾，而不是打印 `SKIP`；`--needs-gate` 报 3，因为这两个宏在那个部署目标上的答案已经与 26 要求一致。
 
-`scripts/test-check-imageio-hdr-surface-gate.py` 覆盖 25 个用例，最后一行 `all cases pass`、退出码 0。
+`scripts/test-check-imageio-hdr-surface-gate.py` 覆盖 32 个用例，最后一行 `all cases pass`、退出码 0。
 
 补丁的可应用性用与工作流相同的命令核过：把 626 树的十个文件放进一个干净 git 仓库，`git apply --check -v` 与 `git apply` 都通过，十个文件与生成补丁的工作树逐字节一致。
 

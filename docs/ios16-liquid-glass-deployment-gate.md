@@ -252,9 +252,9 @@ requires = ["HAVE_LIQUID_GLASS"]
 
 `SEND_SOURCES` 里 `WKWebView.mm` 的 SPI setter 词元是 `_setPrefersSolidColorHardPocket:useSolidColor`，与 `:3766` 的真实行一致。`_setPrefersSolidColorHardPocket:forEdge:` 这种写法在该行里从不出现，用它作词元会让「getter 在宏内、setter 在宏外」的树通过检查。
 
-否定形态的合成用例实测过：修复前 `#if !HAVE(LIQUID_GLASS)` 里的调用返回 `Result: PASS`（rc=0），修复后返回 rc=1 并逐行点名；九种否定形态各一条，全部命中。正向形态（`#if HAVE(...)`、`#if HAVE(...) == 1`、`#if 1 == HAVE(...)`、`#if HAVE(...) && ...`、正分支 `#elif`、正分支 `#else`、`#ifdef`）仍返回 rc=0。setter 同理：旧词元下 getter 内 / setter 外的树返回 rc=0，新词元下返回 rc=1 并点名 setter 所在行。这些用例落在 `scripts/test-check-liquid-glass-gate.py`，共 18 例。
+否定形态的合成用例实测过：修复前 `#if !HAVE(LIQUID_GLASS)` 里的调用返回 `Result: PASS`（rc=0），修复后返回 rc=1 并逐行点名；九种否定形态各一条，全部命中。正向形态（`#if HAVE(...)`、`#if HAVE(...) == 1`、`#if 1 == HAVE(...)`、`#if HAVE(...) && ...`、正分支 `#elif`、正分支 `#else`、`#ifdef`）仍返回 rc=0。setter 同理：旧词元下 getter 内 / setter 外的树返回 rc=0，新词元下返回 rc=1 并点名 setter 所在行。这些用例落在 `scripts/test-check-liquid-glass-gate.py`，共 22 例，含本轮新增的缺文件用例。
 
-退出码：`0` 需要门、`1` 无法判断、`3` 不需要。`--needs-gate` 时 0 与 3 的含义互换。
+退出码：`0` 需要门、`1` 无法判断、`3` 不需要。`--needs-gate` 时 0 与 3 的含义互换。`SEND_SOURCES` 里列出的文件按路径读取，表头定义 `HAVE_LIQUID_GLASS` 而某个文件缺失时，它的调用点就离开了覆盖范围，因此这种缺失计入 `1`：普通模式打印 `FAIL <path>: not found under <root>, so its HAVE_LIQUID_GLASS consumers are not checked`，`--needs-gate` 打印 `cannot tell`。表头不定义这个宏时（18.3.1 形态），缺失只打印一条点名 note，退出码保持 `SKIP` 与 `Result: PASS (skipped)`。一个消费文件都没读到时，脚本不打印 `ok   every guarded send already sits behind HAVE(LIQUID_GLASS)`，改说 `FAIL no listed consumer file exists under <root>`。`--needs-gate` 在部分文件缺失时打印 `not needed: only N of the M listed consumer files were read under <root>`。两棵实测树都带齐这十个文件，所以读数不变：`.tmp626` 普通模式 23 条 FAIL、退出 1，判定模式退出 0；`.tmp183/wk183` 普通模式 `SKIP`、退出 0，判定模式退出 3。
 
 ## 7. 两棵树上的读数
 

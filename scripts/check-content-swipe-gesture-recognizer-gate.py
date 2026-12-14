@@ -388,9 +388,7 @@ def unguarded_sends(source_root: Path) -> list[str]:
     one under `#if !HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER)` does not: that arm compiles exactly when
     the macro is off. An `#else` never fences on its own, because the send in it compiles only when
     the `#if` above did not; an `#else` nested inside a positive arm stays fenced through the outer
-    entry still on the stack. A missing caller file is not an error: the 18.3.1 tree has no such
-    send, and a ref that renamed the file is caught by the compile rather than by a path this script
-    would have to keep current. A caller file that exists but cannot be read is a different answer:
+    entry still on the stack. A caller file that exists but cannot be read is a different answer:
     is_file() cannot tell the two apart, so the read is attempted and an OSError there exits 1
     instead of reading the file as guarded.
     """
@@ -420,6 +418,16 @@ def unguarded_sends(source_root: Path) -> list[str]:
             if not any(branches):
                 findings.append(f"{relative}:{number}: {line.strip()}")
     return findings
+
+
+def missing_sends(source_root: Path) -> list[str]:
+    """Return every SEND_SOURCES file that does not exist under `source_root`.
+
+    The 18.3.1 tree has neither the macro nor the file, so an absent file is expected there and the
+    caller only notes it. A tree that still defines the macro and has lost the file cannot be checked
+    for a send, so the caller reports the name instead of reading an empty scan as "all guarded".
+    """
+    return [relative for relative, _ in SEND_SOURCES if not (source_root / relative).is_file()]
 
 
 def compare_cases(block: str, clang: str, work: Path) -> tuple[list[str], list[str]]:
@@ -454,15 +462,32 @@ def needs_gate(header: Path, source_root: Path, clang: str) -> int:
                 print(f"needed: {failure}")
             return NEEDED
     findings = unguarded_sends(source_root)
+    missing = missing_sends(source_root)
     if findings:
         for finding in findings:
             print(f"needed: unguarded content-swipe send at {finding}")
         return NEEDED
+    if block is not None and missing:
+        # The header still opens the surface, so a lost caller file could hide a send the patch has
+        # to guard. Neither answer is known, and guessing "not needed" would skip the patch.
+        for relative in missing:
+            print(f"cannot tell: {relative} is not under {source_root}, so its content-swipe send "
+                  f"cannot be checked")
+        return CANNOT_TELL
     if block is None:
         print(f"not needed: {header} never defines {MACRO}")
     else:
         print("not needed: every deployment-target case already answers the way iOS 26 asks")
-    print("not needed: every content-swipe send already sits behind HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER)")
+    for relative in missing:
+        print(f"note: {relative} is not under {source_root}, and {MACRO} is never defined, so there "
+              f"is no send to check there")
+    if len(missing) == len(SEND_SOURCES):
+        print(f"not needed: no listed caller file exists under {source_root}")
+    elif missing:
+        print(f"not needed: only {len(SEND_SOURCES) - len(missing)} of the {len(SEND_SOURCES)} listed "
+              f"caller files were read under {source_root}")
+    else:
+        print("not needed: every content-swipe send already sits behind HAVE(CONTENT_SWIPE_GESTURE_RECOGNIZER)")
     return NOT_NEEDED
 
 
@@ -496,9 +521,13 @@ def main(argv: list[str] | None = None) -> int:
         return needs_gate(args.platform_have, args.source_root, clang)
 
     findings = unguarded_sends(args.source_root)
+    missing = missing_sends(args.source_root)
     block = extract_block(args.platform_have)
     if block is None:
         print(f"SKIP: {args.platform_have} never defines {MACRO}, so there is no arm to select")
+        for relative in missing:
+            print(f"note: {relative} is not under {args.source_root}, and {MACRO} is never defined, "
+                  f"so there is no send to check there")
         if findings:
             print("FAIL: a content-swipe send exists in a tree that never defines the macro:")
             for finding in findings:
@@ -524,8 +553,15 @@ def main(argv: list[str] | None = None) -> int:
     for finding in findings:
         failures.append(f"unguarded content-swipe send at {finding}")
         print(f"FAIL unguarded content-swipe send at {finding}")
-    if not findings:
+    for relative in missing:
+        failures.append(f"{relative}: not found under {args.source_root}, so its content-swipe send "
+                        f"is not checked")
+        print(f"FAIL {relative}: not found under {args.source_root}, so its content-swipe send "
+              f"is not checked")
+    if not findings and not missing:
         print(f"ok   every send sits behind {MACRO}")
+    elif not findings and len(missing) == len(SEND_SOURCES):
+        print(f"FAIL no listed caller file exists under {args.source_root}")
 
     if failures:
         print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)

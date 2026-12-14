@@ -222,19 +222,21 @@ PROLOGUE = """\
 #define PLATFORM(x) (defined WTF_PLATFORM_##x && WTF_PLATFORM_##x)
 """
 
-# The files that may reference an absent name, relative to --source-root. ImageIOSPI.h is where they
-# are declared, so its own references must sit inside the guard. A tree without one of these files
-# is not an error: 18.3.1 has no ShareableGainMap.cpp at all.
-CONSUMERS: tuple[str, ...] = (
-    "WebCore/PAL/pal/spi/cg/ImageIOSPI.h",
-    "WebCore/platform/graphics/cg/ImageDecoderCG.cpp",
-    "WebCore/platform/graphics/cg/GraphicsContextCG.cpp",
-    "WebCore/platform/graphics/cg/NativeImageCG.cpp",
-    "WebCore/platform/graphics/cg/ShareableBitmapCG.mm",
-    "WebCore/platform/graphics/cocoa/ShareableGainMap.cpp",
-    "WebKit/UIProcess/API/Cocoa/_WKThumbnailView.mm",
-    "WebKit/WebProcess/WebPage/WebPage.cpp",
-    "WebKit/WebProcess/cocoa/WebProcessCocoa.mm",
+# The files that may reference an absent name, relative to --source-root, and the guards of the names
+# each one can carry. ImageIOSPI.h is where the names are declared, so its own references must sit
+# inside the guard. The guard list decides what an absent file means: a file whose guards the header
+# still defines cannot be checked, while a file whose guards the header never defines is legitimately
+# absent, which is ShareableGainMap.cpp in 18.3.1.
+CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("WebCore/PAL/pal/spi/cg/ImageIOSPI.h", (HDR_MACRO, DISABLE_MACRO, ENABLE_MACRO)),
+    ("WebCore/platform/graphics/cg/ImageDecoderCG.cpp", (HDR_MACRO,)),
+    ("WebCore/platform/graphics/cg/GraphicsContextCG.cpp", (HDR_MACRO,)),
+    ("WebCore/platform/graphics/cg/NativeImageCG.cpp", (HDR_MACRO, HEADROOM_MACRO)),
+    ("WebCore/platform/graphics/cg/ShareableBitmapCG.mm", (HDR_MACRO,)),
+    ("WebCore/platform/graphics/cocoa/ShareableGainMap.cpp", (HDR_MACRO,)),
+    ("WebKit/UIProcess/API/Cocoa/_WKThumbnailView.mm", (HDR_MACRO, HEADROOM_MACRO)),
+    ("WebKit/WebProcess/WebPage/WebPage.cpp", (DISABLE_MACRO,)),
+    ("WebKit/WebProcess/cocoa/WebProcessCocoa.mm", (ENABLE_MACRO,)),
 )
 
 CONDITIONAL = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
@@ -411,11 +413,10 @@ def reachable_references(source_root: Path) -> list[str]:
     counts where it lands. A reference is fenced only when some enclosing arm requires its guard to be
     on, because on the 16.1 target that arm is dead and the name never reaches the loader. An arm that
     negates the guard is the arm that compiles on 16.1, so it never fences: that is the shape a scan
-    keyed on "mentions the macro" would certify by mistake. `#ifndef` is one more of those off arms. A
-    missing consumer file is not an error.
+    keyed on "mentions the macro" would certify by mistake. `#ifndef` is one more of those off arms.
     """
     findings: list[str] = []
-    for relative in CONSUMERS:
+    for relative, _ in CONSUMERS:
         path = source_root / relative
         if not path.is_file():
             continue
@@ -447,6 +448,28 @@ def reachable_references(source_root: Path) -> list[str]:
     return findings
 
 
+def missing_consumers(source_root: Path, header: Path) -> list[str]:
+    """Return each CONSUMER file that is absent while a guard its names need still has a block.
+
+    The 18.3.1 tree carries the two CGImageSource blocks and no HDR block: WebPage.cpp and
+    WebProcessCocoa.mm must be there, while ShareableGainMap.cpp is legitimately absent because the
+    HDR macro it needs has no block to read. A file whose guard the header does define but which is
+    gone from the tree cannot be checked, so the caller names it instead of letting its names leave
+    coverage. A file guarded by several macros is only excused when every one of them has no block.
+    """
+    defined = {block for block in GATE_MACROS if extract_block(header, block) is not None}
+    return [
+        relative
+        for relative, guards in CONSUMERS
+        if not (source_root / relative).is_file() and any(guard in defined for guard in guards)
+    ]
+
+
+def absent_consumers(source_root: Path, header: Path) -> list[str]:
+    """Return every CONSUMER file that is absent, for the note printed in the skip shape."""
+    return [relative for relative, _ in CONSUMERS if not (source_root / relative).is_file()]
+
+
 def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
     """Answer whether an unpatched ref needs the patch, for the workflow's precheck loop.
 
@@ -454,11 +477,16 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
     same question the same way. Three codes, kept distinct on purpose: sharing one between "no gate
     needed" and "could not tell" would let the precheck loop read a parse failure as a legitimate
     skip and build for hours before the device aborts.
+
+    A CONSUMER file that is absent while a guard its names need still has a block is CANNOT_TELL: the
+    gate cannot say whether that file references an absent name. In the 18.3.1 shape every absent
+    file's guard has no block, so only a note is printed.
     """
     macro_failures: list[str] = []
     with tempfile.TemporaryDirectory(prefix="imageio-hdr-gate-") as tmp:
         macro_failures, _ = compare_cases(header, clang, Path(tmp))
     findings = reachable_references(source_root) if source_root is not None else []
+    missing = missing_consumers(source_root, header) if source_root is not None else []
     # Both groups are reported before the answer is returned: a ref that fails both is the shape
     # that reaches the build, and stopping at the macro would hide the call sites the caller has to
     # fix in the same pass.
@@ -468,9 +496,24 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
         print(f"needed: reachable ImageIO name at {finding}")
     if macro_failures or findings:
         return NEEDED
+    if missing:
+        for relative in missing:
+            print(f"cannot tell: {relative} is not under {source_root}, so it cannot be checked for "
+                  f"an absent ImageIO name")
+        return CANNOT_TELL
     print("not needed: every deployment-target case already answers the way the device asks")
     if source_root is not None:
-        print("not needed: every absent ImageIO name already sits behind a guard that is off")
+        absent = absent_consumers(source_root, header)
+        for relative in absent:
+            print(f"note: {relative} is not under {source_root}, and none of its guards has a block "
+                  f"in {header}, so there is nothing to check there")
+        if len(absent) == len(CONSUMERS):
+            print(f"not needed: no listed consumer file exists under {source_root}")
+        elif absent:
+            print(f"not needed: only {len(CONSUMERS) - len(absent)} of the {len(CONSUMERS)} listed "
+                  f"consumer files were read under {source_root}")
+        else:
+            print("not needed: every absent ImageIO name already sits behind a guard that is off")
     return NOT_NEEDED
 
 
@@ -506,6 +549,7 @@ def main(argv: list[str] | None = None) -> int:
         return needs_gate(args.platform_have, args.source_root, clang)
 
     findings = reachable_references(args.source_root) if args.source_root is not None else []
+    missing = missing_consumers(args.source_root, args.platform_have) if args.source_root is not None else []
     blocks = {macro: extract_block(args.platform_have, macro) for macro in GATE_MACROS}
     header_text = args.platform_have.read_text(encoding="utf-8", errors="replace")
     if all(block is None for block in blocks.values()):
@@ -519,6 +563,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"any of {', '.join(GATE_MACROS)}"
             )
         print(f"SKIP: {args.platform_have} defines none of {', '.join(GATE_MACROS)}")
+        for relative in absent_consumers(args.source_root, args.platform_have) if args.source_root else []:
+            print(f"note: {relative} is not under {args.source_root}, and none of its guards has a "
+                  f"block in {args.platform_have}, so there is nothing to check there")
         if findings:
             print("FAIL: an ImageIO name exists in a tree that never defines its guard:")
             for finding in findings:
@@ -542,8 +589,23 @@ def main(argv: list[str] | None = None) -> int:
         for finding in findings:
             failures.append(f"reachable ImageIO name at {finding}")
             print(f"FAIL reachable ImageIO name at {finding}")
-        if not findings:
+        for relative in missing:
+            failures.append(f"{relative}: not found under {args.source_root}, so its absent ImageIO "
+                            f"names are not checked")
+            print(f"FAIL {relative}: not found under {args.source_root}, so its absent ImageIO "
+                  f"names are not checked")
+        absent = absent_consumers(args.source_root, args.platform_have)
+        excused = [relative for relative in absent if relative not in missing]
+        if len(absent) == len(CONSUMERS):
+            if not missing:
+                failures.append(f"no listed consumer file exists under {args.source_root}")
+            print(f"FAIL no listed consumer file exists under {args.source_root}")
+        elif not findings and not missing and not excused:
             print("ok   every absent ImageIO name sits behind a guard that is off")
+        else:
+            for relative in excused:
+                print(f"note: {relative} is not under {args.source_root}, and none of its guards "
+                      f"has a block in {args.platform_have}, so there is nothing to check there")
 
     if failures:
         print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)

@@ -183,10 +183,24 @@ preprocessor then removes it. A line outside the block, or a line inside a block
 pristine 626 tree the plain run names all eight send lines and all six read lines and exits 1; on a
 tree carrying this patch every row is `ok` and the run exits 0.
 
+The checker reads the five files by path, so a file it cannot open would otherwise leave its lines
+out of the scan without a word. When the header defines the macro, a listed file that is absent is a
+finding: the checker prints `FAIL <path>: not found under <root>, so its use of the four selectors is
+not checked` and exits 1. When the header defines no macro, the same absence is a note, and the skip
+stands. The sentence `ok   no line uses any of the four selectors` is printed only after every listed
+file was read; when none of them exists the checker says `FAIL no listed source file exists under
+<root>` instead. `--needs-gate` says `not needed: only N of the M listed source files were read under
+<root>` when some listed files were absent. All five files exist in `.tmp626`, so that tree's plain
+run still reports its 21 findings and exits 1. `.tmp183/wk183` defines no macro and holds all five
+files, so the plain run still prints `SKIP` and exits 0 and `--needs-gate` still exits 3.
+
+`scripts/test-check-uikit-scrollbar-color-spi-gate.py` pins each of those answers on its own
+temporary tree, including the absent-file pairs.
+
 `--needs-gate` answers 0 when the tree still needs the patch, 3 when it needs nothing (already gated,
-or the macro is absent, which is the 18.3.1 tree), and 1 when the block cannot be read. The plain
-mode prints `SKIP` and exits 0 on a tree that never defines the macro, and exits 1 on a missing or
-unreadable `PlatformHave.h`.
+or the macro is absent, which is the 18.3.1 tree), and 1 when the block cannot be read or when a
+listed file is absent while the header defines the macro. The plain mode prints `SKIP` and exits 0 on
+a tree that never defines the macro, and exits 1 on a missing or unreadable `PlatformHave.h`.
 
 `.github/workflows/build-webkit.yml` registers the patch at four points, the same four the other gate
 patches use: the plan step sets `ref_needs_uikit_scrollbar_color_gate` from `--needs-gate`, the plan

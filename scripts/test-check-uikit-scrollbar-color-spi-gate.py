@@ -165,6 +165,14 @@ def case(label: str, header: str, sites: dict[str, str], expected_status: int,
               expected_status, expected, expected_findings)
 
 
+def header_only(label: str, header: str, expected_status: int, expected: tuple[str, ...],
+                expected_findings: int | None = None, *arguments: str) -> None:
+    """Run without --source-root, so the header table is the whole answer."""
+    with tempfile.TemporaryDirectory(prefix="uikit-scrollbar-color-spi-test-") as directory:
+        platform_have, _ = write_tree(Path(directory), header, {})
+        check(label, run(platform_have, *arguments), expected_status, expected, expected_findings)
+
+
 def main() -> int:
     # The patched header and the patched sites: seven platform cases, nine site rows, no findings.
     case("the patched tree passes", PATCHED, SITES, 0,
@@ -181,13 +189,39 @@ def main() -> int:
          None, "--needs-gate")
 
     # The 626 header: seven platform cases fail, and without a source root that is the whole run.
-    case("the platform-only header fails seven cases", PLATFORM_ONLY, {}, 1,
-         ("FAIL iOS 16.1: HAVE_UIKIT_SCROLLBAR_COLOR_SPI is 1, expected 0",
-          "FAIL watchOS 25: HAVE_UIKIT_SCROLLBAR_COLOR_SPI is 1, expected 0",
-          "FAIL tvOS 25: HAVE_UIKIT_SCROLLBAR_COLOR_SPI is 1, expected 0"), 7)
+    header_only("the platform-only header fails seven cases", PLATFORM_ONLY, 1,
+                ("FAIL iOS 16.1: HAVE_UIKIT_SCROLLBAR_COLOR_SPI is 1, expected 0",
+                 "FAIL watchOS 25: HAVE_UIKIT_SCROLLBAR_COLOR_SPI is 1, expected 0",
+                 "FAIL tvOS 25: HAVE_UIKIT_SCROLLBAR_COLOR_SPI is 1, expected 0"), 7)
     case("the platform-only header needs the patch", PLATFORM_ONLY, {}, 0,
          ("needed: iOS 16.1: HAVE_UIKIT_SCROLLBAR_COLOR_SPI is 1, expected 0",), None,
          "--needs-gate")
+
+    # A listed site file that is absent under a tree that still defines the macro cannot be checked:
+    # the plain run names it and exits 1, and --needs-gate answers CANNOT_TELL rather than "not needed".
+    absent = dict(SITES)
+    del absent[FRAME_NODE]
+    case("an absent site file is a finding", PATCHED, absent, 1,
+         (f"FAIL {FRAME_NODE}: not found under", "so its use of the four selectors is not checked",
+          "Result: FAIL"))
+    case("an absent site file cannot be told for --needs-gate", PATCHED, absent, 1,
+         (f"cannot tell: {FRAME_NODE} is not under",), None, "--needs-gate")
+    case("no site file at all names every absent file", PATCHED, {}, 1,
+         ("FAIL no listed source file exists under",
+          f"FAIL {SEND_BLOCK}: not found"),
+         None)
+
+    # The never-covering sentence must not appear when a file was not read.
+    clean = {relative: "// nothing here\n" for relative in SITES}
+    case("the all-covered sentence appears when every site file was read", PATCHED, clean, 0,
+         ("ok   no line uses any of the four selectors", "Result: PASS"))
+    with tempfile.TemporaryDirectory(prefix="uikit-scrollbar-color-spi-test-") as directory:
+        platform_have, source_root = write_tree(Path(directory), PATCHED, {})
+        result = run(platform_have, "--source-root", str(source_root))
+        check("the all-covered sentence does not appear when no site file was read",
+              result, 1, ("FAIL no listed source file exists under",))
+        if "no line uses any of the four selectors" in result.stdout + result.stderr:
+            failures.append("an all-absent source root still prints 'no line uses any of the four selectors'")
 
     # With the platform-only header every patched site compiles at 16.1: seven cases and nine rows.
     case("the platform-only header fails every site too", PLATFORM_ONLY, SITES, 1,
@@ -224,7 +258,8 @@ def main() -> int:
 
     # An absent source tree is a skip of the site half, not a failure: the header half still decides.
     case("a header with no macro skips the header half", NO_MACRO, {}, 0,
-         ("SKIP: ", f"never defines {MACRO}", "Result: PASS (skipped)"))
+         ("SKIP: ", f"never defines {MACRO}",
+          f"note: {SEND_BLOCK} is not under", "Result: PASS (skipped)"))
     case("a header with no macro needs no patch", NO_MACRO, {}, 3, ("not needed:",), None,
          "--needs-gate")
     case("a send in a tree with no macro fails", NO_MACRO, SITES, 1,
