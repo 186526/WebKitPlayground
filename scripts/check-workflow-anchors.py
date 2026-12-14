@@ -22,16 +22,18 @@ For each manifest entry it checks three things:
     total, because each of those is wrong after the next merge. The first two scans read the
     registration section only, not the rest of the document.
 
-A step or run-block total is refused everywhere, in every markdown document under docs/ and in the
-README, not only inside a registration section. The workflow grows whenever a gate lands, so a total
-measured on one tip is stale on the next wherever it is written, and a total that sits outside the
-registration sections is the one no reader can check: two documents went on saying "60 steps, 54 with
-a run block" through two merges that each added a step. An ordinal (「第 28 个步骤」) names a position
-rather than a total and is left to the position scan, and a total tied to a named past run or a past
-commit or tip is exempt, because that sentence reports what one run saw: the ccache document's
-「run 47853899900 是第一个走到 Build 步骤的 626 运行 … 此前的 26 个步骤全部通过」 stays true as
-the workflow grows. The exemption is read on the clause that carries the number (split at
-``。！？；``), so a fresh total written beside a dated one is still refused.
+A step or run-block total is refused outside the registration sections too, in every markdown document
+under docs/ and in the README. The workflow grows whenever a gate lands, so a total measured on one tip
+is stale on the next wherever it is written, and a total that sits outside the registration sections is
+the one no reader can check: two documents went on saying "60 steps, 54 with a run block" through two
+merges that each added a step. The two scans split the document by line, so one total has one owner: a
+line inside a registered section belongs to the section scan, which refuses any total, and every other
+line belongs to the document-wide scan. Only that second scan exempts a dated reading — a clause that
+names a past run id or a past commit or tip, because such a sentence reports what one measurement saw:
+the ccache document's 「run 47853899900 是第一个走到 Build 步骤的 626 运行 … 此前的 26 个步骤全部
+通过」 stays true as the workflow grows. It is read on the clause that carries the number (split at
+``。！？；``), so a fresh total written beside a dated one is still refused. An ordinal (「第 28 个
+步骤」) names a position rather than a total, and stays with the position scan.
 
 Every citation in docs/*.md of the form ``.github/workflows/<name>.yml:<N>`` or of the bare
 ``<name>.yml:<N>`` that names one of those files is then checked against that workflow, every
@@ -618,8 +620,13 @@ STEP_ORDINAL = re.compile(r"第\s*\d+\s*个步骤")
 
 # A sentence that names a run, a commit or a tip reports what that one measurement saw, so the total it
 # quotes stays true as the workflow or the tree grows. A run is a long digit string; a commit or a tip
-# is at least seven hex digits with a letter in them, which a bare count is not.
-PAST_MEASUREMENT = re.compile(r"(?<![\w-])run\s+\d{6,}|(?<![0-9a-fA-F])[0-9a-f]{7,}(?![0-9a-fA-F])")
+# is at least seven hex digits with a letter in them, which a bare count is not. The letter is required
+# by the lookahead rather than by the pattern alone: without it a bare 1000000 or a date 20261214
+# reads as a commit, and the total it sits beside goes unchecked.
+PAST_MEASUREMENT = re.compile(
+    r"(?<![\w-])run\s+\d{6,}"
+    r"|(?<![0-9a-fA-F])(?=[0-9a-f]*[a-f])[0-9a-f]{7,}(?![0-9a-fA-F])"
+)
 
 # A step position moves whenever a step is added above it, exactly like a line number.
 POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -902,27 +909,55 @@ def check_step(entry: StepRegistration, steps: list[tuple[int, str]], texts: dic
     return failures
 
 
-def count_findings(doc: str, number: int, line: str, where: str) -> list[str]:
-    """The absolute step or run-block totals a line states, exempting a past measurement.
+def count_findings(doc: str, number: int, line: str, where: str, exempt_past: bool) -> list[str]:
+    """The absolute step or run-block totals a line states.
 
     An ordinal is stripped first: 「第 28 个步骤」 names a position, and ``check_positions`` reports it.
-    A line whose clause names a run id or a commit/tip is a reading of one past measurement, so its
-    total is what that run saw and not a claim about the tip; the clause is what is read, because a
-    fresh total written beside a dated one shares the line with it.
+
+    ``exempt_past`` is the one difference between the two scans that read a line. The document-wide
+    scan sets it, because a clause naming a run id or a commit/tip is a reading of one past
+    measurement, so its total is what that run saw and not a claim about the tip; the clause is what
+    is read, since a fresh total written beside a dated one shares the line with it. A registration
+    section leaves it unset: a section must not quote a total at all, so even a dated reading there is
+    refused, which is the rule the section scan has always applied.
     """
     failures: list[str] = []
     line = STEP_ORDINAL.sub("", line)
     for pattern in COUNT_PATTERNS:
         for match in pattern.finditer(line):
-            start, end = sentence_bounds(line, match.start())
-            if PAST_MEASUREMENT.search(line[start:end]) is not None:
-                continue
+            if exempt_past:
+                start, end = sentence_bounds(line, match.start())
+                if PAST_MEASUREMENT.search(line[start:end]) is not None:
+                    continue
+                remedy = (
+                    "the sentence must not quote a total that the next addition invalidates, and a "
+                    "total that reports one past run names that run"
+                )
+            else:
+                remedy = "a registration section must not quote a total at all"
             failures.append(
                 f"{doc}:{number}: {where} states an absolute count 「{match.group(0)}」; the workflow "
-                f"grows with every gate, so the sentence must not quote a total that the next addition "
-                f"invalidates, and a total that reports one past run names that run"
+                f"grows with every gate, so {remedy}"
             )
     return failures
+
+
+def section_line_numbers(texts: dict[str, list[str]]) -> dict[str, frozenset[int]]:
+    """The one-based line numbers the section scans own, per document.
+
+    ``check_counts`` and ``check_positions`` each own the lines of a registered section, so the
+    document-wide scan skips them: a line has exactly one owner, and a single total is not reported
+    twice with two different remedies.
+    """
+    owned: dict[str, set[int]] = {}
+    for doc, heading in SECTIONS:
+        bounds = section_bounds(texts[doc], heading)
+        if bounds is None:
+            # A missing section was reported once by main.
+            continue
+        start, end = bounds
+        owned.setdefault(doc, set()).update(range(start + 1, end + 1))
+    return {doc: frozenset(numbers) for doc, numbers in owned.items()}
 
 
 def check_counts(texts: dict[str, list[str]]) -> list[str]:
@@ -932,8 +967,9 @@ def check_counts(texts: dict[str, list[str]]) -> list[str]:
     next merge. The checker measures the real size at run time for its report; the sections carry no
     number, so nothing has to be edited when the workflow grows.
 
-    The scan is limited to the registration section, as ``check_line_tokens`` is:
-    ``check_document_counts`` covers a total written anywhere else.
+    The scan is limited to the registration section, as ``check_line_tokens`` is, and it is strict: a
+    total is refused even when the clause around it names a past run. ``check_document_counts`` covers
+    every line outside these sections and is the only scan that exempts a dated reading.
     """
     failures: list[str] = []
     for doc, heading in SECTIONS:
@@ -943,23 +979,30 @@ def check_counts(texts: dict[str, list[str]]) -> list[str]:
             # repeat that finding.
             continue
         for number, line in lines:
-            failures.extend(count_findings(doc, number, line, f"§{heading}"))
+            failures.extend(count_findings(doc, number, line, f"§{heading}", exempt_past=False))
     return failures
 
 
-def check_document_counts(documents: dict[str, list[str]]) -> list[str]:
-    """Reject an absolute step or run-block total in any document, registered section or not.
+def check_document_counts(documents: dict[str, list[str]], texts: dict[str, list[str]]) -> list[str]:
+    """Reject an absolute step or run-block total outside every registration section.
 
     A total written outside the registration sections is the one nobody re-reads: two documents went
     on saying "60 steps, 54 with a run block" through two merges that each added a step, and the
     section scans never saw either sentence. The exemption is a clause that names a run id or a commit
     or tip, because such a sentence reports what one measurement saw and stays true as the workflow
     grows.
+
+    The lines a registered section owns are skipped here, because ``check_counts`` reports them under
+    that section's stricter rule. Without the split one total under a section yields two findings.
     """
     failures: list[str] = []
+    owned = section_line_numbers(texts)
     for doc, lines in documents.items():
+        skip = owned.get(doc, frozenset())
         for number, line in enumerate(lines, 1):
-            failures.extend(count_findings(doc, number, line, "the document"))
+            if number in skip:
+                continue
+            failures.extend(count_findings(doc, number, line, "the document", exempt_past=True))
     return failures
 
 
@@ -1560,7 +1603,7 @@ def main() -> int:
     for label, found in (
         ("in doc", check_line_tokens(texts)),
         ("count", check_counts(texts)),
-        ("total", check_document_counts(documents)),
+        ("total", check_document_counts(documents, texts)),
         ("position", check_positions(texts)),
         ("citation", check_citations(read_citation_documents(args.repo_root), targets)),
         ("source", check_source_citations(documents, args.repo_root)),

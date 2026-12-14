@@ -212,7 +212,7 @@ error: patch failed: Source/WebKit/Configurations/AllowedSPI-legacy.toml:737
 rc=1
 ```
 
-imageio hunk `@@ -737,8 +737,6 @@` 把 `CGPDFPageLayoutGetAreaOfInterestAtPoint` 当作上下文行，本补丁删掉的就是这一行，所以 imageio 必须排在本补丁之前。工作流的 `for p in patches/*.patch` 按文件名排序，`ios16-imageio-hdr-surface-gate.patch` 在第 18 位、split 在第 29 位、本补丁在第 30 位，所以耦合只剩这一个方向：本补丁在 imageio 之前与之后都能落，imageio 在它之后不能落。
+imageio hunk `@@ -737,8 +737,6 @@` 把 `CGPDFPageLayoutGetAreaOfInterestAtPoint` 当作上下文行，本补丁删掉的就是这一行，所以 imageio 必须排在本补丁之前。工作流的 `for p in patches/*.patch` 按文件名排序，`ios16-imageio-hdr-surface-gate.patch` 排在第 18 位；split 补丁与本补丁排在它之后（当时是第 29 与第 30 位，见第 10 节），所以耦合只剩这一个方向：本补丁在 imageio 之前与之后都能落，imageio 在它之后不能落。
 
 ### `--unidiff-zero` 仍然按上下文定位
 

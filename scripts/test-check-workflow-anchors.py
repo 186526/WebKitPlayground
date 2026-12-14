@@ -17,12 +17,15 @@ the scope it must not exceed:
   renamed      a step title the manifest lists and the workflow no longer carries fails;
   numbered     a line number or a step position written into a registration section fails, while the
                same text outside the sections is not the section scans' subject;
-  totals       an absolute step or run-block total fails anywhere under docs/ and in the README, not
-               only inside a registration section, and a total whose clause names a past run id or a
-               past commit/tip is exempt. Both directions are pinned: the same count passes once a run
-               id opens its clause and fails again beside one, the real tree's historical reading
-               (the ccache doc on run 47853899900) stays green on a fixture of that shape, and an
-               ordinal stays with the position scan so it is reported once;
+  totals       an absolute step or run-block total fails outside every registration section, in any
+               document under docs/ and in the README, and a total whose clause names a past run id or
+               a past commit/tip is exempt there. A registration section keeps its own stricter rule:
+               any total fails, dated or not. The two scans split the lines of a document, so one
+               total yields exactly one finding, and the finding count is asserted rather than the
+               wording. Both directions are pinned: an undated total inside a section and one outside
+               it each report one finding naming their owner, a dated reading passes outside a section
+               and fails inside one, a bare 7-digit number or an 8-digit date does not date anything
+               while a real tip does, and an ordinal stays with the position scan;
   unnamed      a step with neither ``name`` nor ``uses`` is a legal step element, so the line scanner
                must count it and the parsed YAML must still agree;
   citations    a full-path ``.github/workflows/build-webkit.yml:NNN`` or ``README.md:NNN`` citation
@@ -677,7 +680,7 @@ def insert_after_section_heading(body: str):
 
 def check(label: str, result: subprocess.CompletedProcess[str], expected_status: int,
           expected: str | tuple[str, ...] = (), absent: str | None = None,
-          once: str | None = None) -> None:
+          once: str | None = None, findings: int | None = None) -> None:
     combined = result.stdout + result.stderr
     if result.returncode != expected_status:
         failures.append(f"{label}: exit {result.returncode}, expected {expected_status}\n{combined}")
@@ -692,12 +695,20 @@ def check(label: str, result: subprocess.CompletedProcess[str], expected_status:
     if once is not None and combined.count(once) != 1:
         failures.append(f"{label}: {once!r} appears {combined.count(once)} times, expected once\n{combined}")
         return
+    if findings is not None:
+        # The summary line counts what the checker reported, so a duplicate finding shows up here even
+        # when a substring assertion cannot tell the two wordings apart.
+        found = re.search(r"Result: FAIL \((\d+) finding", combined)
+        actual = int(found.group(1)) if found else 0
+        if actual != findings:
+            failures.append(f"{label}: {actual} finding(s) reported, expected {findings}\n{combined}")
+            return
     print(f"PASS {label}")
 
 
 def case(label: str, target: str, change, expected_status: int,
          expected: str | tuple[str, ...] = (), absent: str | None = None,
-         once: str | None = None, seed=copy_tree) -> None:
+         once: str | None = None, seed=copy_tree, findings: int | None = None) -> None:
     """Run one case: seed a temporary checkout, apply ``change`` to ``target``, then check the exit.
 
     ``change`` of ``None`` leaves the seeded tree untouched, for a case whose whole content is what
@@ -708,7 +719,7 @@ def case(label: str, target: str, change, expected_status: int,
         seed(root)
         if change is not None:
             edit(root / target, change)
-        check(label, run(root), expected_status, expected, absent, once)
+        check(label, run(root), expected_status, expected, absent, once, findings)
 
 
 def main() -> int:
@@ -786,6 +797,40 @@ def main() -> int:
         insert_after_section_heading("工作流一共 51 个步骤。"),
         1,
         ["states an absolute count", "Result: FAIL"],
+        findings=1,
+    )
+
+    # The section scan owns the lines inside a registered section, and the document-wide scan skips
+    # them, so one total yields one finding. Two findings would mean both scans read the line and the
+    # remedy in the output stopped identifying which rule was broken.
+    case(
+        "a total in a registration section yields exactly one finding",
+        LIQUID_GLASS_DOC,
+        insert_after_section_heading("工作流一共 51 个步骤。"),
+        1,
+        "§8. 工作流里的注册 states an absolute count 「51 个步骤」",
+        "the document states an absolute count",
+        findings=1,
+    )
+
+    # The section scan is strict: a section must not quote a total at all, so a dated reading there is
+    # still refused. The same sentence outside every section is exempt, because it reports one run.
+    case(
+        "a dated total in a registration section still fails",
+        LIQUID_GLASS_DOC,
+        insert_after_section_heading("run 47853899900 报告此前的 26 个步骤全部通过。"),
+        1,
+        ["§8. 工作流里的注册 states an absolute count 「26 个步骤」", "a registration section must not quote a total at all"],
+        "the document states an absolute count",
+        findings=1,
+    )
+
+    case(
+        "the same dated total outside the sections passes",
+        LIQUID_GLASS_DOC,
+        lambda text: "run 47853899900 报告此前的 26 个步骤全部通过。\n\n" + text,
+        0,
+        "Result: PASS",
     )
 
     # The same total outside a registration section is refused too: a total is stale wherever it is
@@ -796,6 +841,7 @@ def main() -> int:
         lambda text: "工作流一共 51 个步骤。\n\n" + text,
         1,
         ["the document states an absolute count", "「51 个步骤」", "Result: FAIL"],
+        findings=1,
     )
 
     # The same shape in the README, which the scan reads beside docs/.
@@ -837,6 +883,34 @@ def main() -> int:
         "Result: PASS",
     )
 
+    # A long hex string is a commit only when it carries a letter among its digits. A bare decimal and
+    # a date are both seven or eight digits, and neither dates anything, so the total beside them must
+    # still be refused.
+    case(
+        "a bare 7-digit number does not date a total",
+        LIQUID_GLASS_DOC,
+        lambda text: "按 1000000 次构建的统计，工作流一共 62 个步骤。\n\n" + text,
+        1,
+        ["the document states an absolute count 「62 个步骤」", "Result: FAIL"],
+    )
+
+    case(
+        "an 8-digit date does not date a total",
+        LIQUID_GLASS_DOC,
+        lambda text: "20261214 测得工作流共 61 个步骤。\n\n" + text,
+        1,
+        ["the document states an absolute count 「61 个步骤」", "Result: FAIL"],
+    )
+
+    # A real tip is seven or more hex digits with a letter in it, and it dates the reading.
+    case(
+        "a seven-digit tip with a letter dates a total",
+        LIQUID_GLASS_DOC,
+        lambda text: "在 4774fff 上测得工作流共 62 个步骤。\n\n" + text,
+        0,
+        "Result: PASS",
+    )
+
     # A step position is still section-limited: outside the sections it names a position in a past
     # reading, which is not what this scan measures.
     case(
@@ -859,7 +933,8 @@ def main() -> int:
     )
 
     # A document no registration section lives in is read too: the finding names that document, which
-    # is what proves the whole-docs/ scan ran rather than the section scan.
+    # is what proves the whole-docs/ scan ran rather than the section scan. The fixture line states two
+    # totals, so it yields two findings; both belong to the document scan, not to a section scan.
     case(
         "an undated absolute total in an unregistered document fails",
         UNREGISTERED_DOC,
@@ -868,6 +943,7 @@ def main() -> int:
         ["docs/unregistered-count-fixture.md:3: the document states an absolute count 「60 个步骤」",
          "Result: FAIL"],
         seed=unregistered_fixture(UNREGISTERED_STALE_BODY),
+        findings=2,
     )
 
     # The real tree's own historical reading, in a document no section names, still passes: the
