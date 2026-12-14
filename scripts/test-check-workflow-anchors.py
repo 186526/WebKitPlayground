@@ -267,6 +267,73 @@ DRIFT_COMMENT_CITATION = """# 引用
 CI 在 `.github/workflows/basebin-build.yml:11-12` 跑 `verify-dyldhook-merge.sh`。
 """
 
+# A patch the suite writes itself, so its numbers are the fixture's and no edit to the real patches/
+# moves them. It cites ``basebin-build.yml`` from inside its own comment, the shape a real patch uses:
+# the citation names a construct in backticks, which is how a patch comment quotes one. The workflow
+# is the one the suite already writes for the citation cases, and line 7 of it is
+# ``      - name: Dump dyldhook symbols`` while line 14 is the ``for sym in \\`` loop header. A
+# citation on a ``-`` line is read the same way as one on a ``+`` line, so one citation sits on each
+# to prove that in the clean case. ``PATCH_STALE_BODY`` cites the same step at line 9, which is in
+# bounds and holds code but not the construct the clause quotes; the loop copies it onto both
+# columns.
+PATCH_FIXTURE = "patches/patch-citation-fixture.patch"
+PATCH_CITATION_BODY = """diff --git a/fixture b/fixture
+--- a/fixture
++++ b/fixture
+@@ -1,3 +1,9 @@
+ context
+-// An earlier draft counted the loop (basebin-build.yml:14, `for sym in`) first.
++// The dump step (basebin-build.yml:7, `Dump dyldhook symbols`) runs
++// before the loop below.
++//
++// The loop (basebin-build.yml:14, `for sym in`) counts what the
++// step dumped.
+ index
+"""
+PATCH_STALE_BODY = """diff --git a/fixture b/fixture
+--- a/fixture
++++ b/fixture
+@@ -1,3 +1,5 @@
+ context
++// The dump step (basebin-build.yml:9, `Dump dyldhook symbols`).
+ index
+"""
+PATCH_MISSING_NAME_BODY = """diff --git a/fixture b/fixture
+--- a/fixture
++++ b/fixture
+@@ -1,3 +1,5 @@
+ context
++// The dump step (.github/workflows/basebin-absent.yml:7, `Dump dyldhook symbols`).
+ index
+"""
+# A workflow holding one macro assignment, and the patch that names it bare rather than in
+# backticks — the shape the two ``:77`` citations in the real patches take. The bare name is read
+# because a C comment names a macro that way, and the two cases below pin both directions against
+# this fixture's own lines 4 and 5.
+PATCH_MACRO_WORKFLOW = ".github/workflows/patch-macro-fixture.yml"
+PATCH_MACRO_WORKFLOW_BODY = """name: macro fixture
+on: [push]
+env:
+  WK_FIXTURE_TARGET: '16.1'
+  WK_FIXTURE_ARCH: arm64e
+"""
+PATCH_MACRO_BODY = """diff --git a/fixture b/fixture
+--- a/fixture
++++ b/fixture
+@@ -1,3 +1,5 @@
+ context
++// The target is read either way (patch-macro-fixture.yml:4, WK_FIXTURE_TARGET).
+ index
+"""
+PATCH_MACRO_STALE_BODY = """diff --git a/fixture b/fixture
+--- a/fixture
++++ b/fixture
+@@ -1,3 +1,5 @@
+ context
++// The target is read either way (patch-macro-fixture.yml:5, WK_FIXTURE_TARGET).
+ index
+"""
+
 DOC_FIXTURES: dict[str, str] = {
     "span": DOC_SPAN_BODY,
     "span-range": DOC_SPAN_RANGE_BODY,
@@ -473,6 +540,25 @@ def source_absent_fixture(root: Path) -> None:
     """The clean tree plus the same document, with no patch and no script beside it."""
     copy_tree(root)
     (root / SOURCE_DOC).write_text(SOURCE_CITATION, encoding="utf-8")
+
+
+def patch_citation_fixture(body: str):
+    """The clean tree plus a workflow and one patch whose comment cites it.
+
+    The basebin workflow is written for every body, and the macro workflow only when the body names
+    it, so the basebin cases carry a file they never cite without turning that into a finding.
+    """
+
+    def seed(root: Path) -> None:
+        copy_tree(root)
+        (root / BASEBIN_WORKFLOW).parent.mkdir(parents=True, exist_ok=True)
+        (root / BASEBIN_WORKFLOW).write_text(BASEBIN_WORKFLOW_BODY, encoding="utf-8")
+        (root / PATCH_FIXTURE).parent.mkdir(parents=True, exist_ok=True)
+        (root / PATCH_FIXTURE).write_text(body, encoding="utf-8")
+        if "patch-macro-fixture" in body:
+            (root / PATCH_MACRO_WORKFLOW).write_text(PATCH_MACRO_WORKFLOW_BODY, encoding="utf-8")
+
+    return seed
 
 
 def readme_fixture(root: Path) -> None:
@@ -1280,6 +1366,104 @@ def main() -> int:
             ["Result: PASS"],
             absent="this checkout holds no ../",
         )
+
+    # A citation written inside a patch is resolved against the workflow it names. The fixture patch
+    # cites a workflow the suite writes itself, so no real patch or workflow edit can move these
+    # numbers. Both diff columns are read: the fixture carries one citation on a ``+`` line and one
+    # on a ``-`` line, and the clean case requires both to resolve. The three failures below are the
+    # three a stale number takes: in bounds but off the construct, past the end, and naming a
+    # workflow the checkout does not hold.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        patch_citation_fixture(PATCH_CITATION_BODY)(root)
+        check(
+            "a patch citation that lands on its line passes",
+            run(root),
+            0,
+            ["Result: PASS", "ok   every workflow and README citation inside patches/ lands on the line it quotes"],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        patch_citation_fixture(PATCH_CITATION_BODY)(root)
+        # Line 9 of basebin-build.yml is in bounds and holds code (``set -euo pipefail``), but not
+        # the step title the clause quotes, so an opening-line-only rule would pass it.
+        edit(root / PATCH_FIXTURE, replace("basebin-build.yml:7,", "basebin-build.yml:9,"))
+        check(
+            "a patch citation that lands in bounds but off the construct fails",
+            run(root),
+            1,
+            [
+                "cites basebin-build.yml:9",
+                "does not hold the code the patch quotes (「Dump dyldhook symbols」)",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        patch_citation_fixture(PATCH_CITATION_BODY)(root)
+        edit(root / PATCH_FIXTURE, replace("basebin-build.yml:14,", "basebin-build.yml:999,"))
+        check(
+            "a patch citation past the end of the workflow fails",
+            run(root),
+            1,
+            [
+                "cites basebin-build.yml:999",
+                ".github/workflows/basebin-build.yml has 21 lines, so the range is out of bounds",
+            ],
+        )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        patch_citation_fixture(PATCH_MISSING_NAME_BODY)(root)
+        check(
+            "a patch citation naming a workflow the checkout does not hold fails",
+            run(root),
+            1,
+            [
+                "cites .github/workflows/basebin-absent.yml:7",
+                "this checkout holds no .github/workflows/basebin-absent.yml, so the citation names no workflow",
+            ],
+        )
+
+    # A macro named bare rather than in backticks, which is how the two ``:77`` citations in the real
+    # patches name WK_BUILD_DEPLOYMENT_TARGET. Both directions are pinned against the fixture's own
+    # line 4: the assignment passes, and the neighbouring line 5, in bounds but a different macro,
+    # fails.
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        patch_citation_fixture(PATCH_MACRO_BODY)(root)
+        check("a patch citation naming a macro bare that lands on its assignment passes", run(root), 0, "Result: PASS")
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        patch_citation_fixture(PATCH_MACRO_STALE_BODY)(root)
+        check(
+            "a patch citation naming a macro bare that lands on the neighbouring line fails",
+            run(root),
+            1,
+            [
+                "cites patch-macro-fixture.yml:5",
+                "does not hold the code the patch quotes (「WK_FIXTURE_TARGET」)",
+            ],
+        )
+
+    # The same number on a ``-`` line and on a ``+`` line reads identically: the diff column says
+    # what the patch does to the line, not what the line says. Both stale forms below must fail on
+    # the same finding, so the scan cannot be reading one column and ignoring the other.
+    for column, label in (("+", "an added line"), ("-", "a removed line")):
+        with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+            root = Path(directory)
+            patch_citation_fixture(PATCH_STALE_BODY)(root)
+            (root / PATCH_FIXTURE).write_text(
+                PATCH_STALE_BODY.replace("+//", f"{column}//"), encoding="utf-8"
+            )
+            check(
+                f"a stale citation on {label} fails",
+                run(root),
+                1,
+                ["cites basebin-build.yml:9", "Result: FAIL"],
+            )
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

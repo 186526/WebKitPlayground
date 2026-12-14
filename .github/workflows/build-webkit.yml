@@ -3391,6 +3391,36 @@ jobs:
           # broke costs seconds here instead of surfacing after the five-hour build.
           python3 scripts/check-doc-references.py
           python3 scripts/test-check-doc-references.py
+      - name: Resolve every workflow line the documents and the patches cite
+        run: |
+          set -euo pipefail
+          # scripts/check-workflow-anchors.py is the only gate that resolves a cited line number
+          # against the file it names, and the suite loop above already runs its test: that test
+          # runs the checker on the real checkout and requires it to report exactly the citations
+          # docs/ still carries from the ten it lists, and to exit 1 exactly when that set is
+          # non-empty; its failure text reproduces the checker's own findings, which name the
+          # citing file and line. So a stale README.md:<N> under docs/ failed the job before this
+          # step existed. What nothing read was patches/: at this branch's base the three workflow
+          # citations inside them were stale while the checker and the suite both exited 0. The
+          # suite tolerates those ten while the checker rejects them, so those ten fail the job
+          # only at this step; a citation the suite catches ends the job earlier, in that loop.
+          #
+          # It reads no WebKit/ file, so it runs with the other repository-only checks, well before
+          # the Build step: a citation that broke costs seconds there instead of surfacing after
+          # the multi-hour build. The step sits above nothing it reads, so it cannot move a cited
+          # line, and no document cites build-webkit.yml by line number.
+          #
+          # The checker imports yaml at module level, so this step carries the same probe-then-venv
+          # idiom as the suite loop at the top of the job: the module is missing on a bare runner,
+          # and the install goes into a throwaway venv so no sudo is needed and the image's python3
+          # is untouched.
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            anchor_venv="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/anchor-venv"
+            python3 -m venv "${anchor_venv}"
+            "${anchor_venv}/bin/python3" -m pip install --quiet --disable-pip-version-check PyYAML
+            export PATH="${anchor_venv}/bin:${PATH}"
+          fi
+          python3 scripts/check-workflow-anchors.py
 
       # pages/ publishes detectors.js and matcher.js, and the three suites below are the only thing
       # that runs them. None ran anywhere before this step: a change that broke the probe contract
