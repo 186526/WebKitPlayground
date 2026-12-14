@@ -3,10 +3,11 @@
 
 The defect these cases pin is that two runs of the build over one unchanged source tree produced
 different packages. On eaf014a, which exported no epoch at all, every staged entry carried the
-build-time mtime into the tar header: three consecutive builds of the same tree gave 40132, 40134
-and 40136 bytes, and reading the two archives back showed the entries differed in the mtime field
-and in nothing else (name, mode, owner, size and type all matched). Those sizes move with the
-second the build ran in, so they identify the defect's shape rather than a fixed number.
+build-time mtime into the tar header: three consecutive builds of the same tree at umask 022 gave
+40132, 40134 and 40136 bytes, and reading the two archives back showed the entries differed in the
+mtime field and in nothing else (name, mode, owner, size and type all matched). Those sizes move
+with the second the build ran in and with the umask, so they identify the defect's shape rather
+than a fixed number.
 dpkg-deb 1.23.12's documentation says
 SOURCE_DATE_EPOCH is "used to clamp the mtime in the tar file entries", and clamping alone is not
 enough: an entry already older than the epoch keeps its own mtime and that value lands in the
