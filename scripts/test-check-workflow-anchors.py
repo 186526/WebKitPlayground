@@ -332,7 +332,7 @@ def copy_tree(root: Path) -> None:
 
     Only the registered documents are copied, because the citation scan reads whatever documents the
     copy holds: a case that copied the whole docs/ directory would fail on a stale cross-reference in
-    an unrelated document, and its own mutation would then be reported beside eleven other findings.
+    an unrelated document, and its own mutation would then be reported beside the other documents' findings.
     A case that needs a document to cite writes both files itself, under the fixture's own paths.
     """
     for doc in registered_docs():

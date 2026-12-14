@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Require every construct a registration section cites to exist in the workflow.
 
-The eleven documents that register their checker in .github/workflows/build-webkit.yml name the flag
+The twelve documents that register their checker in .github/workflows/build-webkit.yml name the flag
 initialisation, the precheck call, the echo line, the case arm, the post-apply recheck and the
 standalone gate step. They name them by text: a flag assignment, a script invocation, a message, a
 patch name or a step title. No section quotes a workflow line number or a step position.
@@ -141,6 +141,7 @@ UI_GLASS_EFFECT = "docs/ios16-ui-glass-effect-gate.md"
 CONTENT_SWIPE = "docs/ios16-content-swipe-gesture-recognizer-gate.md"
 CM_TAGGED = "docs/ios16-cm-tagged-buffer-group-gates.md"
 IPC_TRANSLATION = "docs/ios16-ipc-message-number-translation.md"
+PASSKIT_DEFERRED = "docs/ios16-passkit-deferred-payment-gate.md"
 
 # The heading each section carries. A renamed or renumbered section fails here, because the manifest
 # is filed under that title.
@@ -156,6 +157,7 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     (CONTENT_SWIPE, "8. 工作流接入点"),
     (CM_TAGGED, "8. 工作流的注册方式"),
     (IPC_TRANSLATION, "4.2.1 工作流对补丁落盘结果的三条断言"),
+    (PASSKIT_DEFERRED, "8. 工作流的注册位置"),
 )
 
 
@@ -502,6 +504,37 @@ REGISTRATIONS: tuple[Registration, ...] = (
         "translateOutgoingMessageName",
         r"git -C WebKit grep -q translateOutgoingMessageName",
     ),
+    # PassKit deferred payments: flag, precheck, echo, case arm, post-apply proof, step.
+    Registration(
+        PASSKIT_DEFERRED,
+        "8. 工作流的注册位置",
+        "ref_needs_passkit_deferred_payments_gate=0",
+        r"^\s*ref_needs_passkit_deferred_payments_gate=0$",
+    ),
+    Registration(
+        PASSKIT_DEFERRED,
+        "8. 工作流的注册位置",
+        "check-passkit-deferred-payments-gate.py --needs-gate",
+        r"check-passkit-deferred-payments-gate\.py --needs-gate",
+    ),
+    Registration(
+        PASSKIT_DEFERRED,
+        "8. 工作流的注册位置",
+        "ref_needs_passkit_deferred_payments_gate",
+        r"the PassKit deferred payments deployment-target gate is required",
+    ),
+    Registration(
+        PASSKIT_DEFERRED,
+        "8. 工作流的注册位置",
+        "ios16-passkit-deferred-payment-gate.patch)",
+        r"^\s*ios16-passkit-deferred-payment-gate\.patch\)$",
+    ),
+    Registration(
+        PASSKIT_DEFERRED,
+        "8. 工作流的注册位置",
+        'basename "$p")" = ios16-passkit-deferred-payment-gate.patch',
+        r'basename "\$p"\)" = ios16-passkit-deferred-payment-gate\.patch',
+    ),
 )
 
 
@@ -530,6 +563,11 @@ STEP_REGISTRATIONS: tuple[StepRegistration, ...] = (
     StepRegistration(UITOUCH_ROLLANGLE, "6. 工作流在四个点注册", "Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5"),
     StepRegistration(UI_GLASS_EFFECT, "9. 工作流中的四个注册点", "Check the UI glass effect macro is off below an iOS 26 deployment target"),
     StepRegistration(CONTENT_SWIPE, "8. 工作流接入点", "Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0"),
+    StepRegistration(
+        PASSKIT_DEFERRED,
+        "8. 工作流的注册位置",
+        "Check HAVE(PASSKIT_DEFERRED_PAYMENTS) is off below iOS 16.4",
+    ),
 )
 
 # Tokens in these sections that cite a line in another file, not the workflow. They stay out of the
@@ -618,7 +656,7 @@ def read_documents(repo_root: Path) -> dict[str, list[str]]:
 def read_citation_documents(repo_root: Path) -> dict[str, list[str]]:
     """Every markdown document under docs/, keyed by its repo-relative path.
 
-    The citation scan covers the whole directory rather than the eleven registered documents, because
+    The citation scan covers the whole directory rather than the twelve registered documents, because
     a stale number in any of them is equally wrong and none of them is under the section scans.
     """
     documents: dict[str, list[str]] = {}
@@ -743,7 +781,7 @@ def workflow_size(workflow_path: Path) -> tuple[int, int]:
 def registered_sections() -> list[tuple[str, str]]:
     """Every (document, section) the manifest refers to, once, in manifest order.
 
-    ``SECTIONS`` names the eleven registration sections; an entry may cite a section outside that
+    ``SECTIONS`` names the twelve registration sections; an entry may cite a section outside that
     list, so a missing section is looked up from both or that one would go unreported.
     """
     pairs = list(SECTIONS)
