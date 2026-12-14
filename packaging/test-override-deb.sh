@@ -475,6 +475,9 @@ check "偏好 bundle 的二进制在位" present "$ROOT/var/jb/Library/Preferenc
 check "未写 apps 域时生效数与收录数相等" test "$(counts_equal)" = "yes"
 
 echo "== 案例 2：同版本重装 =="
+# 不先存快照，重装会从案例 1 之前的 lower.tar 解包，等于又做一次全新安装：
+# 基线由本次重装自己写出来，后面对基线的断言就失去了意义。
+snapshot
 check "dpkg -i 重装返回 0" dpkg_call current -i "$DEB"
 check "状态仍是 install ok installed" status_ok
 check "基线没有被覆盖" \
@@ -518,7 +521,11 @@ check "basebin 配置逐字节还原" \
 check "基线目录保留" present "$ROOT/var/jb/var/lib/sunoaki/webkit-override/basebin-config.plist.baseline"
 
 echo "== 案例 5：清除，连跑两次 =="
+snapshot
 check "第一次 --purge 返回 0" dpkg_call current --purge "$PKG"
+# 同理：不存快照，第二次 purge 会拿第一次 purge 之前的包状态重跑，测不到
+# 「已清除之后再清除一次」。
+snapshot
 check "第二次 --purge 返回 0" dpkg_call current --purge "$PKG"
 # purge 成功后 dpkg 会把条目完全移出数据库，-s 直接报「未安装」，
 # Status 行也不再写 purge ok not-installed。
@@ -536,14 +543,15 @@ before=$(sha256sum "$ROOT/var/mobile/Library/Preferences/com.apple.UIKit.plist" 
 check "dpkg -i 返回 0" dpkg_call current -i "$DEB"
 check "Polyfills 键被写成 false" test "$(plist_value var/mobile/Library/Preferences/com.apple.UIKit.plist PolyfillsHeaderInjectionEnabled)" = "False"
 check "其它键原样保留" test "$(plist_value var/mobile/Library/Preferences/com.apple.UIKit.plist SomeOtherKey)" = "keep-me"
-# 安装后必须先 snapshot：dpkg_call 每次从 lower.tar 重建案例根，不 snapshot 的话
-# 下一句 dpkg -r 解出来的是装之前的状态，dpkg 报「没有安装该软件包」直接返回 0，
-# postrm 根本不跑，卸载这一步的断言全部空转。
+# dpkg_call 每次都用 lower.tar 重建案例根，所以卸载前要先 snapshot：不存的话
+# dpkg -r 解出来的是装之前的状态，数据库里没有本包，dpkg 报「没有安装该软件包」
+# 直接返回 0，postrm 根本不跑，下面两条还原断言就全部空转。
 snapshot
 check "dpkg -r 返回 0" dpkg_call current -r "$PKG"
 check "Polyfills 键回到 true" test "$(plist_value var/mobile/Library/Preferences/com.apple.UIKit.plist PolyfillsHeaderInjectionEnabled)" = "True"
 after=$(sha256sum "$ROOT/var/mobile/Library/Preferences/com.apple.UIKit.plist" | cut -d' ' -f1)
-check "UIKit 偏好逐字节还原（安装前 sha256）" test "$before" = "$after"
+# 安装前后的文件必须逐字节相同：postrm 若有任一条还原分支没走，这里就会变红。
+check "UIKit 偏好文件逐字节还原" test "$after" = "$before"
 
 echo ""
 printf '失败 %d 项\n' "$failures"
