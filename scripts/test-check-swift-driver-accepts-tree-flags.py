@@ -78,15 +78,28 @@ SCRIPT = Path(__file__).resolve().parent / "check-swift-driver-accepts-tree-flag
 
 # The 626 assignment, verbatim from Configurations/CommonBase.xcconfig including the comment
 # above it and the OTHER_SWIFT_FLAGS line below, so the reading is exercised against the shape
-# the tree really has rather than a reduced one.
+# the tree really has rather than a reduced one. Lines 133 and 135 are WK_SWIFT_MEMORY_SAFETY_ERROR_
+# FLAGS, whose name begins with the same bytes: a parser that matched the prefix rather than the
+# whole name would test -Werror instead of the four flags the driver fails to parse.
 COMMON_BASE_626 = """\
 // Enable strict memory safety in Swift.
 WK_SWIFT_MEMORY_SAFETY_FLAGS = -strict-memory-safety -enable-experimental-feature Lifetimes -enable-experimental-feature LifetimeDependence -enable-experimental-feature ImportNonPublicCxxMembers;
 
 // Treat memory safety warnings as errors.
 WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS = -Werror StrictMemorySafety -Werror ForeignReferenceType;
+// rdar://164903024: Work around false positives in some SDK versions.
+WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS[sdk=*26.3*] = ;
 
 OTHER_SWIFT_FLAGS = $(inherited) $(WK_AVAILABILITY_OVERLAY_SWIFT_FLAGS) -Xcc -fvisibility=hidden $(WK_SWIFT_MEMORY_SAFETY_FLAGS) $(WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS) -track-system-dependencies;
+"""
+
+# Only the error-flags lines of the 626 file: same prefix, no WK_SWIFT_MEMORY_SAFETY_FLAGS. A
+# parser anchored on the prefix would read -Werror here and test it; the gate must skip instead.
+COMMON_BASE_ERROR_FLAGS_ONLY = """\
+WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS = -Werror StrictMemorySafety -Werror ForeignReferenceType;
+WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS[sdk=*26.3*] = ;
+
+OTHER_SWIFT_FLAGS = $(inherited) $(WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS);
 """
 
 # A tree whose flags are spelled through a variable, beside one flag it spells outright.
@@ -349,6 +362,33 @@ def case_rejects_experimental_feature() -> None:
            "rejects -enable-experimental-feature Lifetimes"))
 
 
+def case_error_flags_only_skips() -> None:
+    """The 626 file minus line 130: a prefix-matching parser would read -Werror and test it."""
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_ERROR_FLAGS_ONLY)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+        groups = recorded_groups(recorded)
+        driver_path = str(driver)
+    combined = result.stdout + result.stderr
+    label = "a file holding only WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS skips"
+    if result.returncode != 0:
+        failures.append(f"{label}: exit {result.returncode}, expected 0\n{combined}")
+        return
+    if "SKIP:" not in combined or "assigns no WK_SWIFT_MEMORY_SAFETY_FLAGS" not in combined:
+        failures.append(f"{label}: SKIP and the assignment it looked for are missing\n{combined}")
+        return
+    flat = [member for group in groups for member in group]
+    if groups or driver_path in combined:
+        failures.append(f"{label}: the driver was consulted anyway: {groups}\n{combined}")
+        return
+    if "-Werror" in flat or "StrictMemorySafety" in flat:
+        failures.append(f"{label}: the error flags reached the driver: {groups}")
+        return
+    print(f"PASS {label}")
+
+
 def case_183_tree_skips() -> None:
     """The tag this workflow builds on Xcode 16.4 has no assignment, so it must skip."""
     with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
@@ -498,6 +538,7 @@ def main() -> int:
     case_accepts()
     case_rejects()
     case_rejects_experimental_feature()
+    case_error_flags_only_skips()
     case_183_tree_skips()
     case_no_assignment()
     case_no_xcconfig()
