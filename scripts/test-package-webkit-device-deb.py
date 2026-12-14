@@ -277,7 +277,7 @@ def write_shims(bin_dir: Path, cp_body: str | None = None) -> None:
 
 
 def run_script(product: Path, output: Path, mode: str, bin_dir: Path,
-               ldid_log: Path | None = None, *, targets: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+               ldid_log: Path | None = None, *, targets: dict[str, str] | None = None) -> BuildRun:
     environment = dict(os.environ)
     if targets is not None:
         environment.pop("WK_BUILD_DEPLOYMENT_TARGET", None)
@@ -289,9 +289,7 @@ def run_script(product: Path, output: Path, mode: str, bin_dir: Path,
     command = ["zsh", str(SCRIPT), "--product", str(product), "--output", str(output)]
     if mode:
         command.append(mode)
-    return subprocess.run(
-        command, capture_output=True, text=True, env=environment, timeout=60,
-    )
+    return BuildRun.run(command, env=environment, timeout=60)
 
 
 def case_firmware_dependency(mode: str, targets: dict[str, str], expected: str) -> None:
@@ -447,10 +445,9 @@ exit 43''')
         if package_type == "deb":
             result = run_script(product, output, "--rootless", bin_dir)
         else:
-            result = subprocess.run(
+            result = BuildRun.run(
                 ["zsh", str(SCRIPT.with_name("package-webkit-device-artifacts.sh")),
                  "--product", str(product), "--output", str(output)],
-                capture_output=True, text=True,
                 env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, timeout=30,
             )
         combined = result.stdout + result.stderr
@@ -474,10 +471,9 @@ def case_tar_replaces_old_output() -> None:
         write_stand_in(bin_dir, "ldid", "exit 0")
         output = root / "webkit.tar.gz"
         output.write_bytes(b"old archive")
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT.with_name("package-webkit-device-artifacts.sh")),
              "--product", str(product), "--output", str(output)],
-            capture_output=True, text=True,
             env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, timeout=30,
         )
         if result.returncode != 0:
@@ -1827,11 +1823,11 @@ def case_payload_mode() -> None:
         manifest = write_manifest(root, [f"/var/jb/{relative}" for relative, _, _ in PAYLOAD_IMAGES])
 
         output = root / "payload.deb"
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT), "--payload", str(source), "--rootless",
              "--version", "0.0.0-test", "--expect-manifest", str(manifest),
              "--output", str(output)],
-            capture_output=True, text=True, env={**os.environ, "PATH": os.environ["PATH"]},
+            env={**os.environ, "PATH": os.environ["PATH"]},
         )
         combined = result.stdout + result.stderr
         if result.returncode != 0:
@@ -1885,11 +1881,10 @@ def case_payload_mode_wrong_root() -> None:
         root = Path(work)
         (root / "installed" / "var/jb").mkdir(parents=True)
         manifest = write_manifest(root, ["/var/jb/usr/lib/libwebrtc.dylib"])
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT), "--payload", str(root / "installed"), "--rootless",
              "--version", "0.0.0-test", "--expect-manifest", str(manifest),
              "--output", str(root / "out.deb")],
-            capture_output=True, text=True,
         )
         combined = result.stdout + result.stderr
         if result.returncode == 0:
@@ -1925,11 +1920,10 @@ def case_payload_drops_a_listed_file() -> None:
             root, [f"/var/jb/{relative}" for relative, _, _ in PAYLOAD_IMAGES]
             + [f"/var/jb/{daemon}"])
         output = root / "out.deb"
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT), "--payload", str(source), "--rootless",
              "--version", "0.0.0-test", "--expect-manifest", str(manifest),
              "--output", str(output)],
-            capture_output=True, text=True,
         )
         combined = result.stdout + result.stderr
         if result.returncode == 0:
@@ -1948,11 +1942,10 @@ def case_payload_drops_a_listed_file() -> None:
         # The same tree with the file back must pass, so the case proves the check
         # reads the payload rather than refusing everything the manifest names.
         (source / "var/jb" / daemon).write_bytes(b"a stand-in, this case never loads it")
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT), "--payload", str(source), "--rootless",
              "--version", "0.0.0-test", "--expect-manifest", str(manifest),
              "--output", str(output)],
-            capture_output=True, text=True,
         )
         combined = result.stdout + result.stderr
         if result.returncode != 0:
@@ -1980,10 +1973,9 @@ def case_payload_needs_version() -> None:
             path.write_bytes(build_signed_macho(identity, dependencies))
         manifest = write_manifest(root, [f"/var/jb/{relative}" for relative, _, _ in PAYLOAD_IMAGES])
         output = root / "out.deb"
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT), "--payload", str(source), "--rootless",
              "--expect-manifest", str(manifest), "--output", str(output)],
-            capture_output=True, text=True,
         )
         combined = result.stdout + result.stderr
         if result.returncode == 0:
@@ -2014,11 +2006,10 @@ def case_payload_needs_a_manifest() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(build_signed_macho(identity, dependencies))
         output = root / "out.deb"
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT), "--payload", str(source), "--rootless",
              "--id", "com.example.no-such-package", "--version", "0.0.0-test",
              "--output", str(output)],
-            capture_output=True, text=True,
         )
         combined = result.stdout + result.stderr
         if result.returncode == 0:
@@ -2050,11 +2041,10 @@ def case_payload_rootful_prefix() -> None:
             path.write_bytes(build_signed_macho(identity, dependencies))
         manifest = write_manifest(root, [f"/{relative}" for relative, _, _ in PAYLOAD_IMAGES])
         output = root / "out.deb"
-        result = subprocess.run(
+        result = BuildRun.run(
             ["zsh", str(SCRIPT), "--payload", str(source),
              "--version", "0.0.0-test", "--expect-manifest", str(manifest),
              "--output", str(output)],
-            capture_output=True, text=True,
         )
         combined = result.stdout + result.stderr
         if result.returncode != 0:
@@ -2090,11 +2080,10 @@ def package_with_manifest(root: Path, manifest_lines: list[str]):
         path.write_bytes(build_signed_macho(identity, dependencies))
     manifest = write_manifest(root, manifest_lines)
     output = root / "out.deb"
-    result = subprocess.run(
+    result = BuildRun.run(
         ["zsh", str(SCRIPT), "--payload", str(source), "--rootless",
          "--version", "0.0.0-test", "--expect-manifest", str(manifest),
          "--output", str(output)],
-        capture_output=True, text=True,
     )
     return result, output
 
@@ -2291,10 +2280,14 @@ def case_override_lifecycle() -> None:
         override = library / "WebKitOverride"
         env = dict(os.environ, DPKG_ROOT=str(installed), PATH=f"{bin_dir}:{os.environ['PATH']}")
 
-        def hook(control: Path, name: str, *args: str, check: bool = True):
-            return subprocess.run(["sh", str(control / name), *args], env=env,
-                                  check=check, capture_output=True, text=True, timeout=10,
-                                  start_new_session=True)
+        def hook(control: Path, name: str, *args: str, check: bool = True) -> BuildRun:
+            # The maintainer scripts echo paths out of the install tree, so the streams are read
+            # as bytes.  This call also needs check and a new session, which BuildRun.run does
+            # not take.
+            completed = subprocess.run(["sh", str(control / name), *args], env=env,
+                                       check=check, capture_output=True, timeout=10,
+                                       start_new_session=True)
+            return BuildRun(completed)
 
         def interrupt_configure(control: Path, commands: tuple[str, ...]) -> None:
             for command in commands:
