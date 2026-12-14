@@ -344,9 +344,9 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   synthetic Mach-O fixtures, no WebKit checkout, read with the `lipo` and `llvm-objdump` the selected
   Xcode provides through `xcrun`, plus the `dpkg-deb` installed here. The basebin suites need only
   `python3`, so they run here rather than in `basebin-build.yml`, whose job clones Dopamine to build
-  `basebin.tar`. The packaging suites run the `scripts/package-webkit-device-deb.sh` maintainer
-  scripts, which need GNU `realpath -m` and `stat -c`, so the step installs `dpkg` and Homebrew
-  `coreutils` and puts them, plus the selected Xcode's `llvm-nm`, ahead of the BSD tools on `PATH`.
+  `basebin.tar`. The packaging suites still read byte counts and digests with the GNU `stat -c %s`
+  and `sha256sum` that `packaging/build-override-deb.sh` and its two suites call, so the step installs
+  `dpkg` and Homebrew `coreutils` ahead of the BSD tools on `PATH`, plus the Xcode `llvm-nm`.
 - `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
   over `packaging`, `pages`, `scripts` and `docs` on the checkout. The same run is the last step of
   `packaging/build-override-deb.sh`. It sits after `Fetch WebKit source`, so it costs seconds rather

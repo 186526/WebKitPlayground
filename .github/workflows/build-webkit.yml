@@ -143,13 +143,13 @@ jobs:
             ordered+=("$suite")
           done < <(printf '%s\n' "${suites[@]}" | LC_ALL=C sort)
           suites=("${ordered[@]}")
-          # The two packaging suites execute the maintainer scripts
-          # scripts/package-webkit-device-deb.sh generates, and those call `realpath -m`,
-          # `stat -c`, `ln -T`, `mv -nT` and `mktemp --`: the GNU userland the device's dpkg
-          # installs with. macOS ships the BSD spellings, which reject every one of those options,
-          # so the suite fails at init_owner with "realpath: illegal option -- m" unless the GNU
-          # copies come first on PATH. dpkg-deb packages and unpacks the fixtures, and the job
-          # installs it only in "Install packaging tools", after the build.
+          # The two packaging suites and the override build read byte counts and digests with the
+          # GNU `stat -c %s` and `sha256sum` that `packaging/build-override-deb.sh` calls at its
+          # step 7 and that `scripts/test-build-override-deb-temp.py` drives; macOS ships the BSD
+          # spellings, which reject `-c`, so those copies must come first on PATH. The device hooks
+          # no longer need them: they canonicalise and identify with `python3`. dpkg-deb packages
+          # and unpacks the fixtures, and the job installs it only in "Install packaging tools",
+          # after the build.
           if ! command -v dpkg-deb >/dev/null 2>&1; then
             brew install dpkg
           fi
