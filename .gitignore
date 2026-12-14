@@ -217,6 +217,16 @@ pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/macos,python
 
+# 载荷是设备文件系统的一份副本，不是本仓库的 Python 项目状态。上面的 Python
+# 模板规则不带前导斜杠，会匹配任意深度的同名目录：var/、lib/、build/、dist/
+# 等会把 payload/var、payload/lib 这些真实安装路径整个忽略掉，目录一旦被忽略，
+# git 就不再进去，git add 也看不到里面以后新增的文件。
+# 整棵树重新纳入，再让下面那条规则排除生成的偏好 bundle。
+# 没有改成逐条给模板规则加前导斜杠：只锚定目录规则时，*.log 与 *.mo 这类文件名
+# 规则照样会吞掉载荷里的同名文件，而 __pycache__/ 在仓库深处的 scripts/、
+# dopamine-basebin/ 下仍然有用，逐条判断哪条该锚定比整棵树重新纳入更容易漏。
+!/packaging/override/payload/**
+
 # 偏好 bundle 由 packaging/build-override-deb.sh 从 packaging/override/prefs/
 # 复制进载荷，仓库里只保留 prefs/ 下那一份源码与产物。
 packaging/override/payload/Library/PreferenceBundles/
