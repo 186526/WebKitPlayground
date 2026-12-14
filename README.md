@@ -810,6 +810,6 @@ defaults write com.apple.Xcode PBXNumberOfParallelBuildSubtasks 48
   reached any `.xpc`, because a log from a run that stopped before the `.xpc` link carries no such
   command line, and it does not prove the runtime effect, which only the `otool -l` pass over the
   produced `.xpc` binaries reads back. A `.LinkFileList` cannot answer either question, because it
-  lists object file paths and never the linker arguments. The whole step is `continue-on-error`, so
-  neither a negative line nor the self-check's `exit 1` fails the job: both are visible in the log
-  and in the step's failed outcome, and the run continues.
+  lists object file paths and never the linker arguments. A negative line is visible in the log while
+  the step stays green, and only the self-check's `::error::` marks the step failed; the job continues
+  either way because the step is `continue-on-error`.
