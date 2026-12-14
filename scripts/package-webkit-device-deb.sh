@@ -1603,14 +1603,24 @@ write_hook_header() {
         printf '#!/bin/sh\n'
     fi
     printf 'set -e\nROOTLESS=%s\n' "${ROOTLESS}"
+    if [[ "${ROOTLESS}" == 1 ]]; then
+        # dpkg runs maintainer scripts with PATH=/usr/bin:/bin:/usr/sbin:/sbin, which holds no
+        # jailbreak root, so sh and python3 under ${PREFIX} are unreachable without this export.
+        # The inherited PATH stays on the end, which keeps a dpkg that already names the jailbreak
+        # intact. packaging/override/DEBIAN/postinst exports the same leading value.
+        printf 'export PATH="%s/usr/bin:%s/usr/sbin:%s/bin:%s/sbin:${PATH:-}"\n' \
+            "${PREFIX}" "${PREFIX}" "${PREFIX}" "${PREFIX}"
+    fi
     printf 'FRAMEWORKS_DIR="${DPKG_ROOT:-}%s"\n' "${INSTALL_FRAMEWORKS_DIR}"
     printf 'USRLIB_DIR="${DPKG_ROOT:-}%s"\n' "${INSTALL_USRLIB_DIR}"
     printf 'override="${DPKG_ROOT:-}%s"\n' "${INSTALL_OVERRIDE_DIR}"
     cat <<'HOOK'
 frameworks='WebKit WebCore JavaScriptCore WebKitLegacy WebGPU'
 libraries='libwebrtc.dylib libANGLE-shared.dylib'
+# os.path.realpath and os.stat().st_dev/.st_ino read the same on a GNU and a BSD host, and python3
+# is already at /var/jb/usr/bin/python3, so one interpreter replaces `realpath -m` and `stat -c`.
 init_owner() {
-    canonical_parent=$(realpath -m -- "${override%/*}")
+    canonical_parent=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${override%/*}")
     override="$canonical_parent/${override##*/}"
     marker="$override.deb-owner"
 }
@@ -1619,7 +1629,7 @@ owner_key() {
 }
 owner_record() {
     owner_key
-    stat -c '%d:%i' -- "${1:-$override}"
+    python3 -c 'import os, sys; i = os.stat(sys.argv[1]); print("%d:%d" % (i.st_dev, i.st_ino))' "${1:-$override}"
 }
 owned() {
     [ ! -L "$override" ] && [ -d "$override" ] &&
@@ -1676,12 +1686,20 @@ if [ "$ROOTLESS" = 1 ]; then
             exit 1
         fi
         (
-            transaction=$(mktemp -d -- "$override.deb-stage.XXXXXXXX")
+            # mktemp, ln and mv are the BSD ones on a device unless the jailbreak PATH is
+            # exported, so this uses only options both implementations take.  The two existence
+            # checks above are what keep the publish from landing on an existing override: the
+            # no-clobber flags cover a file or symlink destination, while `mv -n` onto an existing
+            # directory would move the staging tree inside it, and `ln` into a directory would
+            # create a link there.  `owned` is the backstop: were either to happen, the record
+            # names the staging directory's own device and inode, so the check fails and configure
+            # exits non-zero instead of reporting a publish it did not get.
+            transaction=$(mktemp -d "$override.deb-stage.XXXXXXXX")
             trap 'rm -rf -- "$transaction"' EXIT
             mkdir -m 0755 "$transaction/override"
             (umask 077; owner_record "$transaction/override" > "$transaction/owner")
-            ln -T -- "$transaction/owner" "$marker"
-            mv -nT -- "$transaction/override" "$override"
+            ln "$transaction/owner" "$marker"
+            mv -n "$transaction/override" "$override"
             owned || { printf 'Could not publish WebKit override: %s\n' "$override" >&2; exit 1; }
         )
     fi

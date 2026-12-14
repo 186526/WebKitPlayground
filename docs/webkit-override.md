@@ -156,7 +156,7 @@ macOS 自带的 `/bin/bash` 是 3.2.57。在 UTF-8 的 `LC_CTYPE` 下，它用 `
 
 ## 排障
 
-判据索引在 `../AGENTS.md` 的「判据索引」表里，这里只列与本包直接相关的四条。
+判据索引在 `../AGENTS.md` 的「判据索引」表里，这里只列与本包直接相关的五条。
 
 | 现象 | 先看什么 | 判据 |
 | --- | --- | --- |
@@ -164,6 +164,7 @@ macOS 自带的 `/bin/bash` 是 3.2.57。在 UTF-8 的 `LC_CTYPE` 下，它用 `
 | 开关打开、应用仍走 16.1 | `webkit-override-status` 的候选路径 | 有一条标「命中」；全「未列」说明没勾上 |
 | 守护进程没起来 | `launchctl print user/501/net.sunoaki.webkit-override-sync` | `state = running` 且有 `pid`。服务落在 `user/501` 域，`system` 域会提示切换到 `user/foreground` |
 | 安装报 `launchctl: not found` | 维护脚本第一行的 `export PATH` | 必须含 `/var/jb/usr/bin` |
+| 安装报 `realpath: illegal option -- m`、`stat: illegal option -- c` 或 `mktemp: illegal option --` | `dpkg-deb -e` 解出的 `postinst`、`prerm` 里有没有 `export PATH` | 有：`dpkg` 给的 `PATH` 不含越狱根，脚本里调用的 `sh`、`python3` 与 `mktemp` 落到 BSD 那一份，GNU 才认的参数被拒。没有：这份包不是 `scripts/package-webkit-device-deb.sh --rootless` 出的 |
 
 `webkit-override-status` 只读，不写任何文件，可以反复跑。
 
