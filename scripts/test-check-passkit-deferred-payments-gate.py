@@ -44,7 +44,7 @@ PRELUDE = """\
 
 """
 
-# The 626 pre-patch block, copied from Source/WTF/wtf/PlatformHave.h:669-681.
+# The 626 pre-patch block, copied from Source/WTF/wtf/PlatformHave.h:650-667.
 PRE_PATCH = PRELUDE + """\
 #if HAVE(PASSKIT_FRAMEWORK)
 #define HAVE_PASSKIT_PAYMENT_ORDER_DETAILS 1
