@@ -42,7 +42,9 @@ The cases:
   `case_filesystem` stages the same payload on each filesystem this host offers and requires one
   Installed-Size on all of them. It also extracts each package on that filesystem and prints the
   `du -sk` reading beside the field, so the divergence that rules `du` out stays visible: 196 or 216
-  against 173. The case is skipped when the host has only one filesystem to stage on.
+  against 173 on the Linux host this was measured on. Those two numbers are printed, never asserted
+  — they are properties of tmpfs and btrfs, not of the payload — and the case is skipped when the
+  host offers only one filesystem to stage on, which is what macos-15 does.
 
   `case_umask` builds under umask 022, 077 and 002 and requires one Installed-Size and one sha256.
   The computation reads no mode, so the umask cannot move the number; the sha256 half is the M153
@@ -50,11 +52,14 @@ The cases:
 
   `case_macos_surface` puts two shims first on PATH and builds through them: a `find` that rejects
   `-printf` the way BSD find does, and a `sed` that rejects a bare `-i` the way BSD sed does. The
-  build has to succeed and produce the same 40090-byte package, the same sha256 and the same field,
-  because .github/workflows/build-webkit.yml runs every scripts/test-*.py suite on macos-15 with
-  only `dpkg` and `coreutils` installed, and coreutils' gnubin supplies `stat`, `touch` and `mv` but
-  not `find` or `sed`. Two further checks run the shims directly, so a build that never reached
-  them cannot pass for the wrong reason.
+  shim build has to succeed and produce the same bytes as a build without the shims in the same run
+  — same size and same sha256, field 173 — because .github/workflows/build-webkit.yml runs every
+  scripts/test-*.py suite on macos-15 with only `dpkg` and `coreutils` installed, and coreutils'
+  gnubin supplies `stat`, `touch` and `mv` but not `find` or `sed`. Neither size nor digest is a
+  constant: Apple's zlib writes OS_CODE 19 at offset 9 of every gzip member header where Linux
+  writes 3, which changes the package digest without changing a payload byte, so only the
+  same-host comparison carries meaning. Two further checks run the shims directly, so a build that
+  never reached them cannot pass for the wrong reason.
 
   `case_structure` reads the script and requires the computation to sit after the payload copy and
   before the dpkg-deb call, to read file sizes rather than blocks through a spelling BSD find
@@ -88,10 +93,11 @@ PAYLOAD_SIZE = 173
 STALE_SIZE = 260
 
 # One fixed epoch, so the package size and sha256 are comparable across the builds one case makes.
+# No package size or digest is pinned as a constant: dpkg-deb's two gzip members carry zlib's
+# OS_CODE at offset 9 of each member header, 3 on Linux and 19 on Apple, so the same payload
+# compresses to different bytes on the two platforms this suite runs on. Every size and digest
+# this file checks is compared against another build made on the same host.
 FIXED_EPOCH = 1600000000
-# The package the tree produces at FIXED_EPOCH. The macOS-surface case pins it because the point
-# there is that the portable spelling changes no byte of the artifact.
-FIXED_SHA256 = "18dfb4c813c53c27fa57ed1048976a3eec8495488af2248e8417faf5fc365987"
 
 failures: list[str] = []
 
@@ -441,6 +447,21 @@ def case_macos_surface() -> None:
         for name in ("find", "sed"):
             (bin_dir / name).chmod(0o755)
 
+        # The baseline runs first, in the same process and with the same epoch: what the shim
+        # build is compared against is another build on this host, never a constant measured on
+        # one platform. Apple's zlib puts OS_CODE 19 in each gzip member header where Linux puts
+        # 3, so a pinned digest or size would fail on macos-15 for reasons the fix never touches.
+        baseline_out = root / "baseline"
+        baseline_out.mkdir()
+        baseline = run_build(SCRIPT, baseline_out, tmpdir=None)
+        baseline_package = one_package(baseline_out)
+        if baseline.returncode != 0 or baseline_package is None:
+            check(label, False, f"the baseline build failed: exit {baseline.returncode}\n"
+                                f"{baseline.stdout}{baseline.stderr}")
+            return
+        baseline_size = baseline_package.stat().st_size
+        baseline_digest = sha256(baseline_package)
+
         out = root / "out"
         out.mkdir()
         environment = dict(os.environ)
@@ -458,12 +479,15 @@ def case_macos_surface() -> None:
         size = package.stat().st_size
         digest = sha256(package)
         field = declared_size(package)
-        if size != 40090:
-            problems.append(f"the package is {size} bytes, the pinned size is 40090")
-        if digest != FIXED_SHA256:
-            problems.append(f"sha256 is {digest}, the pinned value is {FIXED_SHA256}")
+        baseline_field = declared_size(baseline_package)
+        if size != baseline_size:
+            problems.append(f"the shim build is {size} bytes, the baseline is {baseline_size}")
+        if digest != baseline_digest:
+            problems.append(f"the shim build has sha256 {digest}, the baseline has {baseline_digest}")
         if field != str(PAYLOAD_SIZE):
             problems.append(f"Installed-Size is {field}, the suite pins {PAYLOAD_SIZE}")
+        if baseline_field != field:
+            problems.append(f"the baseline declares {baseline_field}, the shim build declares {field}")
         check(label, not problems, "\n".join(problems) + f"\n{combined}")
 
         # The shims have to be the ones that ran, not the host tools: otherwise a build that still

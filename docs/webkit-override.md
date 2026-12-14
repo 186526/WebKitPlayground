@@ -134,7 +134,7 @@ dpkg-deb -x artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb /tmp/
 
 macOS 的 BSD `find` 没有 `-printf`，所以求和走 `stat -c %s`；这两条在 macOS 上也能跑。
 
-`scripts/test-build-override-deb-installed-size.py` 钉住七种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、三种 umask 同一个字段与同一个 sha256、把拒绝 `-printf` 的 `find` 与要求扩展名参数的 `sed` 放在 PATH 最前时构建仍打出同一个包（`macos-15` 的 CI 步骤只装 `dpkg` 与 `coreutils`，不含 `findutils` 与 `gnu-sed`，`find` 与 `sed` 因此仍是 BSD 版本）、以及脚本里计算与读回的位置和形态。
+`scripts/test-build-override-deb-installed-size.py` 钉住七种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、三种 umask 同一个字段与同一个 sha256、把拒绝 `-printf` 的 `find` 与要求扩展名参数的 `sed` 放在 PATH 最前时构建仍成功，且与同一次运行里不带这两个 shim 的基线构建逐字节相同（`macos-15` 的 CI 步骤只装 `dpkg` 与 `coreutils`，不含 `findutils` 与 `gnu-sed`，`find` 与 `sed` 因此仍是 BSD 版本；这一条只做同机互比——Apple 的 zlib 在 gzip 成员头写 OS 字节 19、Linux 写 3，摘要与字节数因此不能跨平台固定）、以及脚本里计算与读回的位置和形态。
 
 核对两次构建是否逐字节相同：
 
