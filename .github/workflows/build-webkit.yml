@@ -2203,10 +2203,10 @@ jobs:
                   ;;
                 ios16-passkit-deferred-payment-gate.patch)
                   # A ref whose PlatformHave.h defines HAVE_PASSKIT_DEFERRED_PAYMENTS without a
-                  # deployment-target term needs this patch: PAL, WebKitPlatform, WebKit and TestIPC
+                  # deployment-target term needs this patch: WebKitPlatform, WebKit and TestIPC
                   # each compile PassKitSoftLink.h, whose :84 names PKDeferredPaymentRequest while
                   # the class is iOS 16.4 API, so a 16.1 build stops on -Wunguarded-availability-new
-                  # in whichever of the four compiles first (run 49144090972 in WebKitPlatform).
+                  # in whichever of the three compiles first (run 49144090972 in WebKitPlatform).
                   # Both measured trees carry the bare define, so both answer 0 and need it; a ref
                   # with no such macro, or one whose block is already gated, answers 3 and a skip is
                   # correct. What must not pass silently is a ref the checker calls ungated whose

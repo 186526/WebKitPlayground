@@ -56,8 +56,8 @@ SOFT_LINK_CLASS_FOR_SOURCE_WITH_EXPORT(PAL, PassKitCore, PKDeferredPaymentReques
 
 ## 3. 宏对每个 iOS 构建都为 1
 
-626 树的 `Source/WTF/wtf/PlatformHave.h` 在第 661 行打开 `#if HAVE(PASSKIT_FRAMEWORK)`，在第 678 行
-关闭，中间是十几个 PassKit 宏，其中第 676 行是：
+626 树的 `Source/WTF/wtf/PlatformHave.h` 在第 650 行打开 `#if HAVE(PASSKIT_FRAMEWORK)`，在第 667 行
+关闭，中间是十几个 PassKit 宏，其中第 665 行是：
 
 ```c
 #define HAVE_PASSKIT_DEFERRED_PAYMENTS 1
@@ -66,12 +66,14 @@ SOFT_LINK_CLASS_FOR_SOURCE_WITH_EXPORT(PAL, PassKitCore, PKDeferredPaymentReques
 块的条件只看框架在不在，没有任何部署目标判断。`HAVE_PASSKIT_FRAMEWORK` 本身来自同一文件里
 `PLATFORM(IOS) || PLATFORM(MAC) || PLATFORM(VISION)` 的块，于是每一个 iOS 构建都得到这个宏，16.1
 目标也不例外。18.3.1 树的形状相同：第 653 行打开同一个 `#if HAVE(PASSKIT_FRAMEWORK)`，第 670 行关闭，
-第 668 行是同一句裸 `#define`，两棵树只差 8 行。
+第 668 行是同一句裸 `#define`。两棵树的这个块都是 18 行（626 树 650–667，18.3.1 树 653–670），
+18.3.1 树里每一个锚点都晚 3 行。
 
-同一个文件里已经有这种写法的先例，第 684 行：
+同一个文件里已经有这种写法的先例。18.3.1 树在第 676–678 行（`#if`、`#define`、`#endif`）带着版本条件，
+626 树对应的是第 673–675 行，只是条件里没有版本项：
 
 ```c
-#if PLATFORM(MAC) || (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) || PLATFORM(VISION)
+#if (PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140000) || (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000) || PLATFORM(VISION)
 #define HAVE_PASSKIT_APPLE_PAY_LATER_AVAILABILITY 1
 #endif
 ```

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Require HAVE_PASSKIT_DEFERRED_PAYMENTS to be off below iOS 16.4, where PKDeferredPaymentRequest does not exist.
 
-Source/WTF/wtf/PlatformHave.h:676 in the 626 tree defines the macro inside #if HAVE(PASSKIT_FRAMEWORK)
+Source/WTF/wtf/PlatformHave.h:665 in the 626 tree defines the macro inside #if HAVE(PASSKIT_FRAMEWORK)
 with no deployment-target test, so every iOS build carries it:
 
     #if HAVE(PASSKIT_FRAMEWORK)
@@ -36,8 +36,9 @@ gates the macro instead, which is the one switch every target reads:
     #endif
 
 The block also sits outside HAVE(PASSKIT_FRAMEWORK) now, because the condition is the whole answer.
-Source/WTF/wtf/PlatformHave.h:684-686 carries the same shape for HAVE_PASSKIT_APPLE_PAY_LATER_AVAILABILITY,
-so this is the form the tree already uses for a PassKit macro with a version floor.
+Source/WTF/wtf/PlatformHave.h:676-678 in the 18.3.1 tree carries the same shape for
+HAVE_PASSKIT_APPLE_PAY_LATER_AVAILABILITY; the 626 tree's counterpart at :673-675 has lost the version
+terms, so that is the form 18.3.1 already uses for a PassKit macro with a version floor.
 
 Usage:
   scripts/check-passkit-deferred-payments-gate.py --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
