@@ -47,8 +47,10 @@ stores link modes hands the run's umask through, which is what the link case bui
 umasks to catch.
 
   `case_reproducibility_structure` reads the script and requires the epoch export, the
-  `chmod -h 0777` over the links, the directory chmod and the `touch -h` over the whole staged tree,
-  in that order and all before dpkg-deb, plus the default taken from `git log -1 --format=%ct`.
+  `chmod -h 0777` over the links, the directory chmod and the python3 stamp over the whole staged
+  tree, in that order and all before dpkg-deb, plus the default taken from
+  `git log -1 --format=%ct`.  It also requires that no line except a comment invokes `touch`: the
+  macOS runner has no coreutils, so that spelling is the regression this suite now pins.
 
   `case_fixed_epoch` builds twice at a fixed epoch and requires one sha256.
 
@@ -61,10 +63,16 @@ umasks to catch.
   `case_payload_umask` does the same in --payload mode, whose tree is the only one that keeps its
   symbolic links: product mode resolves every link in STEP 2.  It also reads the six link entries
   back and requires mode 0777 and the epoch on each.  The links are relative and one of them names a
-  framework absent on this host, so a `chmod` or `touch` without `-h` fails the run.
+  framework absent on this host, so a `chmod` without `-h` fails the run.
 
   `case_epoch_is_validated` passes a value that is not digits and requires the run to stop, name the
   value and write no package.
+
+  `case_bsd_touch_shim` puts a `touch` first on PATH that refuses an `@`-epoch the way macOS does,
+  then requires the build under it to produce the same package as a baseline taken in the same
+  process, with no rejected argument recorded, and requires the shim to still refuse the old
+  argument list when called directly.  That is the macOS shape of the defect: the stamp used to be
+  `touch -h -d "@<epoch>"`, which is GNU-only, and the only caller runs on macOS without coreutils.
 
 Usage: python3 scripts/test-package-webkit-device-deb.py
 """
@@ -2863,7 +2871,8 @@ def payload_tree(root: Path) -> Path:
     for name in ("JavaScriptCore", "WebCore", "WebGPU", "WebKit", "WebKitLegacy"):
         (framework_links / f"{name}.framework").symlink_to(
             f"../../Frameworks/{name}.framework")
-    # A link whose target is not in this payload: chmod and touch without -h exit non-zero on it.
+    # A link whose target is not in this payload.  The chmod without -h exits non-zero on it, and
+    # the stamp's follow_symlinks=False is what keeps os.utime from rewriting the target instead.
     (framework_links / "DeviceOnly.framework").symlink_to("../../Frameworks/DeviceOnly.framework")
     return source
 
@@ -2895,10 +2904,11 @@ def case_payload_umask() -> None:
 
     `-type f` and `-type d` match neither a link's own mode nor its mtime, so a link's entry used to
     carry both straight out of the staging tree — the mode from the run's umask and the mtime from
-    the input tree.  The chmod -h and touch -h over the whole staged tree are what close that, and
-    both need -h: five links here name frameworks this payload carries, and DeviceOnly.framework
-    names one it does not, which is the shape a device-only framework has on a build host.  A chmod
-    or touch without -h exits non-zero on that link and `find -exec` fails the step.
+    the input tree.  The `chmod -h` and the python3 stamp with follow_symlinks=False are what close
+    that.  The leading `-h` on the chmod is load-bearing: five links name frameworks this payload
+    carries, and DeviceOnly.framework names one it does not, which is the shape a device-only
+    framework has on a build host, so a chmod without -h exits non-zero there and `find -exec` fails
+    the step.  `case_reproducibility_structure` is what pins the stamp's own no-dereference flag.
     """
     label = "a payload with symbolic links packs one package under umask 022, 077 and 002"
     with tempfile.TemporaryDirectory() as work:
@@ -2938,9 +2948,9 @@ def case_payload_umask() -> None:
 def case_epoch_is_validated() -> None:
     """A value that is not a whole number of seconds must stop the run by name.
 
-    dpkg-deb and touch would both take such a string and the package would carry whatever the two
-    tools made of it, so the check is what turns a silent wrong artifact into a named error.  The
-    case runs the default mode, so nothing but the environment carries the bad value.
+    dpkg-deb would take such a string and the package would carry whatever the tool made of it, so
+    the check is what turns a silent wrong artifact into a named error.  The case runs the default
+    mode, so nothing but the environment carries the bad value.
     """
     label = "a SOURCE_DATE_EPOCH that is not digits stops the build and names the value"
     with tempfile.TemporaryDirectory() as work:
@@ -2970,13 +2980,99 @@ def case_epoch_is_validated() -> None:
         failures.append(f"{label}: " + "; ".join(problems))
 
 
+BSD_TOUCH_SHIM = r'''#!/bin/sh
+# macOS /usr/bin/touch reads -d as ISO 8601 only and exits 1 on an @-epoch, with this message.
+# Record the rejected argument and then reproduce that, and forward every other call to the host
+# touch so the build keeps working: the suite reads the record to prove the run never asked for
+# an @-spelling, and calls this file directly to prove it still refuses one.
+for argument in "$@"; do
+  case $argument in
+    @*|-d@*|-t@*)
+      printf 'touch %%s\n' "$argument" >> "%(marker)s"
+      printf 'touch: %%s: out of range or illegal time specification\n' "$argument" >&2
+      exit 1
+      ;;
+  esac
+done
+exec "%(real_touch)s" "$@"
+'''
+
+
+def case_bsd_touch_shim() -> None:
+    """The packaging run must never hand touch an @-epoch, which macOS rejects.
+
+    The regression this pins: staging used `find -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +`,
+    which is the GNU spelling. macOS /usr/bin/touch exits 1 on it, and the only caller of the
+    script is the macOS "Package rootless deb" step, so the run failed there while passing on
+    Linux. The stamp is now a python3 heredoc, and this case puts a touch first on PATH that
+    refuses an @-spelling the way macOS does, so reintroducing that call fails the build here
+    instead of on the runner.
+
+    The shim build has to agree byte for byte with a baseline taken in the same process at the same
+    epoch, because a comparison against a constant would fail on macOS for the gzip header alone.
+    Both halves of the shim are checked: the run leaves the rejection record empty, and a direct
+    call with the old argument list still exits non-zero with the BSD message. Without the second
+    half an empty record would only mean the shim never matched.
+    """
+    label = "a macos touch that refuses @-epochs leaves the package unchanged and is never asked"
+    real_touch = shutil.which("touch")
+    if real_touch is None:
+        print(f"SKIP {label} (no touch on PATH to write a shim around)")
+        return
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        plain = root / "plain-bin"
+        plain.mkdir()
+        write_shims(plain)
+        shim = root / "shim-bin"
+        shim.mkdir()
+        write_shims(shim)
+        marker = root / "touch-rejected"
+        touch_shim = shim / "touch"
+        touch_shim.write_text(BSD_TOUCH_SHIM % {"real_touch": real_touch, "marker": marker},
+                              encoding="utf-8")
+        touch_shim.chmod(0o755)
+
+        observed, observed_detail = build_reproducible(product, plain, root, "observed", FIXED_EPOCH)
+        shimmed, shimmed_detail = build_reproducible(product, shim, root, "shimmed", FIXED_EPOCH)
+        if observed is None or shimmed is None:
+            failures.append(f"{label}: a build exited non-zero or wrote no package:\n"
+                            f"baseline:\n{observed_detail}\nshimmed:\n{shimmed_detail}")
+            return
+        problems = []
+        if sha256(shimmed) != sha256(observed):
+            problems.append(f"the shim build has sha256 {sha256(shimmed)}, the baseline "
+                            f"{sha256(observed)}")
+        if shimmed.stat().st_size != observed.stat().st_size:
+            problems.append(f"the shim build is {shimmed.stat().st_size} bytes, the baseline "
+                            f"{observed.stat().st_size}")
+        rejected = marker.read_text(encoding="utf-8").split() if marker.exists() else []
+        if rejected:
+            problems.append(f"the run handed touch {rejected}, which macOS rejects")
+        if not problems:
+            print(f"PASS {label}")
+        else:
+            failures.append(f"{label}: " + "; ".join(problems))
+
+        # The old argument list, verbatim: find -exec touch -h -d "@<epoch>" {} +.
+        rejection_label = "the touch shim refuses the GNU @-epoch spelling as macOS does"
+        used = BuildRun.run([str(touch_shim), "-h", "-d", f"@{FIXED_EPOCH}", str(root)])
+        if used.returncode != 0 and "out of range or illegal time specification" in used.stderr:
+            print(f"PASS {rejection_label}")
+            return
+        failures.append(f"{rejection_label}: exit {used.returncode}, stderr {used.stderr!r}")
+
+
 def case_reproducibility_structure() -> None:
     """The script has to resolve the epoch and normalise the links and mtimes, in that order.
 
-    A behavioural case can pass while one of the three steps is missing: the touch alone would hide
+    A behavioural case can pass while one of the three steps is missing: the stamp alone would hide
     a dropped link chmod on this host, where lstat reports 0777 for every link whatever its mode.
-    Reading the statements is what pins that they are all there, that the `-h` flag is on both, and
-    that they run before dpkg-deb rather than after it.
+    Reading the statements is what pins that they are all there, that the chmod carries `-h` and the
+    stamp carries `follow_symlinks=False`, and that they run before dpkg-deb rather than after it.
+    The portability check on `touch` sits here too, because whether the stamp is python3 is a
+    property of the text rather than of any package this host can produce.
     """
     label = "the script fixes the epoch, the link modes and every mtime before dpkg-deb"
     text = SCRIPT.read_text(encoding="utf-8")
@@ -2990,15 +3086,17 @@ def case_reproducibility_structure() -> None:
     link_at = [index for index, line in enumerate(lines)
                if re.match(r'^\s*find\s+"\$\{DEB_ROOT\}"\s+-type\s+l\s+-exec\s+chmod\s+-h\s+0777\s',
                            line)]
-    touch_at = [index for index, line in enumerate(lines)
-                if re.match(r'^\s*find\s+"\$\{DEB_ROOT\}"\s+-exec\s+touch\b', line)]
+    # The stamp is a python3 heredoc, so it is anchored on the interpreter call that opens it.
+    stamp_at = [index for index, line in enumerate(lines)
+                if re.match(r'^\s*python3\s+-\s+"\$\{DEB_ROOT\}"\s+"\$\{SOURCE_DATE_EPOCH\}"\s*<<',
+                            line)]
     dir_at = [index for index, line in enumerate(lines)
               if re.match(r'^\s*find\s+"\$\{DEB_ROOT\}"\s+-type\s+d\s+-exec\s+chmod\s+0755\s', line)]
 
     for name, found in (("dpkg-deb --build", build_at),
                         ("`export SOURCE_DATE_EPOCH`", export_at),
                         ("`find \"${DEB_ROOT}\" -type l -exec chmod -h 0777`", link_at),
-                        ("`find \"${DEB_ROOT}\" -exec touch`", touch_at),
+                        ("the python3 stamp of ${DEB_ROOT}", stamp_at),
                         ("`find \"${DEB_ROOT}\" -type d -exec chmod 0755`", dir_at)):
         if len(found) != 1:
             problems.append(f"expected one {name}, found {len(found)}")
@@ -3006,26 +3104,34 @@ def case_reproducibility_structure() -> None:
         failures.append(f"{label}: " + "; ".join(problems))
         return
 
-    build, export, link, touch, directory = build_at[0], export_at[0], link_at[0], touch_at[0], dir_at[0]
+    build, export, link, stamp, directory = build_at[0], export_at[0], link_at[0], stamp_at[0], dir_at[0]
     if export > build:
         problems.append("the export sits after the dpkg-deb call")
     if link > build:
         problems.append("the link-mode find sits after the dpkg-deb call")
-    if touch > build:
-        problems.append("the mtime find sits after the dpkg-deb call")
+    if stamp > build:
+        problems.append("the mtime stamp sits after the dpkg-deb call")
     if link < export:
         problems.append("the link-mode find runs before the epoch is resolved")
-    if touch < link:
-        problems.append("the mtime find runs before the link modes are fixed")
+    if stamp < link:
+        problems.append("the mtime stamp runs before the link modes are fixed")
     if directory > link:
         problems.append("the link-mode find sits above the directory-mode find")
 
-    touch_line = lines[touch].split()
-    if "-h" not in touch_line:
-        problems.append(f"the mtime find does not carry -h: {lines[touch].strip()}")
-    if not any('"@${SOURCE_DATE_EPOCH}"' in token for token in touch_line):
-        problems.append(f"the mtime find does not stamp @${{SOURCE_DATE_EPOCH}}: "
-                        f"{lines[touch].strip()}")
+    # The whole block, from the interpreter call to the heredoc's closing marker.
+    block = lines[stamp:stamp + 20]
+    joined = "\n".join(block)
+    if "follow_symlinks=False" not in joined:
+        problems.append("the stamp does not pass follow_symlinks=False, so it would rewrite each "
+                        "dangling link's target instead of the link")
+    if "os.utime(" not in joined:
+        problems.append("the stamp does not call os.utime")
+    # GNU-only spellings must not come back: macOS touch rejects `-d @<epoch>` and the only
+    # caller of this script runs on macOS without coreutils.  Any `touch` reintroduces that.
+    touch_calls = [line for line in lines
+                   if re.search(r"(?<![\w-])touch\s", line) and not line.lstrip().startswith("#")]
+    if touch_calls:
+        problems.append(f"the script still invokes touch, which is not portable: {touch_calls[:3]}")
     if 'git -C "${ROOT_DIR}" log -1 --format=%ct' not in text:
         problems.append("the default epoch is not taken from the checkout's commit time")
     if "SOURCE_DATE_EPOCH_FALLBACK=" not in text:
@@ -3132,6 +3238,7 @@ exec {CP} "$@"''',
     case_umask()
     case_payload_umask()
     case_epoch_is_validated()
+    case_bsd_touch_shim()
     for package_type in ("deb", "tar"):
         case_archive_failure(package_type, "copy")
         case_archive_failure(package_type, "archive")

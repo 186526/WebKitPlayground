@@ -348,9 +348,12 @@ fi
 # is why the staged tree is stamped with the epoch below rather than left to the
 # clamp.
 # The default is the checkout's HEAD commit time, so repeated packaging of one
-# checkout gives one artifact.  A caller that sets the variable still pins the
-# package to the time it names.  0 is the fallback for a tree that is not a git
-# checkout; it is a constant, so two builds agree there too.
+# checkout at the same --version gives one artifact.  The version is part of that
+# condition: without --version the run appends the wall clock to it below, and the
+# package then differs in control.tar.gz whatever this epoch does.  A caller that
+# sets the variable still pins every staged entry to the time it names.  0 is the
+# fallback for a tree that is not a git checkout; it is a constant, so two builds
+# agree there too.
 SOURCE_DATE_EPOCH_FALLBACK=0
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
     if epoch_from_git="$(git -C "${ROOT_DIR}" log -1 --format=%ct 2>/dev/null)" && [[ -n "${epoch_from_git}" ]]; then
@@ -360,9 +363,9 @@ if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
         log_note "No commit time in ${ROOT_DIR}; SOURCE_DATE_EPOCH falls back to ${SOURCE_DATE_EPOCH}"
     fi
 fi
-# A non-numeric value would reach dpkg-deb and touch as a literal, and the package
-# would then carry whatever the two tools make of it.  Rejecting it here names the
-# value instead.
+# A non-numeric value would reach dpkg-deb and the stamping step as a literal, and the
+# package would then carry whatever they make of it.  Rejecting it here names the value
+# instead.
 case "${SOURCE_DATE_EPOCH}" in
     ''|*[!0-9]*)
         log_error "SOURCE_DATE_EPOCH must be a whole number of seconds, got: ${SOURCE_DATE_EPOCH}"
@@ -1825,10 +1828,29 @@ find "${DEB_ROOT}" -type l -exec chmod -h 0777 {} +
 # Every staged entry carries the mtime it had in the product tree, and that value
 # goes into the tar header: this is what made two builds two seconds apart differ
 # in 26 data.tar entries.  Stamping the whole tree with the epoch replaces both the
-# clamp dpkg-deb applies and the entries it leaves alone.  -h is mandatory here for
-# the same reason as above: a touch without it edits each link's target instead of
-# the link, and a link whose target is absent fails.
-find "${DEB_ROOT}" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
+# clamp dpkg-deb applies and the entries it leaves alone.
+# This runs in python3 rather than `touch -h -d "@$SOURCE_DATE_EPOCH"` because that
+# spelling is GNU-only.  macOS /usr/bin/touch takes only the ISO 8601 form and exits 1
+# with "out of range or illegal time specification" on an @-epoch, and the only caller
+# of this script is the macOS "Package rootless deb" step, which gets no coreutils on
+# PATH.  os.utime with follow_symlinks=False is the same call on GNU and BSD and keeps
+# the no-dereference behaviour: without it the link's own mtime is left alone and each
+# of the six staged links fails on a target that is absent on the packaging host.
+python3 - "${DEB_ROOT}" "${SOURCE_DATE_EPOCH}" <<'STAMP'
+import os
+import sys
+
+root, epoch = sys.argv[1], int(sys.argv[2])
+stamp = epoch * 10**9
+# os.walk does not descend into a linked directory without followlinks, and it lists
+# one in dirnames, so collecting both names covers every entry including the root.
+paths = [root]
+for directory, directories, files in os.walk(root):
+    for name in directories + files:
+        paths.append(os.path.join(directory, name))
+for path in paths:
+    os.utime(path, ns=(stamp, stamp), follow_symlinks=False)
+STAMP
 
 # ══════════════════════════════════════════════════════════════
 # STEP 9 — Build .deb
