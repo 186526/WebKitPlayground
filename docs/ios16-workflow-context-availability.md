@@ -68,9 +68,15 @@ M147 新增 `.github/workflows/override-deb-test.yml`，第 36、37 行在 `jobs
 
 GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及 `if:` 与 `continue-on-error:` 接受的不带标记形式。检查器按这两条读取。YAML 自身的 `#` 注释不是标量，从不读取，所以注释掉的一行不会让运行失败；`run: |` 块里的 `#` 是 shell 注释，但它属于字符串值的一部分，GitHub 在 shell 看到那一行之前就先替换了表达式，所以检查器照常读取它。
 
-判定上下文名时要求名字后面紧跟属性访问（`.name`、`[`），所以 `secrets.X`、`matrix.os` 会被认出，裸写一个 `env` 或函数名 `startsWith(` 不会。`my_secrets.x` 这种更长的标识符也不算，前面的前瞻排除了它。
+判定上下文名的规则是「十二个名字中的任意一个以完整标识符的形式出现」，左右两侧都要求前后不是标识符字符。所以 `secrets.X`、`matrix.os`、`runner['temp']`、`toJson(runner)`、`runner != null` 以及表达式末尾单独出现的 `runner` 都算点名了该上下文；`my_secrets.x` 这类更长的标识符、以及 `startsWith(` 这种函数名不算。
 
-行号来自 `yaml.compose` 保留的源码位置，而不是 `safe_load` 之后的值。块标量的值从 `|` 或 `>` 的下一行开始，检查器按值内换行数换算成真实行号；于是在 `run: |` 里第三行的表达式报第三行，而不是报 `run:` 那一行。合成用例里检查器对 9 处违规报出的行号与 `actionlint` 报出的行号逐条相同。
+名字比较不区分大小写，因为 GitHub 的表达式解析器把这些名字放在 `StringComparer.OrdinalIgnoreCase` 的字典里，Contexts 文档也写明 "The variable names are case insensitive"。`RUNNER.TEMP` 就是 `runner`，在 `jobs.<job_id>.env` 下同样会在加载阶段被拒绝，所以检查器把命中的名字先转成小写再与允许集合比较。
+
+引号内的字符串是数据而不是名字：`contains(github.event.pull_request.title, 'runner.temp in job env')` 把这段文字交给函数，没有点名 `runner`，这个工作流能正常加载。检查器在匹配前把 `'...'` 与 `"..."` 两段字面量替换成等长空格，既让字面量不参与匹配，又保持其余字符的位置不变，于是同一行上字面量之外的 `runner.os` 照常判定。
+
+行号来自 `yaml.compose` 保留的源码位置，而不是 `safe_load` 之后的值。字面量块（`|`）的值保留每个换行，按值内换行数就能换算到真实行号；折行块（`>`）把换行折成空格，值里的换行数少于源码行数，按换行数换算会把每个表达式都报成指示符的下一行，所以这种块回退到源码切片里查找表达式所在的那一行。合成用例里两种块各有一例，检查器对 9 处违规报出的行号与 `actionlint` 报出的行号逐条相同。
+
+一份不是 UTF-8 的工作流在读取阶段就失败，与此前的解析失败同样落成一条文件级 finding（`not readable as UTF-8`），而不是抛出 traceback：GitHub 对这份文件同样会在加载阶段拒绝。
 
 ## 4. 为什么用 Python 读 YAML，而不是调用 actionlint
 
@@ -86,7 +92,7 @@ GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及
 
 ## 6. 工作流里的两个注册点
 
-构建前的那个步骤只读 `.github/workflows/`，不碰 WebKit 检出，因此排在其他仓库级检查里、`Build` 之前；构建后那个步骤排在 `Build` 与 `Assert iOS 16.1 deployment gates` 之后，用同一份判定复核这个 job 实际读到的树。`scripts/test-check-workflow-context-availability.py` 由 `Run every checker test suite before the build starts` 的 `scripts/test-*.py` 通配符发现，不需要单独登记。
+构建前的那个步骤只读 `.github/workflows/`，不碰 WebKit 检出，因此排在其他仓库级检查里、`Build` 之前（build job 第 47 步，`Build` 是第 52 步）；构建后那个步骤排在 `Build` 与 `Assert iOS 16.1 deployment gates` 之后（第 54 步，前两者分别是第 52、53 步），用同一份判定复核这个 job 实际读到的树。`scripts/test-check-workflow-context-availability.py` 由 `Run every checker test suite before the build starts` 的 `scripts/test-*.py` 通配符发现，不需要单独登记。
 
 构建前：
 
@@ -120,4 +126,4 @@ python3 scripts/test-check-workflow-context-availability.py
 
 行号是否落在表达式所在的那一行，用本机 `~/go/bin/actionlint`（`v1.7.12`，Go 源码编译）对照过一次：一份写了 run-name、顶层 concurrency、顶层 env、runs-on、`jobs.<job_id>.if`、timeout-minutes、name、`steps.if` 八处违规的合成工作流，actionlint 报 9 条 `[expression]`，检查器报出同样的 9 条，行号与上下文名逐条相同。这次对照是手工执行的一次核对，不是 CI 的一环；检查器本身不调用 actionlint，见第 4 节。
 
-`scripts/test-check-workflow-context-availability.py` 在本机跑完 70 项检查用时不到 2 秒，最后一行 `all cases pass`。
+`scripts/test-check-workflow-context-availability.py` 在本机跑完 81 项检查用时不到 3 秒，最后一行 `all cases pass`。新增的用例把本节改掉的四处识别缺陷各自钉住两个方向：`RUNNER.TEMP` 被拒而 `GITHUB.REF` 通过；`toJson(runner)` 被拒而 `toJson(github)` 通过；裸 `if: runner != null` 被拒且计入受表管辖的计数，而 `if: github.ref == ...` 通过；引号字面量里的 `runner.temp` 不判为上下文，而同一行字面量之外的 `runner.os` 仍被拒。另有折行 `>` 块报真实行号、同一折行块里两处相同表达式各报自己那一行、非 UTF-8 文件落成 finding 而不是 traceback 三个用例。把其中只针对这五处缺陷的十个用例拿去跑改动前的检查器，八个失败，说明它们不是空转的断言；另两个（`GITHUB.REF` 通过、字面量之外的 `runner.os` 被拒）在旧检查器上恰好也给出正确结论。

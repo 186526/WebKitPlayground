@@ -17,14 +17,22 @@ happens to write.
 The walk reads yaml.compose rather than yaml.safe_load. Both go through the same parser and
 resolver; only compose keeps the source position of every scalar, which is what turns a finding into
 `file:line`. compose also keeps the literal key text, where safe_load resolves `on:` to the boolean
-`True`, so the table's `on.workflow_call.*` rows match the key as written. A value inside a `|` or
-`>` block is reported on its own line rather than on the indicator line, so a finding points at the
-expression a shell would run. Keys are matched after list indices are dropped and the job id is
-replaced, so `jobs.build.steps[3].env` resolves through the `jobs.<job_id>.steps.env` row.
+`True`, so the table's `on.workflow_call.*` rows match the key as written. A value inside a literal
+`|` block is reported through its newline count; a folded `>` block folds those newlines to spaces, so
+that block is located in the source slice instead. Keys are matched after list indices are dropped
+and the job id is replaced, so `jobs.build.steps[3].env` resolves through the
+`jobs.<job_id>.steps.env` row.
+
+A context is named wherever one of the twelve names stands as a whole identifier, however it is used:
+`runner.temp`, `runner['temp']`, `toJson(runner)`, `runner != null` and a bare `runner` all count.
+Names are matched without regard to case, because GitHub resolves them in a case-insensitive
+dictionary: `RUNNER.TEMP` is refused where `runner` is. A quoted string literal is data, not a name,
+so it is blanked before the match and `contains(..., 'runner.temp')` passes.
 
 An expression is read where GitHub substitutes one: inside `${{ ... }}` anywhere in a scalar, and in
 the bare form `if:` and `continue-on-error:` accept. A `#` line of YAML is not a scalar and is never
-read, so a commented-out gate does not fail the run.
+read, so a commented-out gate does not fail the run. A file that is not UTF-8, like one that does not
+parse, is a finding of its own rather than a traceback.
 
 Two counts are printed and both must be non-zero for the run to pass: workflow files read, and
 expressions the table governs. A tree that lost its workflows, or a row set that stopped matching
@@ -119,13 +127,17 @@ ROWS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
 CONTEXTS = ("github", "env", "vars", "job", "jobs", "steps", "runner", "secrets", "strategy",
             "matrix", "needs", "inputs")
 
-# A context is named when one of the twelve names is followed by property access. The lookbehind
-# keeps `my_secrets.x` out, and the trailing lookahead keeps a bare `env` string or a function name
-# such as `startsWith(` from reading as a context.
+# A context is named when one of the twelve names stands as a whole identifier. The lookbehind keeps
+# `my_secrets.x` and `github.event.runner` out; the lookahead does the same on the right, so
+# `runner.temp`, `runner['temp']`, `toJson(runner)`, `runner != null` and a bare `runner` ending the
+# expression all count. Matching is case-insensitive because GitHub resolves these names in a
+# case-insensitive dictionary: `RUNNER.TEMP` is the runner context and is refused where runner is.
 CONTEXT_REFERENCE = re.compile(
-    r"(?<![\w.$-])(" + "|".join(CONTEXTS) + r")(?=\s*\.\s*[A-Za-z_]|\s*\[|\s*\.\s*[a-z])")
+    r"(?<![\w.$-])(" + "|".join(CONTEXTS) + r")(?![\w$-])", re.IGNORECASE)
 # `${{ ... }}` with any character inside, because an expression may wrap across lines.
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+# A single- or double-quoted string literal inside an expression, with GitHub's own escapes.
+LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
 # `if:` and `continue-on-error:` accept an expression without the markers.
 BARE_KEYS = frozenset({"if", "continue-on-error"})
 WORKFLOW_SUFFIXES = ("*.yml", "*.yaml")
@@ -162,17 +174,33 @@ def normalize(segments: list[str]) -> tuple[str, ...]:
     return tuple(kept)
 
 
-def scalar_line(node: yaml.ScalarNode, offset: int) -> int:
-    """The 1-based line of `offset` within the scalar's value.
+def scalar_line(node: yaml.ScalarNode, offset: int, text: str, source: str) -> int:
+    """The 1-based line of the expression `text`, which starts at `offset` in the scalar's value.
 
-    A block scalar's value starts on the line after its `|` or `>` indicator, so the newline count
-    is added to that next line; a plain or quoted scalar's value starts on the indicator's own line.
+    A block scalar's value starts on the line after its `|` or `>` indicator. For a literal `|`
+    block the value keeps every line break, so the newline count up to `offset` lands on the right
+    line. A folded `>` block replaces those breaks with spaces, so the value has fewer newlines than
+    the source and counting them would put every expression on the first content line; the source
+    slice is searched instead, which finds the line the expression is actually written on. When the
+    same text repeats, the expression's ordinal within the value picks the matching occurrence, so
+    two copies on two lines report two different lines.
     """
+    if node.style == ">":
+        needle = text.split("\n", 1)[0].strip()
+        if needle:
+            ordinal = node.value.count(needle, 0, offset)
+            raw = source[node.start_mark.index:node.end_mark.index]
+            seen = 0
+            for index, raw_line in enumerate(raw.split("\n")):
+                if needle in raw_line:
+                    if seen == ordinal:
+                        return node.start_mark.line + index + 1
+                    seen += 1
     base = node.start_mark.line + (1 if node.style in ("|", ">") else 0)
     return base + node.value.count("\n", 0, offset) + 1
 
 
-def expressions_in(node: yaml.ScalarNode, key: str) -> list[tuple[int, str]]:
+def expressions_in(node: yaml.ScalarNode, key: str, source: str) -> list[tuple[int, str]]:
     """Return (line, expression text) for every span GitHub substitutes in this scalar.
 
     An `if:` or `continue-on-error:` value is an expression with or without the markers, so a value
@@ -182,7 +210,17 @@ def expressions_in(node: yaml.ScalarNode, key: str) -> list[tuple[int, str]]:
     marked = [(match.start(1), match.group(1)) for match in EXPRESSION.finditer(node.value)]
     if key in BARE_KEYS and not marked:
         marked = [(0, node.value)]
-    return [(scalar_line(node, offset), text) for offset, text in marked]
+    return [(scalar_line(node, offset, text, source), text) for offset, text in marked]
+
+
+def mask_string_literals(text: str) -> str:
+    """Blank every quoted string literal, keeping each other character where it was.
+
+    A literal is data, not a name GitHub resolves: `contains(github.event.title, 'runner.temp')`
+    passes a string to contains() and does not name the runner context. Blanking rather than
+    deleting keeps offsets valid, so a finding still points at the expression it came from.
+    """
+    return LITERAL.sub(lambda match: " " * len(match.group(0)), text)
 
 
 def walk(node: yaml.Node, segments: list[str], visit) -> None:
@@ -202,10 +240,17 @@ def check_workflow(path: Path, failures: list[str]) -> tuple[int, int, set[tuple
     """Check one workflow. Returns (expressions governed, expressions read, ungoverned key paths).
 
     A file that does not parse is a finding of its own: GitHub rejects it at load time for the same
-    reason, and a checker that skipped it would report a pass over a file it never read.
+    reason, and a checker that skipped it would report a pass over a file it never read. A file that
+    is not UTF-8 is the same case one step earlier, and is reported the same way rather than raising
+    a traceback.
     """
     try:
-        document = yaml.compose(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        failures.append(f"{path}: not readable as UTF-8: {error}")
+        return (0, 0, set())
+    try:
+        document = yaml.compose(source)
     except yaml.YAMLError as error:
         failures.append(f"{path}: not loadable as YAML: {error}")
         return (0, 0, set())
@@ -221,10 +266,10 @@ def check_workflow(path: Path, failures: list[str]) -> tuple[int, int, set[tuple
         nonlocal governed, mentions
         key = path_segments[-1] if path_segments else ""
         row = row_for(path_segments)
-        for line, text in expressions_in(node, key):
-            for match in CONTEXT_REFERENCE.finditer(text):
+        for line, text in expressions_in(node, key, source):
+            for match in CONTEXT_REFERENCE.finditer(mask_string_literals(text)):
                 mentions += 1
-                context = match.group(1)
+                context = match.group(1).lower()
                 if row is None:
                     ungoverned.add(path_segments)
                     continue

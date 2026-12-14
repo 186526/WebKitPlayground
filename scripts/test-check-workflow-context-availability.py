@@ -165,8 +165,107 @@ jobs:
           DEB_DIR: ${{ runner.temp }}/override-deb
 """, 0, "Result: PASS")
 
-    # The asymmetry the table draws: top-level env carries neither needs nor matrix, while
-    # jobs.<job_id>.env carries both and not runner. One case per direction, per key.
+    # GitHub resolves these names without regard to case, so the upper-case spelling of a refused
+    # context is refused too, and the upper-case spelling of an allowed one passes. Without this the
+    # checker reads `RUNNER.TEMP` as ordinary text and passes the file GitHub refuses at load time.
+    case("an upper-case RUNNER.TEMP under jobs.<job_id>.env is refused as runner",
+         """name: w
+on: push
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    env:
+      TMPDIR: ${{ RUNNER.TEMP }}
+      REF: ${{ GITHUB.Ref }}
+    steps:
+      - run: echo hi
+""", 1,
+         ("workflow.yml:7", "jobs.<job_id>.env does not allow the runner context"))
+    case("an upper-case GITHUB.REF under jobs.<job_id>.env passes",
+         """name: w
+on: push
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    env:
+      REF: ${{ GITHUB.REF }}
+    steps:
+      - run: echo hi
+""", 0, "Result: PASS")
+
+    # A context named as a whole value rather than through a property: handed to a function, compared
+    # against null, or standing alone. The table does not care how the name is used, only which key
+    # it sits under, so each of these is the same finding as `.temp` would be.
+    case("toJson(runner) under jobs.<job_id>.env is refused",
+         """name: w
+on: push
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    env:
+      WHOLE: ${{ toJson(runner) }}
+      REF: ${{ github.ref }}
+    steps:
+      - run: echo hi
+""", 1,
+         ("workflow.yml:7", "jobs.<job_id>.env does not allow the runner context"))
+    case("toJson(github) under jobs.<job_id>.env passes",
+         """name: w
+on: push
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    env:
+      WHOLE: ${{ toJson(github) }}
+    steps:
+      - run: echo hi
+""", 0, "Result: PASS")
+    case("a bare if: runner != null is refused, counted rather than passed by the empty-tree guard",
+         """name: w
+on: push
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    if: runner != null
+    steps:
+      - run: echo hi
+""", 1,
+         ("workflow.yml:6", "jobs.<job_id>.if does not allow the runner context",
+          "1 governed expression"))
+    case("a bare if: github.ref == 'refs/heads/main' passes",
+         """name: w
+on: push
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - run: echo hi
+""", 0, "Result: PASS")
+
+    # A quoted string is data. `contains(..., 'runner.temp')` passes the text to a function and never
+    # names the context, so a workflow that merely mentions the phrase in a literal still loads.
+    case("a quoted literal naming a refused context is not read as that context",
+         """name: w
+on: pull_request
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.title, 'runner.temp in job env')
+    steps:
+      - run: echo hi
+""", 0, "Result: PASS")
+    case("a refused context outside the literal on the same line is still refused",
+         """name: w
+on: pull_request
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    if: contains('runner in a literal', runner.os)
+    steps:
+      - run: echo hi
+""", 1,
+         ("workflow.yml:6", "jobs.<job_id>.if does not allow the runner context"))
     exact_findings("top-level env refuses needs and matrix, one finding each",
                    """name: w
 on: push
@@ -437,6 +536,35 @@ jobs:
           echo one
           echo "${{ jobs.a.outputs.b }}"
 """, 1, ("workflow.yml:9", "jobs.<job_id>.steps.run does not allow the jobs context"))
+    # A folded `>` block keeps its line breaks in the source but folds them to spaces in the value,
+    # so the newline count cannot recover the line. This expression is on line 11, four content
+    # lines after the indicator on line 6; reporting line 7 was the defect.
+    exact_findings("a folded block scalar reports the line the expression is written on",
+                   """name: w
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: >
+          echo one
+          echo two
+          echo three
+          echo "${{ jobs.a.outputs.b }}"
+""", 1, ("workflow.yml:11", "jobs.<job_id>.steps.run does not allow the jobs context"))
+    # The same text twice in a folded block: each copy is on its own line, so the ordinal within the
+    # value has to pick the matching source line rather than reporting the first one twice.
+    exact_findings("two identical expressions in a folded block report their own two lines",
+                   """name: w
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: >
+          echo "${{ jobs.a.outputs.b }}"
+          echo "${{ jobs.a.outputs.b }}"
+""", 2, ("workflow.yml:8", "workflow.yml:9"))
     case("a YAML comment naming a refused context is not read",
          """name: w
 on: push
@@ -488,6 +616,18 @@ jobs:
         check("a workflow that does not parse fails, naming the file",
               result.returncode == 1 and "broken.yml" in result.stderr
               and "not loadable as YAML" in result.stderr,
+              f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+        # A byte that is not UTF-8 is the same case one step earlier than a parse error, and must
+        # land as a finding rather than a traceback: GitHub would refuse the file too, and a
+        # traceback names no file and no line in its own format.
+        (root / "latin1.yml").write_bytes(
+            b"name: x\non: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n"
+            b"    steps:\n      - run: echo \xff\n")
+        result = run(root)
+        check("a workflow that is not UTF-8 fails as a finding rather than a traceback",
+              result.returncode == 1 and "latin1.yml" in result.stderr
+              and "not readable as UTF-8" in result.stderr
+              and "Traceback" not in result.stderr,
               f"exit {result.returncode}\n{result.stdout}{result.stderr}")
     result = subprocess.run([sys.executable, str(SCRIPT), "--workflow-root",
                              str(WORKFLOWS.parent / "does-not-exist")],
