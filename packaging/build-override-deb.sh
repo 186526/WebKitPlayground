@@ -274,6 +274,18 @@ chmod 644 "$STAGE/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/We
 # 这一行后四种都是 40100 字节、同一个 sha256。归档根条目也从 mktemp -d 的 700 变成 755。
 # scripts/package-webkit-device-deb.sh 对设备包做同样的事。
 find "$STAGE" -type d -exec chmod 0755 {} +
+# 符号链接的权限位也要单独固定：暂存树里那五条 Library/WebKitOverride/<name>.framework 是链接，
+# `-type f` 与 `-type d` 都不匹配它们，于是链接自己的权限位原样落进 tar 头。Linux 的 lstat 对
+# 符号链接恒报 0777，同一棵树在任何 umask 下都一样；macOS 的 APFS 保存链接自身的权限位，而
+# `cp -a` 在目标处新建链接时用的是这次构建的 umask，-p 不回填链接的权限位，所以同一棵树在
+# umask 022、077、002 下分别给出 0755、0700、0775。macos-15 运行 49369162718 就是这样失败的：
+# 三种 umask 一个 Installed-Size、一个字节数、三个 sha256，逐条比对时第一条差异是
+# ./var/jb/Library/WebKitOverride/JavaScriptCore.framework 的 type=b'2'（符号链接）与 mode，
+# 022 下 0755、077 下 0700、002 下 0775。
+# -h 必须有：不带 -h 的 chmod 解引用链接，去改 ../Frameworks/<name>.framework，那五个目标在
+# 构建机上不存在，chmod 每一条都报 No such file or directory，find -exec 返回非零，set -e 中止。
+# 0777 与 Linux 上 lstat 的读数相同，这一行在 Linux 上不改任何字节，两个平台的同一条目一致。
+find "$STAGE" -type l -exec chmod -h 0777 {} +
 # 上面两条 cp 把源码树的 mtime 一起带进暂存树，这一行把它们全部改成同一个时间。
 # -h 必须带上：载荷里有五条指向 Frameworks 的符号链接，不带 -h 的 touch 会去改链接的
 # 目标，而那个目标在构建机上不存在，touch 报 No such file or directory，find -exec

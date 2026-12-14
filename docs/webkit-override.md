@@ -114,7 +114,15 @@ find "$STAGE" -type d -exec chmod 0755 {} +
 
 它同时把归档根条目 `./` 从 `mktemp -d` 的 `0700` 改成 `0755`。
 
-固定时间、目录权限与 mtime 三项都到位后，同一个检出连续两次构建给出同一个 40100 字节的包（`SOURCE_DATE_EPOCH=1600000000` 时，sha256 `bd13326df6d59a33…`），改动一个载荷文件的 mtime（向旧或向新）或改变构建的 umask 都不改变它。按默认时间出包时 epoch 取提交时间，包大小随提交变化；在提交 `c95b920` 上、以它自己的提交时间为 epoch（`1797246600`）测得 40114 字节，在本机用同一个 epoch 重建仍是这个数。花括号使包变大，幅度随 epoch 不同：在合并提交 `475b197` 上给它的 18 处变量补上与不补的两次构建，固定 `1797246600` 是 40108 与 40114 字节（多 6），固定 `1600000000` 是 40090 与 40100 字节（多 10）；`c95b920` 那棵树只有 14 处同类位置，按同一个提交时间补上后从 40114 变成 40120 字节。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
+符号链接自身的权限位要单独固定。上面两条 `find` 的 `-type f` 与 `-type d` 都不匹配符号链接，载荷里那五条 `Library/WebKitOverride/<name>.framework` 的权限位因此原样落进 tar 头。Linux 的 lstat 对符号链接恒报 `0777`，同一棵树在任何 umask 下都一样；APFS 保存链接自身的权限位，而 `cp -a` 在目标处新建链接时用的是这次构建的 umask、`-p` 不回填链接的权限位，于是同一棵树在 umask 022、077、002 下分别给出 `0755`、`0700`、`0775`。`macos-15` 运行 49369162718 就是这样失败的：三种 umask 给出一个 `Installed-Size`、一个字节数、三个 sha256，逐条比对的第一条差异是 `./var/jb/Library/WebKitOverride/JavaScriptCore.framework`，类型 `b'2'`（符号链接），022 下 `0755`、077 下 `0700`、002 下 `0775`。脚本因此多跑一行：
+
+```bash
+find "$STAGE" -type l -exec chmod -h 0777 {} +
+```
+
+`-h` 必须有：不带 `-h` 的 `chmod` 解引用链接，去改 `../Frameworks/<name>.framework`，那五个目标在构建机上不存在，五条各报一次 `No such file or directory`，`find -exec` 返回非零，`set -e` 在第 7 步中止，一个包也不会产出（实测退出码 1，输出目录为空）。`0777` 与 Linux 上 lstat 的读数相同，这一行在 Linux 上不改任何字节，两个平台的同一条目都是 `0777`。
+
+固定时间、目录权限、符号链接权限位与 mtime 四项都到位后，同一个检出连续两次构建给出同一个 40100 字节的包（`SOURCE_DATE_EPOCH=1600000000` 时，sha256 `bd13326df6d59a33…`），改动一个载荷文件的 mtime（向旧或向新）或改变构建的 umask 都不改变它。按默认时间出包时 epoch 取提交时间，包大小随提交变化；在提交 `c95b920` 上、以它自己的提交时间为 epoch（`1797246600`）测得 40114 字节，在本机用同一个 epoch 重建仍是这个数。花括号使包变大，幅度随 epoch 不同：在合并提交 `475b197` 上给它的 18 处变量补上与不补的两次构建，固定 `1797246600` 是 40108 与 40114 字节（多 6），固定 `1600000000` 是 40090 与 40100 字节（多 10）；`c95b920` 那棵树只有 14 处同类位置，按同一个提交时间补上后从 40114 变成 40120 字节。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
 
 ### `Installed-Size` 是载荷字节数，不是块数
 
@@ -134,7 +142,7 @@ dpkg-deb -x artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb /tmp/
 
 macOS 的 BSD `find` 没有 `-printf`，所以求和走 `stat -c %s`；这两条在 macOS 上也能跑。
 
-`scripts/test-build-override-deb-installed-size.py` 钉住八种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、输出里有非法 UTF-8 字节时 `case_non_utf8_stderr` 把这些字节送进同一个运行函数，要求套件报出带 `ef 41` 原始字节的失败而不是抛异常——套件不能假定子进程的输出是 UTF-8，`macos-15` 运行 49315709459 上就有一个 0xef 字节让套件在一条 PASS 之后整体中断、三种 umask 同一个字段与同一个 sha256、把拒绝 `-printf` 的 `find` 与要求扩展名参数的 `sed` 放在 PATH 最前时构建仍成功，且与同一次运行里不带这两个 shim 的基线构建逐字节相同（`macos-15` 的 CI 步骤只装 `dpkg` 与 `coreutils`，不含 `findutils` 与 `gnu-sed`，`find` 与 `sed` 因此仍是 BSD 版本；每个 shim 把名字写进构建环境里指定的标记文件，构建若没走到 shim 就在这条断言上失败；这一条只做同机互比——Apple 的 zlib 在 gzip 成员头写 OS 字节 19、Linux 写 3，摘要与字节数因此不能跨平台固定）、以及脚本里计算与读回的位置和形态。
+`scripts/test-build-override-deb-installed-size.py` 钉住十一种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、输出里有非法 UTF-8 字节时 `case_non_utf8_stderr` 把这些字节送进同一个运行函数，要求套件报出带 `ef 41` 原始字节的失败而不是抛异常——套件不能假定子进程的输出是 UTF-8，`macos-15` 运行 49315709459 上就有一个 0xef 字节让套件在一条 PASS 之后整体中断、三种 umask 同一个字段与同一个 sha256、把拒绝 `-printf` 的 `find` 与要求扩展名参数的 `sed` 放在 PATH 最前时构建仍成功，且与同一次运行里不带这两个 shim 的基线构建逐字节相同（`macos-15` 的 CI 步骤只装 `dpkg` 与 `coreutils`，不含 `findutils` 与 `gnu-sed`，`find` 与 `sed` 因此仍是 BSD 版本；每个 shim 把名字写进构建环境里指定的标记文件，构建若没走到 shim 就在这条断言上失败；这一条只做同机互比——Apple 的 zlib 在 gzip 成员头写 OS 字节 19、Linux 写 3，摘要与字节数因此不能跨平台固定）、五条框架符号链接的 chmod 调用（这一条只在本机能证到「调用」为止：`os.chmod` 在 Linux 上不接受 `follow_symlinks=False`，lstat 又恒报 `0777`，所以本机写出的 tar 头与构建做了什么无关，模式相等与三种 umask 一致这两件事只有 macOS 上才能观测到。用例把 `chmod` 放在 PATH 最前，记录参数并拒绝会解引用链接的写法：构建必须从这个 shim 下通过，标记文件里必须有一条目标含五条链接之一、且在这五条前面写着 `-h 0777` 的调用；删掉那一行就没有这样的调用，去掉 `-h` 则 shim 拒绝、构建中止。链接模式也读回来并要求是 `0777`，这一条在本机恒成立，拦的是来自别处的条目而不是漂移。漂移本身由 `case_umask` 兜底）、脚本里必须有唯一一条 `find "$STAGE" -type l -exec chmod -h 0777`，位于目录权限那一行之后、`dpkg-deb` 之前，把这一行的 `-h` 去掉后构建失败且不产出包；脚本里计算与读回的位置和形态也由这些用例钉住。
 
 这个运行函数只有一个实现：`scripts/process_runner.py` 里的 `BuildRun`，从它导入的有八个文件：`scripts/test-build-override-deb-installed-size.py`、`scripts/test-build-override-deb-reproducible.py`、`scripts/test-build-override-deb-temp.py`、`scripts/test-check-ios16-swift-feature-exclusions.py`、`scripts/test-check-translation-switch.py`、`scripts/test-check-xpc-service-bundle-identifiers.py`、`scripts/test-package-webkit-device-deb.py` 与 `scripts/test-sim-root-guard.py`。其中 `scripts/test-package-webkit-device-deb.py` 里还剩 8 处 `text=True`，这 8 处只读子进程打印的文本行；`scripts/test-sim-root-guard.py` 里还剩 6 处，其中 5 处把文件系统路径直接交给 `bash`、要按字节处理，另一处是对临时目录执行 `rm -rf` 并只读退出码与 stderr，这 6 处留待后续任务改写。另有 35 个套件直接调用 subprocess 而不导入这个模块，与前面那 8 处一样按现状保留。它捕获字节，再显式按 UTF-8 配 `errors='replace'` 解码，并保留原始 stderr 供 `detail()` 打印。模块名不带 `test-` 前缀，因为 CI 步骤把 `scripts/test-*.py` 的每个匹配都当套件执行：放在那个 glob 里会被当套件跑、什么都不打印、还仍然计入「跑了几个套件」的计数。
 
