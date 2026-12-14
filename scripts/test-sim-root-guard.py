@@ -82,6 +82,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The shared runner sits beside this suite, which `runpy.run_path` does not put on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from process_runner import BuildRun  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 GUARD = REPO / "packaging" / "sim-root-guard.sh"
 SUITE = REPO / "packaging" / "test-override-deb.sh"
@@ -515,7 +520,7 @@ def case_deeplink_dotdot() -> None:
                             f"{refused_outside.stderr!r}")
         # The control only means something if the accepted path is the one that disappears.
         accepted_plain = run_guard(plain, home=str(root / "home"))
-        deleted = subprocess.run(["rm", "-rf", plain], capture_output=True, text=True)
+        deleted = BuildRun.run(["rm", "-rf", plain])
         if accepted_plain.returncode != 0:
             problems.append(f"the plain `..` path exited {accepted_plain.returncode}, "
                             f"expected 0: {accepted_plain.stdout}{accepted_plain.stderr}")

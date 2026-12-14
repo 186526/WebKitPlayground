@@ -47,6 +47,11 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+# The shared runner sits beside this suite, which `runpy.run_path` does not put on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from process_runner import BuildRun, checked_output  # noqa: E402
+
 SCRIPT = Path(__file__).resolve().parent / "package-webkit-device-deb.sh"
 CP = shutil.which("cp") or "/bin/cp"
 
@@ -304,7 +309,7 @@ def case_firmware_dependency(mode: str, targets: dict[str, str], expected: str) 
         if result.returncode:
             failures.append(f"{label}: exit {result.returncode}\n{result.stdout}{result.stderr}")
             return
-        depends = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Depends"], text=True, timeout=10).strip()
+        depends = checked_output(["dpkg-deb", "-f", str(deb), "Depends"], timeout=10).strip()
         if depends != expected:
             failures.append(f"{label}: got {depends!r}, expected {expected!r}")
             return
@@ -1364,7 +1369,7 @@ def case_signer_that_does_nothing() -> None:
     images, so a signer that leaves them alone has to stop the run.
     """
     label = "a signer that leaves images unsigned fails the run"
-def run_verify_deb(deb: Path, mode: str, bin_dir: Path) -> subprocess.CompletedProcess[str]:
+def run_verify_deb(deb: Path, mode: str, bin_dir: Path) -> BuildRun:
     """Run the script's --verify-deb mode over an already built package.
 
     It takes neither a build product nor a signer, so the PATH it gets holds none of the packaging
@@ -1376,7 +1381,7 @@ def run_verify_deb(deb: Path, mode: str, bin_dir: Path) -> subprocess.CompletedP
     command = ["zsh", str(SCRIPT), "--verify-deb", str(deb)]
     if mode:
         command.append(mode)
-    return subprocess.run(command, capture_output=True, text=True, env=environment)
+    return BuildRun.run(command, env=environment)
 
 
 def skip_without_dpkg_deb(label: str) -> bool:

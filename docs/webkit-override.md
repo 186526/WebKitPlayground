@@ -136,6 +136,8 @@ macOS 的 BSD `find` 没有 `-printf`，所以求和走 `stat -c %s`；这两条
 
 `scripts/test-build-override-deb-installed-size.py` 钉住八种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、输出里有非法 UTF-8 字节时 `case_non_utf8_stderr` 把这些字节送进同一个运行函数，要求套件报出带 `ef 41` 原始字节的失败而不是抛异常——套件不能假定子进程的输出是 UTF-8，`macos-15` 运行 49315709459 上就有一个 0xef 字节让套件在一条 PASS 之后整体中断、三种 umask 同一个字段与同一个 sha256、把拒绝 `-printf` 的 `find` 与要求扩展名参数的 `sed` 放在 PATH 最前时构建仍成功，且与同一次运行里不带这两个 shim 的基线构建逐字节相同（`macos-15` 的 CI 步骤只装 `dpkg` 与 `coreutils`，不含 `findutils` 与 `gnu-sed`，`find` 与 `sed` 因此仍是 BSD 版本；每个 shim 把名字写进构建环境里指定的标记文件，构建若没走到 shim 就在这条断言上失败；这一条只做同机互比——Apple 的 zlib 在 gzip 成员头写 OS 字节 19、Linux 写 3，摘要与字节数因此不能跨平台固定）、以及脚本里计算与读回的位置和形态。
 
+这个运行函数只有一个实现：`scripts/process_runner.py` 里的 `BuildRun`，从它导入的有八个文件：`scripts/test-build-override-deb-installed-size.py`、`scripts/test-build-override-deb-reproducible.py`、`scripts/test-build-override-deb-temp.py`、`scripts/test-check-ios16-swift-feature-exclusions.py`、`scripts/test-check-translation-switch.py`、`scripts/test-check-xpc-service-bundle-identifiers.py`、`scripts/test-package-webkit-device-deb.py` 与 `scripts/test-sim-root-guard.py`。其中 `scripts/test-package-webkit-device-deb.py` 里 20 处、`scripts/test-sim-root-guard.py` 里 6 处 `text=True` 仍是未改写的调用，另有 35 个套件直接调用 subprocess 而不导入这个模块，留待后续任务清理。它捕获字节，再显式按 UTF-8 配 `errors='replace'` 解码，并保留原始 stderr 供 `detail()` 打印。模块名不带 `test-` 前缀，因为 CI 步骤把 `scripts/test-*.py` 的每个匹配都当套件执行：放在那个 glob 里会被当套件跑、什么都不打印、还仍然计入「跑了几个套件」的计数。
+
 核对两次构建是否逐字节相同：
 
 ```bash
@@ -210,6 +212,7 @@ sudo launchctl print system | sed -n '/environment = {/,/}/p'
 | `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与 `Installed-Size` 读回、脱敏检查（覆盖 `packaging/`、`pages/`、`scripts/`、`docs/` 四个树，见 [`scan-secrets-gate.md`](scan-secrets-gate.md)）；第 7 步用固定的 `SOURCE_DATE_EPOCH` 出包并按载荷字节数写入 `Installed-Size`，见上文「同一个源码树打出同一个包」 |
 | `packaging/test-override-deb.sh` | 隔离根里的入口 × action 回归，八个案例（0、1、2、3、3b、4、5、6），删掉 `SIM_ROOT` 之前先用 `packaging/sim-root-guard.sh` 拒绝 `/`、`//`、`$HOME`、仓库根这类取值；`HERE` 取 `pwd -P`，所以检出目录经符号链接拼写时默认 `SIM_ROOT` 仍能跑；`.github/workflows/override-deb-test.yml` 在 `ubuntu-latest` 上随每次推送到 `main` 先出包再跑它，非零退出码让任务失败，它不需要 macOS 与设备 |
 | `packaging/sim-root-guard.sh` | 被套件 source 的 `SIM_ROOT` 判据，只用 bash 内建：拒绝空值、相对路径、本身是符号链接的取值（含 `/lib/` 这种带尾斜杠的写法，`rm -rf` 会顺着它清空链接目标）、`..` 落在符号链接之后的取值（`/lib/../lib` 经 `lib -> usr/lib` 清空 `/usr/lib`，字面折叠却读成 `/lib`）、规范化后是根目录的路径、单层目录、仓库根与 `$HOME`，`scripts/test-sim-root-guard.py` 逐项钉住接受与拒绝两侧 |
+| `scripts/process_runner.py` | 套件读子进程输出时唯一的运行函数：`BuildRun` 捕获字节、按 UTF-8 配 `errors='replace'` 解码、保留原始 stderr，`detail()` 同时打印解码后的两路输出与原始 stderr 的 repr 和十六进制；名字不在 `scripts/test-*.py` 的 glob 里，CI 因此不会把它当套件执行 |
 | `packaging/override/payload/usr/libexec/sunoaki/override_merge.py` | 规则唯一实现：默认值、生效名单、写 `basebin`、写 Polyfills 键 |
 | `packaging/override/payload/usr/libexec/sunoaki/app_scanner.py` | 应用扫描，运行中进程与静态枚举两路 |
 | `packaging/shim/` | `BrowserEngineCore` 空实现，源码与设备侧构建脚本 |

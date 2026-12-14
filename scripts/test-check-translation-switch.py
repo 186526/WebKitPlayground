@@ -133,13 +133,19 @@ from __future__ import annotations
 
 import importlib.util
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+# The shared runner sits beside this suite, which `runpy.run_path` does not put on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from process_runner import BuildRun  # noqa: E402
+
 SCRIPTS = Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "check-translation-switch.py"
+# The shared byte-safe runner, named so the self-test can copy it into its temporary scripts tree.
+RUNNER = SCRIPTS / "process_runner.py"
 # The family is two alternate complete patches, one per tree shape: the bare name is the 18.3.1
 # tree's and the `-626` suffix the 626 tree's. Both are shipped, and a checkout applies exactly one,
 # so the checker's default reads both and each has to satisfy every rule on its own.
@@ -1102,7 +1108,7 @@ def run(
     patch_text: str | bytes | None,
     bootstrap: str | bytes | None = None,
     siblings: tuple[str | bytes, ...] = (),
-) -> subprocess.CompletedProcess:
+) -> BuildRun:
     """Run the checker against written fixtures.
 
     `None` as the patch means a path that does not exist, which is how the missing-patch case is
@@ -1127,7 +1133,7 @@ def run(
             command += ["--patch", write_fixture(directory, "sibling-%d.patch" % index, sibling)]
         if bootstrap is not None:
             command += ["--bootstrap-patch", write_fixture(directory, "bootstrap.patch", bootstrap)]
-        return subprocess.run(command, capture_output=True, text=True)
+        return BuildRun.run(command)
 
 
 CASES = (
@@ -2409,7 +2415,7 @@ def check_open_boundary_tables_account_for_every_direction_word() -> int:
     return failures
 
 
-def run_full_self_test(module_doc: str) -> subprocess.CompletedProcess:
+def run_full_self_test(module_doc: str) -> BuildRun:
     """Run this test file, with `module_doc` in its place, and return the completed process.
 
     A temporary tree holds the mutated copy, the real checker and the real generator, so the run
@@ -2431,16 +2437,18 @@ def run_full_self_test(module_doc: str) -> subprocess.CompletedProcess:
         (root / "scripts").mkdir()
         # The generator is copied too, and under its own name: the reproducibility case loads it
         # from `SCRIPTS`, which in the child is this temporary directory.
-        for name in (SCRIPT.name, GENERATOR.name, "test-check-translation-switch.py"):
+        # The shared runner is copied too: the child puts this temporary directory on sys.path, so
+        # a missing process_runner.py there fails the import before any assertion runs.
+        for name in (SCRIPT.name, GENERATOR.name, "test-check-translation-switch.py",
+                     RUNNER.name):
             source = SCRIPTS / name
             (root / "scripts" / name).write_text(
                 module_doc if name == "test-check-translation-switch.py"
                 else source.read_text(encoding="utf-8"),
                 encoding="utf-8")
         (root / "patches").symlink_to(REAL_PATCH.parent)
-        return subprocess.run(
-            [sys.executable, str(root / "scripts" / "test-check-translation-switch.py"), REWRITE_FLAG],
-            capture_output=True, text=True)
+        return BuildRun.run(
+            [sys.executable, str(root / "scripts" / "test-check-translation-switch.py"), REWRITE_FLAG])
 
 
 class RegenerationError(Exception):
@@ -2865,7 +2873,7 @@ def main() -> int:
         if CHECK.carries_setter_call(text):
             verdicts[path] = naive_verdict(text)
     expected_code = max((code for code, _reason in verdicts.values()), default=1)
-    result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+    result = BuildRun.run([sys.executable, str(SCRIPT)])
     if result.returncode != expected_code:
         failures += 1
         print("FAIL: the checker disagrees with a plain read of the committed family")
