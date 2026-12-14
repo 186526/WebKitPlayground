@@ -69,7 +69,7 @@ scp -o BatchMode=yes "$HERE/.build-on-device.sh" "$DEVICE:/var/mobile/tmpx/bec/b
 ssh -o BatchMode=yes "$DEVICE" '/var/jb/usr/bin/bash /var/mobile/tmpx/bec/build-on-device.sh'
 
 if [ "${1:-}" != "install" ]; then
-  echo "只编译，未改动 $INSTALL_DIR。要安装跑：bash build-shim-on-device.sh install"
+  echo "只编译，未改动 ${INSTALL_DIR}。要安装跑：bash build-shim-on-device.sh install"
   exit 0
 fi
 

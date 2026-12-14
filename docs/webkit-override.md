@@ -104,9 +104,9 @@ find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
 这条命令把暂存树里每个条目（文件、目录、符号链接）的 mtime 都改成该时间。`-h` 必须有：载荷里有五条指向 `../Frameworks/` 的符号链接，那些目标在构建机上不存在。不带 `-h` 的 `touch` 会去改链接的目标，五条各报一次 `No such file or directory`，`find -exec` 返回非零，`set -e` 在第 7 步中止，一个包也不会产出（实测退出码 1，输出目录为空）。
 
-省掉这一行的后果可以直接量出来。在 `SOURCE_DATE_EPOCH=1600000000` 下，把 `override_merge.py` 的 mtime 改成 `2020-01-01` 再构建，包从 40090 变成 40100 字节，`cmp -l` 差 5684 字节，`data.tar` 里这一条的 mtime 就是 `2020-01-01`；把同一个文件改成 2030 年则被压回该时间，包仍是 40090 字节。差异只有更旧这一侧会漏出来。
+省掉这一行的后果可以直接量出来。在 `SOURCE_DATE_EPOCH=1600000000` 下，把这一行去掉、再把 `override_merge.py` 的 mtime 改成 `2020-01-01` 后构建，包从 40100 变成 40110 字节，`cmp -l` 差 5683 字节，`data.tar` 里这一条的 mtime 就是 `2020-01-01`；把同一个文件改成 2030 年则被压回该时间，包仍是 40100 字节。差异只有更旧这一侧会漏出来。
 
-目录权限也要固定。`mktemp -d` 与 `cp -a` 让暂存树继承构建时的 umask，而上面那几条 `chmod` 只处理 `-type f`，目录条目的权限因此跟着 umask 走。在 `SOURCE_DATE_EPOCH=1600000000` 下实测：加上下面这一行之前，umask 022、077、002、027 各给一个包，分别是 40104、40098、40098、40100 字节；逐条比对 022 与 002 这两个包，有 3 个目录条目的权限位不同——`./var`、`./var/jb/Library/PreferenceBundles/` 及其下的 `WebKitOverridePrefs.bundle/`，022 下都是 `drwxr-xr-x`，002 下都是 `drwxrwxr-x`。加上之后四种 umask 都是 40090 字节、同一个 sha256（`18dfb4c813c53c27…`），14 个目录条目全是 `drwxr-xr-x`。这一行与 `scripts/package-webkit-device-deb.sh` 对设备包做的处理相同：
+目录权限也要固定。`mktemp -d` 与 `cp -a` 让暂存树继承构建时的 umask，而上面那几条 `chmod` 只处理 `-type f`，目录条目的权限因此跟着 umask 走。在 `SOURCE_DATE_EPOCH=1600000000` 下实测：去掉下面这一行，umask 022、077、002、027 各给一个包，分别是 40114、40112、40110、40116 字节；逐条比对 022 与 002 这两个包，有 3 个目录条目的权限位不同——`./var`、`./var/jb/Library/PreferenceBundles/` 及其下的 `WebKitOverridePrefs.bundle/`，022 下都是 `drwxr-xr-x`，002 下都是 `drwxrwxr-x`。加上之后四种 umask 都是 40100 字节、同一个 sha256（`bd13326df6d59a33…`），14 个目录条目全是 `drwxr-xr-x`。这一行与 `scripts/package-webkit-device-deb.sh` 对设备包做的处理相同：
 
 ```bash
 find "$STAGE" -type d -exec chmod 0755 {} +
@@ -114,7 +114,7 @@ find "$STAGE" -type d -exec chmod 0755 {} +
 
 它同时把归档根条目 `./` 从 `mktemp -d` 的 `0700` 改成 `0755`。
 
-固定时间、目录权限与 mtime 三项都到位后，同一个检出连续两次构建给出同一个 40090 字节的包（`SOURCE_DATE_EPOCH=1600000000` 时，sha256 `18dfb4c813c53c27…`），改动一个载荷文件的 mtime（向旧或向新）或改变构建的 umask 都不改变它。按默认时间出包时 epoch 取提交时间，包大小随提交变化；在提交 `c95b920` 上、以它自己的提交时间为 epoch（`1797246600`）测得 40114 字节。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
+固定时间、目录权限与 mtime 三项都到位后，同一个检出连续两次构建给出同一个 40100 字节的包（`SOURCE_DATE_EPOCH=1600000000` 时，sha256 `bd13326df6d59a33…`），改动一个载荷文件的 mtime（向旧或向新）或改变构建的 umask 都不改变它。按默认时间出包时 epoch 取提交时间，包大小随提交变化；在提交 `c95b920` 上、以它自己的提交时间为 epoch（`1797246600`）测得 40114 字节，在本机用同一个 epoch 重建仍是这个数。花括号使包变大，幅度随 epoch 不同：在合并提交 `475b197` 上给它的 18 处变量补上与不补的两次构建，固定 `1797246600` 是 40108 与 40114 字节（多 6），固定 `1600000000` 是 40090 与 40100 字节（多 10）；`c95b920` 那棵树只有 14 处同类位置，按同一个提交时间补上后从 40114 变成 40120 字节。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
 
 ### `Installed-Size` 是载荷字节数，不是块数
 
@@ -147,6 +147,12 @@ sha256sum /tmp/a/*.deb /tmp/b/*.deb   # 两行相同
 ```
 
 要钉到别的时刻就显式给值：`SOURCE_DATE_EPOCH=1600000000 bash packaging/build-override-deb.sh --out /tmp/c`。这个值必须是秒数，其它内容会让构建在第 7 步报错退出。`scripts/test-build-override-deb-reproducible.py` 覆盖固定时间下的两次构建、更旧 mtime、更新 mtime、三种 umask、脚本结构（目录权限、导出与 `touch -h` 都在 `dpkg-deb` 之前）以及默认时间取提交时间这六种情况。`scripts/test-build-override-deb-installed-size.py` 覆盖 `Installed-Size` 的两侧：陈旧声明让构建失败、按载荷字节算出的值通过。
+
+### 变量名后面紧跟非 ASCII 字符时必须加花括号
+
+macOS 自带的 `/bin/bash` 是 3.2.57。在 UTF-8 的 `LC_CTYPE` 下，它用 `isalnum()` 逐字节判断变量名是否结束，而 Darwin 的 `isalnum()` 对 `0xC0` 到 `0xFF`（去掉 `0xD7` 与 `0xF7`）返回真。于是 `$installed_size（` 会把 `（` 的首字节 `0xEF` 算进变量名，读成 `installed_size\xef`；脚本在第 8 行有 `set -u`，这会让构建中止并报 `installed_size\xef: unbound variable`。写成 `${installed_size}（` 在 bash 4 及更新版本上与不加花括号完全等价，在 bash 3.2 上才是对的。
+
+`scripts/test-build-override-deb-temp.py` 有一个用例把检出里每个被跟踪的 shell 脚本按字节读一遍（按 shebang 识别，不只按 `.sh` 后缀），发现「`$变量名` 后面直接跟着大于等于 `0x80` 的字节」就让套件失败。写 `$` 加变量名、判断下一个字节的值，都在字节上做，不经过任何文本解码，所以多字节字符不会被解码器拆开。
 
 ## 排障
 

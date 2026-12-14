@@ -41,7 +41,7 @@ if [ ! -f "$STATE/basebin-config.plist.baseline" ]; then
   if [ -f "$CONFIG" ]; then
     cp -p "$CONFIG" "$STATE/basebin-config.plist.baseline"
     sha256sum "$STATE/basebin-config.plist.baseline" | awk '{print $1}' > "$STATE/basebin-config.plist.sha256"
-    say "已备份 $CONFIG，sha256 $(cat "$STATE/basebin-config.plist.sha256")"
+    say "已备份 ${CONFIG}，sha256 $(cat "$STATE/basebin-config.plist.sha256")"
   else
     warn "$CONFIG 不存在，卸载时只删除本包写过的两个键"
   fi
@@ -151,7 +151,7 @@ if [ -d "$OVERRIDE" ]; then say "覆盖目录：在位"; else say "覆盖目录�
 if [ -f "$JSC" ]; then
   actual=$(sha256sum "$JSC" | awk '{print $1}')
   if [ "$actual" != "$JSC_EXPECTED" ]; then
-    warn "$JSC 不是出厂版（sha256 $actual）"
+    warn "$JSC 不是出厂版（sha256 ${actual}）"
     warn "JIT 与 WASM 的行为不受本包保证"
   fi
 fi
