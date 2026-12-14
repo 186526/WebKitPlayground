@@ -1,0 +1,160 @@
+name: Test the WebKit override deb
+
+# The package's own regression suite, on every push that can change it.
+#
+# packaging/test-override-deb.sh installs the deb into an isolated root with
+# `dpkg --root=/mnt --admindir=.../var/lib/dpkg --force-script-chrootless` and
+# walks every maintainer-script branch: fresh install, same-version reinstall,
+# upgrade with the override switched off, an explicit per-app disable, remove,
+# purge twice, and the Polyfills key it restores. Nothing about it is
+# macOS-bound and nothing touches a device: the only host tools it and
+# build-override-deb.sh read are dpkg, dpkg-deb, unshare, sha256sum and
+# python3, and every file the build copies is tracked in this repository
+# (packaging/shim/BrowserEngineCore, packaging/override/payload/, DEBIAN/).
+# That is why this job runs on ubuntu-latest while every other workflow here is
+# on a macOS label, and why it needs no artifacts/ directory.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: Build the deb, run the isolated-root suite
+    runs-on: ubuntu-latest
+    # The suite takes about 17 s on a warm Linux host and the build under a
+    # second; ten minutes covers a cold apt index and then some. The value is
+    # here so a hung dpkg or mount fails the job instead of burning the default
+    # 360-minute budget.
+    timeout-minutes: 10
+    env:
+      # Only the github context is available in jobs.<job_id>.env. runner.* is
+      # available at step level, so DEB_DIR and SIM_ROOT are declared on the
+      # steps that read them instead of here; a job-level ${{ runner.temp }}
+      # makes the workflow fail to load.
+      LOGS: ${{ github.workspace }}/diagnostics
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record the runner
+        run: |
+          set -euo pipefail
+          mkdir -p "$LOGS"
+          {
+            echo "uname -a: $(uname -a)"
+            cat /etc/os-release
+            dpkg --version | sed -n 1p
+            dpkg-deb --version | sed -n 1p
+            unshare --version
+            sha256sum --version | sed -n 1p
+            python3 --version
+            echo "apparmor_restrict_unprivileged_userns: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)"
+          } | tee "$LOGS/runner.txt"
+
+      - name: Install the host packages the scripts read
+        run: |
+          set -euo pipefail
+          # Every name here is a command one of the two scripts runs, checked by
+          # reading them rather than assumed from the image:
+          #   dpkg       test-override-deb.sh's --root/--admindir/--force-script-chrootless
+          #              calls and its dpkg-query status read. On Ubuntu dpkg-deb
+          #              ships in this same package, so there is no separate entry
+          #              for it: `apt-get install dpkg-deb` has no such package.
+          #   util-linux unshare, which test-override-deb.sh re-execs itself
+          #              under; the bind mounts into /mnt and /var happen inside
+          #              that user namespace, never on the runner itself
+          #   python3    build-override-deb.sh's syntax check and
+          #              test-override-deb.sh's plist reads
+          # dpkg-dev is deliberately absent: no script calls dpkg-buildpackage,
+          # dpkg-source or fakeroot.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg util-linux python3
+          command -v dpkg dpkg-deb dpkg-query
+          unshare --version
+
+      - name: Allow unprivileged user namespaces on the runner
+        run: |
+          set -euo pipefail
+          # ubuntu-latest is 24.04, which ships
+          # kernel.apparmor_restrict_unprivileged_userns=1: unshare -r succeeds
+          # but the new namespace has no capability to mount --bind, so
+          # test-override-deb.sh fails at its first dpkg call. The runner is
+          # disposable and the isolation under test is the suite's own
+          # namespace, so the restriction is lifted here and the probe below
+          # proves the capability exists instead of trusting the sysctl.
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          work=$(mktemp -d)
+          mkdir -p "$work/root"
+          unshare -r -m bash -c 'mount --bind "$1" /mnt && umount /mnt' _ "$work/root"
+          rm -rf "$work"
+          echo "unshare -r -m with a bind mount: ok" | tee "$LOGS/userns.txt"
+
+      - name: Build the deb
+        env:
+          DEB_DIR: ${{ runner.temp }}/override-deb
+        run: |
+          set -euo pipefail
+          # The build exits 1 on any of its ten assertions, so a shim or payload
+          # hash that drifted from the tracked file fails here before the suite
+          # runs. --out points at the runner temp dir so the deb never lands in
+          # the checkout: the script's default OUT_DIR is ../artifacts, one level
+          # above the checkout, and nothing here ignores it, so a stray deb would
+          # outlive the job and hide what the next step actually consumed.
+          bash packaging/build-override-deb.sh --out "$DEB_DIR" 2>&1 |
+            tee "$LOGS/build.txt"
+          deb=$(ls "$DEB_DIR"/net.sunoaki.webkit-override_*_iphoneos-arm64.deb)
+          test -f "$deb"
+          echo "DEB=$deb" >> "$GITHUB_ENV"
+          sha256sum "$deb" >> "$LOGS/build.txt"
+
+      - name: Run the isolated-root suite
+        env:
+          SIM_ROOT: ${{ runner.temp }}/override-sim
+        run: |
+          set -euo pipefail
+          # set -o pipefail is what makes this step fail on the suite's exit
+          # code: the script exits 1 when its last line would print anything
+          # but "失败 0 项", so a FAIL line is visible in the log and the job is
+          # red. tail -1 is checked as well because a run cut short by a crash
+          # can exit 0 with no summary and the line is the only witness.
+          bash packaging/test-override-deb.sh --deb "$DEB" 2>&1 |
+            tee "$LOGS/suite.txt"
+          tail -1 "$LOGS/suite.txt" | grep -Fx '失败 0 项'
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: override-deb-test-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Summarize
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "## WebKit override deb suite"
+            echo
+            for name in build suite; do
+              echo "### $name"
+              echo
+              if [ -f "$LOGS/$name.txt" ]; then
+                echo '```'
+                tail -40 "$LOGS/$name.txt"
+                echo '```'
+              else
+                echo "No $name log was written; the step before it failed."
+              fi
+              echo
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

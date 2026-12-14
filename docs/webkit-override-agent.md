@@ -29,14 +29,20 @@ bash packaging/test-override-deb.sh
 
 脚本会 `exec unshare -r -m` 把自己放进用户命名空间，把案例根 bind mount 到 `/mnt` 与 `/var`，每次 `dpkg` 调用都用 `--root=/mnt --force-script-chrootless`。
 
-**判据**：退出码 0，末行 `失败 0 项`，断言总数以脚本输出为准。断言数随脚本改动变化，当前与旧版（38 项）不同，直接读输出里的 `pass` 行数。
+**判据**：退出码 0，末行 `失败 0 项`，断言总数以脚本输出为准。断言数随脚本改动变化，直接读输出里的 `pass` 行数。
 
 ```bash
-bash packaging/test-override-deb.sh 2>&1 | tail -1     # 必须是 失败 0 项
-echo "退出码 $?"                                        # 必须是 0
+bash packaging/test-override-deb.sh > /tmp/suite.log 2>&1; rc=$?   # rc 必须是 0
+tail -1 /tmp/suite.log                                             # 必须是 失败 0 项
 ```
 
-**失败处置**：`pipefail` 下 `cmd | grep -q` 会让左侧收到 SIGPIPE 返回 141，检查项会误报。脚本里的状态检查已经改成命令替换，新增检查时照 `dpkg_status` 的写法。只有全部检查项通过才算回归通过；数 `pass` 行数会把中途截断误判成通过。
+不要写成 `bash packaging/test-override-deb.sh | tail -1; echo "退出码 $?"`：管道之后的 `$?` 是 `tail` 的退出码，套件失败时它照样是 0。
+
+`packaging/build-override-deb.sh` 与这个套件在 CI 上由 `.github/workflows/override-deb-test.yml` 在 `ubuntu-latest` 上按同一顺序执行：`--out` 到一个临时目录出包，再把该包交给 `--deb`。两个脚本只读 `dpkg`、`dpkg-deb`、`unshare`、`sha256sum`、`python3` 这些宿主命令，读的文件全部在仓库里，所以推送到 `main` 的每次提交都会跑一遍。
+
+**失败处置**：`pipefail` 下 `cmd | grep -q` 会让左侧收到 SIGPIPE 返回 141，检查项会误报。脚本里的状态检查已经改成命令替换，新增检查时照 `dpkg_status` 的写法。只有全部检查项通过才算回归通过：末行 `失败 0 项` 只在脚本走完所有案例后打印，中途退出时看不到这一行。
+
+案例 6 在 `dpkg -i` 之后必须先 `snapshot` 再 `dpkg -r`：`dpkg_call` 每次都从 `lower.tar` 重建案例根，漏掉 snapshot 时 `dpkg -r` 拿到的是安装前的数据库，dpkg 报「忽略删除……没有安装该软件包」并返回 0，`postrm` 不执行，卸载那半段的断言全部空转。案例 6 的末项断言比较安装前与卸载后 `com.apple.UIKit.plist` 的 sha256，`postrm` 改动这个文件的任何键都会让它失败。
 
 ## 三、装到设备
 
