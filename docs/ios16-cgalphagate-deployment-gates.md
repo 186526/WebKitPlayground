@@ -149,38 +149,48 @@ watchOS 被排除在条件之外而不是给它 26.0 的下限：626 原文就�
 
 **宏的版本语义。** 锚定 `#define HAVE_X` 向上找 `#if`、向下找 `#endif`，取出整段（`extract_block()`），用 clang `-E -P` 加固定前导逐平台求值（`evaluate_block()`）。前导定义 `HAVE(x)` 与 `PLATFORM(x)` 两个宏。每个门槛的用例表就是第 4 节的三组数字：CG 10 条（iOS 16.1/17.0/18.0/26.0、macCatalyst 18.0、macOS 15.0/26.0、visionOS 2.0、watchOS 11.0、tvOS 18.0），CT 9 条，IOSurface 8 条（含 watchOS 26.0 期望 0）。
 
-**消费者是否都在宏内。** 逐行扫描第 3 节列出的文件，维护 `#if/#elif/#else/#endif` 分支栈。分支以否定形态打开时不算门：`#if !HAVE(X)`、`#if !defined(HAVE_X)`、`#ifndef HAVE_X`、`#if HAVE(X) == 0`、`#if 0 == HAVE(X)`。这些正是宏为 0 的分支，引用在那里照样会链接缺失符号。只读第一个条件项，所以 `#if HAVE(X) && PLATFORM(...)` 仍算门。按 token 子串匹配而不依赖行号，文件移动后仍然有效；文件不存在不算发现，库会自己报缺失。
+**消费者是否都在宏内。** 逐行扫描第 3 节列出的文件，维护 `#if/#elif/#else/#endif` 分支栈。分支以否定形态打开时不算门：`#if !HAVE(X)`、`#if !defined(HAVE_X)`、`#ifndef HAVE_X`、`#if HAVE(X) == 0`、`#if 0 == HAVE(X)`。这些正是宏为 0 的分支，引用在那里照样会链接缺失符号。只读第一个条件项，所以 `#if HAVE(X) && PLATFORM(...)` 仍算门。按 token 子串匹配而不依赖行号，文件移动后仍然有效。列出的消费者文件不存在分两种情况：头文件仍定义该宏时，每缺一个文件记一条发现（`... not found under ...`, 退出 1），整组都缺时另加一条 `no listed consumer file for <宏> exists under ...`；头文件不定义该宏（18.3.1 形态）时每缺一个文件只打一行 `note:`，`SKIP` 与 `Result: PASS (skipped)` 不变。`ok every consumer sits under <宏>` 只在每个列出文件都被读到、且没有未受门保护的引用时打印；部分读取时不打印，未读到的文件逐个点名。
 
 **白名单是否带 require 子句。** 用 `tomllib` 解析两份 toml，要求包含该组符号的块**恰好**是这一组符号，且 `requires` 含对应宏名。IOSurface 三个常量作为一组判定，多一个或少一个都失败，因为它们共享同一个宏。
 
-**失败方向与退出码。** `--needs-gate` 时：0 表示至少一个宏仍需补丁，3 表示三个都已满足（可跳过），其它值由工作流当错误。普通模式下：0 表示全过、或三宏都不存在（打印 `SKIP` 后返回 0），1 表示有失败、或该读的文件读不到。`PlatformHave.h` 缺失直接 `SystemExit`，不返回 0。
+**失败方向与退出码。** `--needs-gate` 时：0 表示至少一个宏仍需补丁，3 表示三个都已满足（可跳过），1 表示无法判断（头文件定义该宏、但列出的消费者文件缺了），其它值由工作流当错误。普通模式下：0 表示全过、或三宏都不存在（打印 `SKIP` 后返回 0），1 表示有失败、或该读的文件读不到。`PlatformHave.h` 缺失直接 `SystemExit`，不返回 0。
 
-## 7. 七个场景的读数
+`--needs-gate` 的 1 是这一版新增的答案：改前缺文件只会少扫一个文件，三个门槛照样返回 3，工作流据此跳过补丁；现在缺文件让 3 不再成立，因为读不到的文件不能当作「已满足」的证据。
+
+## 7. 场景读数
+
+第 1 至 7 行在 `.tmp626` 与 `.tmp183/wk183` 两棵检出上实测，第 8 至 11 行用只含头文件与两份 toml 的临时目录，消费者文件一个都不放。
 
 | 场景 | 参数 | 退出码 | 输出 |
 | --- | --- | --- | --- |
-| 未打补丁 626 | 无 | 1 | 13 条 FAIL（宏用例 7 条、白名单 6 条，消费者 0 条） |
-| 已打补丁 626 | 无 | 0 | `Result: PASS` |
-| 18.3.1 | 无 | 0 | `SKIP ... Result: PASS (skipped)` |
+| 未打补丁 626 | 无 | 1 | 13 条 FAIL（宏用例 7 条、白名单 6 条，消费者 0 条），三条 `ok every consumer sits under` |
+| 已打补丁 626（临时副本） | 无 | 0 | 三条 `ok every consumer sits under`，`Result: PASS` |
+| 18.3.1 | 无 | 0 | `SKIP ... Result: PASS (skipped)`，无 `note:`（六个消费者文件都存在） |
 | `PlatformHave.h` 缺失 | 无 | 1 | `Error: ... not found` |
 | 未打补丁 626 | `--needs-gate` | 0 | `needed:` 若干条 |
-| 已打补丁 626 | `--needs-gate` | 3 | `not needed: every deployment-target case ...` |
-| 18.3.1 | `--needs-gate` | 3 | `not needed: ... never defines ...` |
+| 已打补丁 626（临时副本） | `--needs-gate` | 3 | `not needed: every deployment-target case ...` |
+| 18.3.1 | `--needs-gate` | 3 | `not needed: ... never defines ...`，无 `note:` |
+| 已打补丁头文件 + 空的消费者目录 | 无 | 1 | 9 条 FAIL（六个文件各一条、三个宏各一条 `no listed consumer file ...`），0 条 `sits under` |
+| 已打补丁头文件 + 空的消费者目录 | `--needs-gate` | 1 | 9 条 `cannot tell`（六个文件各一条，三个宏各一条 `no listed consumer file ...`） |
+| 18.3.1 头文件 + 空的消费者目录 | 无 | 0 | 6 条 `note:`，`SKIP ... Result: PASS (skipped)` |
+| 18.3.1 头文件 + 空的消费者目录 | `--needs-gate` | 3 | 6 条 `note:`，无 `cannot tell` |
 
-补丁本身的可应用性在干净 626 副本上核过：三个文件逐个 `git apply --check` 全通过，按序应用全成功，应用后两份 toml 用 `tomllib.load` 解析通过。
+第 2、6 行在一个临时副本上测：把 `.tmp626/Source` 整份拷走，在副本里按序 `git apply` 三条补丁，`.tmp626` 本身没有改动。三条补丁逐个 `git apply --check` 全通过，应用后两份 toml 用 `tomllib.load` 解析通过。
 
-回归用例在 `scripts/test-check-cgalphagate-deployment-gates.py`，26 条，覆盖未打补丁/已打补丁/无宏三棵树、四个门槛改动、watchOS 分支、消费者四种否定形态与三种正向形态、白名单四种错误形态、六种 `--needs-gate` 场景。
+第 8 至 11 行是本版修掉的缺陷的回归读数：改前同样两棵空消费者树会打印三条 `ok every consumer sits under` 并退出 0，`--needs-gate` 返回 3，工作流据此跳过补丁。
+
+回归用例在 `scripts/test-check-cgalphagate-deployment-gates.py`，32 条，覆盖未打补丁/已打补丁/无宏三棵树、四个门槛改动、watchOS 分支、两个必需文件缺失、消费者四种否定形态、三种正向形态与四组缺失形态（定义宏时缺一个文件、缺整组、部分读取、不定义宏时缺文件），白名单四种错误形态、七种 `--needs-gate` 场景（其中三条针对缺失文件）。缺失形态的用例都给其余列出的消费者文件写了正向 fixture，所以一个正向用例不会因为文件恰好缺失而通过。
 
 ## 8. 工作流里的注册
 
-`.github/workflows/build-webkit.yml` 有六处：
+`.github/workflows/build-webkit.yml` 有六处，每处按构件本身命名，不写行号：
 
-1. **flag 初始化**（`:647`）：`ref_needs_cgalphagate_gates=0`，与其它门禁 flag 放在同一段。
-2. **计划检测**（`:1321` 起，注释从 `:1293` 起）：`PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，`AllowedSPI*.toml` 存在才追加对应参数；退出码 0 置 flag 为 1，3 保持 0，其它打印 `::error::` 并 `exit 1`。
-3. **回显**（`:1428`）：把 flag 写进日志，便于对照补丁是否被跳过。
-4. **跳过分支**（`:1906` 的三文件 `case` 臂）：flag 不为 1 打印「没有可加的部署目标测试」并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。三条补丁共享一个 flag，因为检查脚本一次性判断全部三个门槛。
-5. **应用后检查**（`:2223` 起，注释从 `:2217` 起）：循环结束后，若三条补丁中任一条真的应用了，以普通模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。这一步放在循环外，因为检查脚本一次读三个门槛，单条应用时另外两个还是未打补丁形态，会误报。
-6. **独立门禁步骤**（`:2821` 起的 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets`）：`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
+1. **flag 初始化**：`ref_needs_cgalphagate_gates=0`，与其它门禁 flag 放在同一段。
+2. **计划检测**：以 `if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]` 开头、内部设 `cgalphagate_status=0` 的块；`PlatformHave.h` 存在时以 `--needs-gate` 跑检查脚本，`AllowedSPI*.toml` 存在才追加对应参数；退出码 0 置 flag 为 1，3 保持 0，其它打印 `::error::` 并 `exit 1`。该块上方的注释以 `# The three patches ios16-cg-path-continuous-rounded-rect-gate.patch,` 开头，写明三条补丁改的是同一段窗口、以及 flag 的三个取值。
+3. **回显**：打印 `the CoreGraphics, CoreText and IOSurface alpha gates are required in ${WEBKIT_REF}:` 的那行 echo，把 flag 写进日志，便于对照补丁是否被跳过。
+4. **跳过分支**：三条补丁共享的 `case` 臂（模式列出三个 patch 文件名）里的 `if [ "$ref_needs_cgalphagate_gates" != 1 ]` 分支：flag 不为 1 打印「没有可加的部署目标测试」并跳过；flag 为 1 打印 `REQUIRED PATCH DOES NOT APPLY` 并 `exit 1`。同形状的跳过臂不止一个，按 `ref_needs_cgalphagate_gates` 这个名字认这一处。三条补丁共享一个 flag，因为检查脚本一次性判断全部三个门槛。
+5. **应用后检查**：`cgalphagate_applied=0` 初始化，遍历 `$applied_patches` 的 `case` 循环置位，循环后 `if [ "$cgalphagate_applied" = 1 ]` 以普通模式重跑检查脚本；失败打印 `PATCH APPLIED BUT HAS NO EFFECT` 并 `exit 1`。上方注释以 `# The three CG/CT/IOSurface patches share one checker` 开头，说明这一步为什么放在循环外：检查脚本一次读三个门槛，单条应用时另外两个还是未打补丁形态，会误报。
+6. **独立门禁步骤**：名为 `Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets` 的 step，`if: success()`，不依赖 `apply_patch`，因为跳过补丁的那次运行最需要这个答案。
 
 计划检测的四种形态做过真实演练：未打补丁 626 → flag 1；已打补丁 626 → flag 0；18.3.1 → flag 0；无 `PlatformHave.h` → flag 0。
 

@@ -484,10 +484,36 @@ void PathCG::addRoundedRect(const FloatRoundedRect &rect)
 #endif
 }
 """))
-    # A ref that moved a file away is not this script's error: the compile and the SPI audit catch
-    # a missing symbol, so a path this script cannot find must not be reported as a finding.
-    case("a consumer file that is absent is not a finding", 0, "Result: PASS",
+    # A listed consumer file that is absent is two answers. While the macro is defined, the file
+    # cannot be scanned at all, so the run names it, prints no coverage sentence for that gate, and
+    # exits 1; a ref that moved the file is still caught here rather than after a build.
+    case("a consumer file that is absent under a defined macro fails", 1,
+         ["WebCore/platform/graphics/cg/PathCG.cpp: not found under",
+          "so its HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT consumer is not checked",
+          "Result: FAIL"],
+         absent="ok   every consumer sits under HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT",
          consumers=without("WebCore/platform/graphics/cg/PathCG.cpp"))
+    # A partial read checks what it read and names the rest; the other gate's coverage sentence is
+    # still printed, because that gate did read both of its files.
+    case("a partial consumer read names the file it did not read", 1,
+         ["FAIL WTF/wtf/spi/cocoa/IOSurfaceSPI.h: not found under",
+          "so its HAVE_IOSURFACE_ALPHA_CHANNEL_MODE consumer is not checked",
+          "ok   every consumer sits under HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT"],
+         absent="ok   every consumer sits under HAVE_IOSURFACE_ALPHA_CHANNEL_MODE",
+         consumers=without("WTF/wtf/spi/cocoa/IOSurfaceSPI.h"))
+    # Zero files read for a gate never reads as full coverage.
+    case("a gate with no consumer file read fails instead of claiming coverage", 1,
+         "FAIL no listed consumer file for HAVE_IOSURFACE_ALPHA_CHANNEL_MODE exists under",
+         absent="every consumer sits under HAVE_IOSURFACE_ALPHA_CHANNEL_MODE",
+         consumers={path: text for path, text in CONSUMERS.items()
+                    if "IOSurface" not in path})
+
+    # Without the macro the absent files are the 18.3.1 shape: one note per file, then the skip.
+    case("absent consumer files in a tree with no macro are noted and skipped", 0,
+         ["note: WebCore/platform/graphics/cg/PathCG.cpp is not under",
+          "never defined, so there is no consumer to check there",
+          "Result: PASS (skipped)"],
+         absent="FAIL", header=ABSENT_HEADER, consumers={})
 
     # Allowlists. An entry with no requires is reported as an unused name at a 16.1 target.
     case("an unconditional legacy entry fails", 1,
@@ -525,6 +551,23 @@ extern NSString *const kIOSurfaceAlphaChannelMode;
     case("--needs-gate reports a tree without the macros as needing nothing", 3,
          "never defines HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT",
          arguments=("--needs-gate",), header=ABSENT_HEADER)
+    # An absent consumer file under a defined macro leaves the consumer check unanswered. Answering
+    # 3 there would let the workflow skip the patch on evidence it never read.
+    case("--needs-gate cannot tell when a consumer file is absent", 1,
+         ["cannot tell: WebCore/platform/graphics/cg/PathCG.cpp is not under",
+          "cannot tell: only 1 of the 2 listed consumer files for HAVE_CG_PATH_CONTINUOUS_ROUNDED_RECT"],
+         arguments=("--needs-gate",),
+         consumers=without("WebCore/platform/graphics/cg/PathCG.cpp"))
+    case("--needs-gate cannot tell when no consumer file was read", 1,
+         "cannot tell: no listed consumer file for HAVE_IOSURFACE_ALPHA_CHANNEL_MODE exists under",
+         arguments=("--needs-gate",),
+         consumers={path: text for path, text in CONSUMERS.items()
+                    if "IOSurface" not in path})
+    # The 18.3.1 shape keeps its answer: no macro, no consumer file, one note, and 3 for the skip.
+    case("--needs-gate notes absent consumer files in a tree with no macro", 3,
+         ["note: WebCore/platform/graphics/cg/PathCG.cpp is not under",
+          "not needed: every deployment-target case"],
+         absent="cannot tell", arguments=("--needs-gate",), header=ABSENT_HEADER, consumers={})
     # One gate still wrong is enough: the precheck must not skip the patch.
     case("--needs-gate reports one wrong gate as needing the patch", 0,
          'the CGPathAddContinuousRoundedRect block does not carry requires',
