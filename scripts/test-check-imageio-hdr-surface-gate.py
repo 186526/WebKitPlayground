@@ -351,6 +351,15 @@ def main() -> int:
                 ["note: WebCore/platform/graphics/cg/ImageDecoderCG.cpp is not under",
                  "Result: PASS"], "FAIL", SOURCES_ONLY)
 
+    # The SKIP branch has no guard to compare against, so its note must not claim the tree holds no
+    # trace of the missing file's names. This tree spells an HDR name in a listed file that exists,
+    # which makes that claim false; the note may only say the header defines no gate macro.
+    absent_case("a SKIP note with a live name makes no tree-evidence claim", GAIN_MAP, 0,
+                [f"note: {GAIN_MAP} is not under", "so there is no guard to check it against",
+                 "Result: PASS (skipped)"],
+                "still spells a name it can carry", no_macro,
+                consumers={"WebCore/platform/graphics/cg/GraphicsContextCG.cpp": hdr_site})
+
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
         for failure in failures:

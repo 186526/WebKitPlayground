@@ -589,10 +589,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"any of {', '.join(GATE_MACROS)}"
             )
         print(f"SKIP: {args.platform_have} defines none of {', '.join(GATE_MACROS)}")
+        # A clause-free note: this branch never evaluates live_names(), so it cannot claim the tree
+        # holds no trace of the names an absent file carries. The SKIP line above names every macro
+        # this header lacks, and that is the only evidence this branch has.
         for relative in absent_consumers(args.source_root, args.platform_have) if args.source_root else []:
-            print(f"note: {relative} is not under {args.source_root}: none of its guards has a "
-                  f"block in {args.platform_have}, and no listed file that exists still spells a "
-                  f"name it can carry, so there is nothing to check there")
+            print(f"note: {relative} is not under {args.source_root}, and this header defines no "
+                  f"gate macro, so there is no guard to check it against")
         if findings:
             print("FAIL: an ImageIO name exists in a tree that never defines its guard:")
             for finding in findings:
