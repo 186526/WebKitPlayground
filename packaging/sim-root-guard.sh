@@ -31,8 +31,15 @@
 # 读成 `/usr/lib`，两者是不同的目录。`/lib/../lib` 恰好不触发上面两条规则——它
 # 本身不是链接，解析结果 /usr/lib 也是两层——所以这条需要单独的比较。
 # sim_root_crossing 对同一段前缀同时走字面与物理两遍，每处理一个 `..` 比较两边
-# 回退到的位置，不同就拒绝。只在 `..` 处比较而不是比较整个取值：macOS 上 /tmp
-# 指向 private/tmp，整值比较会把默认值也拒掉。
+# 回退到的目录，不同就拒绝，拒绝信息同时写出两个目录。比较是无条件的：跨过链接的
+# `..` 落在 /usr/lib 这种既不是根、也不是仓库根与 $HOME 的地方，所以不能只在落点
+# 敏感的位置上拒绝，那样会放过同一类删除。
+#
+# 无条件比较之所以不会误伤套件自己的默认值，是因为默认值里不含链接：套件用
+# `pwd -P` 拼 HERE（packaging/test-override-deb.sh:20），默认值的 `..` 只做字面
+# 回退，两条读数逐段相同。把整个取值拿去做字面与物理的比较也能拒绝同一批写法，
+# 但它同时会拒绝任何落在链接下面的合法路径，包括调用方自己的临时目录（macOS 的
+# /var -> private/var），所以判据只在 `..` 处比较。
 #
 # 拒绝：空值、相对路径、本身是符号链接（含尾斜杠写法）、`..` 落在链接之后、
 # 物理路径是根目录（/、//、/tmp/..、指向 / 的链接）、物理路径只有一层目录
@@ -148,14 +155,17 @@ sim_root_physical() {
 # 处理到 `..` 就回退两个游标并比较，不同说明内核从调用方没写过的目录里退出来，
 # 而 rm -rf 删的是内核那一条。
 #
-# 只在这里比较、不比较整个取值：macOS 上 /tmp 指向 private/tmp，整值比较会把
-# 套件的默认值也拒掉；这条规则只该在 `..` 真的跨过链接时才开口。
+# 只在这里比较、不比较整个取值：整值比较会拒绝任何落在链接下面的合法路径，包括
+# 调用方自己的临时目录（macOS 的 /var -> private/var）；这条规则只该在 `..` 真的
+# 跨过链接时才开口。
 #
 # 有跨越时打印 `<字面>|<物理>` 并返回 0，没有则返回 1 且不打印。打印的是两条
-# 读数各自走完整段之后的落点，也就是 `rm -rf` 会删掉的两棵子树：`/lib/../lib`
-# 打印 `/lib|/usr/lib`，一眼就能看出放行它等于删掉 /usr/lib。
+# 读数在跨越那一刻各自退到的目录，也就是内核从哪儿退出来、字面折叠又从哪儿退出来：
+# `lib/../lib` 打印 `lib|usr`（绝对路径是 `/lib|/usr`）。不打印两条读数走完整段
+# 之后的落点：链接指向同级目录时（`work -> real` 这种）两个落点会拼成同一个字符串，
+# 拒绝信息就看不出是哪一步分了岔。
 sim_root_crossing() {
-  local rest=$1 component lexical=/ physical=/ crossed=1
+  local rest=$1 component lexical=/ physical=/
 
   while [ "${rest#/}" != "$rest" ]; do
     rest=${rest#/}
@@ -172,7 +182,8 @@ sim_root_crossing() {
         lexical=$(sim_root_parent "$lexical")
         physical=$(sim_root_parent "$physical")
         if [ "$lexical" != "$physical" ]; then
-          crossed=0
+          printf '%s|%s\n' "$lexical" "$physical"
+          return 0
         fi
         ;;
       *)
@@ -182,10 +193,6 @@ sim_root_crossing() {
     esac
   done
 
-  if [ "$crossed" -eq 0 ]; then
-    printf '%s|%s\n' "$lexical" "$physical"
-    return 0
-  fi
   return 1
 }
 

@@ -105,6 +105,19 @@ def check(label: str, condition: bool, detail: str) -> None:
     failures.append(f"{label}: {detail}")
 
 
+def scratch_root(work: str) -> Path:
+    """The physical path of a TemporaryDirectory.
+
+    macOS's TMPDIR is /var/folders/... and /var is a symlink to private/var, so the path
+    TemporaryDirectory hands back is spelled through a link.  Every scratch value is built from
+    the physical path, the way case_home_is_the_shell_home already compared HOME by realpath:
+    otherwise a case would be pinned against its own host's temp shape rather than against the
+    guard.  The guard still resolves links (that is what case_dotdot_after_symlink builds
+    deliberately); this only keeps the scaffolding out of the measurement.
+    """
+    return Path(os.path.realpath(work))
+
+
 def run_guard(value: str, home: str | None = None) -> subprocess.CompletedProcess[str]:
     environment = dict(os.environ)
     if home is not None:
@@ -181,7 +194,7 @@ def scratch_link(root: Path) -> None:
 def case_symlink_refusals() -> None:
     label = "every spelling of a symlink SIM_ROOT is refused before the delete"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-symlink-") as work:
-        root = Path(work)
+        root = scratch_root(work)
         scratch_link(root)
         problems = []
         for template in SYMLINK_SPELLINGS:
@@ -275,7 +288,7 @@ def case_host_shape() -> None:
 def case_file_component() -> None:
     label = "an accepted value walking through a regular file writes nothing to stderr"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-file-") as work:
-        root = Path(work)
+        root = scratch_root(work)
         (root / "file").write_text("x\n", encoding="utf-8")
         (root / "safe").mkdir()
         value = str(root / "file" / ".." / "safe" / "sim")
@@ -307,7 +320,7 @@ def case_acceptances() -> None:
 def case_home_is_the_shell_home() -> None:
     label = "the $HOME refusal follows HOME instead of a constant"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-home-") as work:
-        root = Path(work)
+        root = scratch_root(work)
         scratch_home = root / "scratch-home"
         scratch_home.mkdir()
         sibling = root / "sibling" / "sim"
@@ -341,7 +354,7 @@ def case_symlinked_spellings() -> None:
     """
     label = "a symlinked spelling of the checkout or of a child of $HOME is refused"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-links-") as work:
-        root = Path(work)
+        root = scratch_root(work)
         checkout_link = root / "checkout-link"
         checkout_link.symlink_to(REPO)
         home = root / "home"
@@ -373,7 +386,7 @@ def case_symlinked_spellings() -> None:
 def case_link_to_root() -> None:
     label = "a symlink pointing at / is refused as the root directory"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-rootlink-") as work:
-        link = Path(work) / "root-link"
+        link = scratch_root(work) / "root-link"
         link.symlink_to("/")
         result = run_guard(str(link))
         problems = []
@@ -398,12 +411,13 @@ def case_dotdot_after_symlink() -> None:
 
     The stripped value is not a link, and its physical path is two components deep, so neither the
     symlink rule nor the depth rule fires: the value needs its own comparison, taken at the `..`.
-    Both spellings are refused, and the refusal has to name the two readings, because an operator
-    reading the log needs to see where the kernel would have landed.
+    Both spellings are refused, and the refusal has to name the two readings at the crossing — the
+    directory the kernel steps out of and the one the literal fold steps out of — because an
+    operator reading the log needs to see which step diverged, not just where each spelling ends.
     """
     label = "a `..` that crosses a symlink is refused with both readings"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-dotdot-") as work:
-        root = Path(work)
+        root = scratch_root(work)
         scratch_link(root)
         (root / "usr" / "lib" / "f1").write_text("1\n", encoding="utf-8")
         (root / "usr" / "lib" / "f2").write_text("2\n", encoding="utf-8")
@@ -417,9 +431,9 @@ def case_dotdot_after_symlink() -> None:
             if value not in result.stderr:
                 problems.append(f"{value}: the refusal does not quote the typed value: "
                                 f"{result.stderr!r}")
-            # The two readings, as the report spells them: where the kernel would have landed and
-            # where the literal fold points.
-            for reading in (root / "usr" / "lib", root / "lib"):
+            # The two readings at the crossing, as the refusal spells them: the directory the
+            # kernel steps out of, and the one the literal fold steps out of.
+            for reading in (root / "usr", root):
                 if f"reaches '{reading}'" not in result.stderr:
                     problems.append(f"{value}: the refusal does not name the reading {reading}: "
                                     f"{result.stderr!r}")
@@ -470,7 +484,7 @@ def case_deeplink_dotdot() -> None:
     """
     label = "a symlink deeper than its `..` is judged by the path the kernel reaches"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-deeplink-") as work:
-        root = Path(work)
+        root = scratch_root(work)
         (root / "a" / "b" / "c").mkdir(parents=True)
         (root / "home" / "sub").mkdir(parents=True)
         (root / "outside" / "deep" / "sub").mkdir(parents=True)
@@ -530,7 +544,7 @@ def case_copy_outside_checkout() -> None:
     """
     label = "a copy of the helper outside the checkout refuses its own parent, literally and linked"
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-copy-") as work:
-        root = Path(work)
+        root = scratch_root(work)
         copy_dir = root / "copy" / "packaging"
         copy_dir.mkdir(parents=True)
         shutil.copy2(GUARD, copy_dir / GUARD.name)
@@ -601,7 +615,7 @@ def case_suite_benign_run() -> None:
         print(f"SKIP {label} (no unshare or dpkg on PATH; this case runs the real suite)")
         return
     with tempfile.TemporaryDirectory(prefix="sim-root-guard-run-") as work:
-        sim_root = Path(work) / "sim"
+        sim_root = scratch_root(work) / "sim"
         missing_deb = Path(work) / "absent.deb"
         environment = dict(os.environ, SIM_ROOT=str(sim_root))
         result = subprocess.run(
@@ -621,6 +635,67 @@ def case_suite_benign_run() -> None:
         check(label, not problems, "\n".join(problems))
 
 
+def case_suite_symlinked_checkout() -> None:
+    """The suite's own default SIM_ROOT survives a checkout spelled through a symlink.
+
+    This is the round-5 defect.  `HERE` used to be the logical `pwd`, so invoking the suite through
+    a link produced a default SIM_ROOT holding a `..` after that link — exactly the shape the
+    `..`-after-link rule refuses, and the guard rejected the suite's own default.  Measured on
+    42e0b6c with `work -> <checkout>`:
+
+      cd <link>/work && bash packaging/test-override-deb.sh --deb <missing>
+      -> 拒绝 SIM_ROOT='<link>/work/packaging/../../.tmp/override-sim' ... (rc 1)
+
+    The suite now resolves HERE with `pwd -P`, so the default value contains no link and the run
+    reaches the missing-deb message.  The second half feeds the same symlinked invocation a value
+    the guard must refuse: fixing the default must not disable the rule.
+    """
+    label = "the default SIM_ROOT works when the checkout is spelled through a symlink"
+    if shutil.which("unshare") is None or shutil.which("dpkg") is None:
+        print(f"SKIP {label} (no unshare or dpkg on PATH; this case runs the real suite)")
+        return
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-linked-run-") as work:
+        root = scratch_root(work)
+        link = root / "work"
+        missing_deb = root / "absent.deb"
+        try:
+            link.symlink_to(REPO, target_is_directory=True)
+        except OSError as error:
+            print(f"SKIP {label} (cannot create a symlink here: {error})")
+            return
+        entry = link / SUITE.relative_to(REPO).as_posix()
+        problems = []
+
+        environment = {k: v for k, v in os.environ.items() if k != "SIM_ROOT"}
+        default_run = subprocess.run(
+            ["bash", str(entry), "--deb", str(missing_deb)],
+            capture_output=True, text=True, env=environment, timeout=120,
+        )
+        default_out = default_run.stdout + default_run.stderr
+        if default_run.returncode != 1:
+            problems.append(f"the default run exited {default_run.returncode}, expected 1\n"
+                            f"{default_out}")
+        if "拒绝" in default_out:
+            problems.append(f"the default SIM_ROOT was refused through the link\n{default_out}")
+        if "缺包" not in default_out:
+            problems.append(f"the default run did not reach the missing-deb message\n{default_out}")
+
+        # The same symlinked entry, with a value the rule must still refuse.
+        refused = subprocess.run(
+            ["bash", str(entry), "--deb", str(missing_deb)],
+            capture_output=True, text=True,
+            env=dict(environment, SIM_ROOT="/lib/../lib"), timeout=120,
+        )
+        refused_out = refused.stdout + refused.stderr
+        if refused.returncode != 1:
+            problems.append(f"SIM_ROOT=/lib/../lib through the link exited {refused.returncode}, "
+                            f"expected 1\n{refused_out}")
+        if "a .. component after a symlink" not in refused_out:
+            problems.append(f"SIM_ROOT=/lib/../lib was not refused by the `..`-after-link rule\n"
+                            f"{refused_out}")
+        check(label, not problems, "\n".join(problems))
+
+
 def main() -> int:
     case_refusals()
     case_symlink_refusals()
@@ -636,6 +711,7 @@ def main() -> int:
     case_copy_outside_checkout()
     case_suite_wiring()
     case_suite_benign_run()
+    case_suite_symlinked_checkout()
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
