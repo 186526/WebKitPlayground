@@ -337,6 +337,43 @@ if not (override == installer == prefix + basebin == xpc
 PY
 fi
 
+# ── reproducible epoch ───────────────────────────────────────
+# Two runs over one unchanged staging tree used to make two packages.  Measured on
+# this host with SOURCE_DATE_EPOCH unset: 6854 and 6848 bytes two seconds apart,
+# with 26 differing data.tar entries that differed in their mtime field and in
+# nothing else, and control.tar.gz differing the same way.
+# dpkg-deb 1.23.12 documents this variable as "used to clamp the mtime in the tar
+# file entries", and clamping is not enough on its own: an entry already older than
+# the epoch keeps its own mtime and that value lands in the header verbatim.  That
+# is why the staged tree is stamped with the epoch below rather than left to the
+# clamp.
+# The default is the checkout's HEAD commit time, so repeated packaging of one
+# checkout at the same --version gives one artifact.  The version is part of that
+# condition: without --version the run appends the wall clock to it above, and the
+# package then differs in control.tar.gz whatever this epoch does.  A caller that
+# sets the variable still pins every staged entry to the time it names.  0 is the
+# fallback for a tree that is not a git checkout; it is a constant, so two builds
+# agree there too.
+SOURCE_DATE_EPOCH_FALLBACK=0
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+    if epoch_from_git="$(git -C "${ROOT_DIR}" log -1 --format=%ct 2>/dev/null)" && [[ -n "${epoch_from_git}" ]]; then
+        SOURCE_DATE_EPOCH="${epoch_from_git}"
+    else
+        SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH_FALLBACK}"
+        log_note "No commit time in ${ROOT_DIR}; SOURCE_DATE_EPOCH falls back to ${SOURCE_DATE_EPOCH}"
+    fi
+fi
+# A non-numeric value would reach dpkg-deb and the stamping step as a literal, and the
+# package would then carry whatever they make of it.  Rejecting it here names the value
+# instead.
+case "${SOURCE_DATE_EPOCH}" in
+    ''|*[!0-9]*)
+        log_error "SOURCE_DATE_EPOCH must be a whole number of seconds, got: ${SOURCE_DATE_EPOCH}"
+        exit 1
+        ;;
+esac
+export SOURCE_DATE_EPOCH
+
 # ── output path ──────────────────────────────────────────────
 timestamp="$(date +%Y%m%d-%H%M%S)"
 if [[ -z "${OUTPUT_DEB}" ]]; then
@@ -1779,6 +1816,41 @@ find "${DEB_ROOT}" -type f -print0 | while IFS= read -r -d '' f; do
 done
 # Maintainer scripts must be executable.
 chmod 0755 "${DEBIAN_DIR}/postinst" "${DEBIAN_DIR}/prerm"
+# A symbolic link is matched by neither pass above, so its own mode reaches the tar
+# header.  On this host lstat reports 0777 for every link whatever its mode, but a
+# filesystem that stores link modes hands the run's umask through: the same tree
+# under umask 022, 077 and 002 then packs three different modes.  -h is mandatory:
+# a chmod without it follows the link and edits its target, and the payload holds
+# links whose targets are absent on the packaging host, where chmod exits non-zero
+# for each of them and `find -exec` turns that into a failed step.  0777 matches
+# what lstat reports for a link on this host, so pinning it changes no byte here.
+find "${DEB_ROOT}" -type l -exec chmod -h 0777 {} +
+# Every staged entry carries the mtime it had in the product tree, and that value
+# goes into the tar header: this is what made two builds two seconds apart differ
+# in 26 data.tar entries.  Stamping the whole tree with the epoch replaces both the
+# clamp dpkg-deb applies and the entries it leaves alone.
+# This runs in python3 rather than `touch -h -d "@$SOURCE_DATE_EPOCH"` because that
+# spelling is GNU-only.  macOS /usr/bin/touch takes only the ISO 8601 form and exits 1
+# with "out of range or illegal time specification" on an @-epoch, and the only caller
+# of this script is the macOS "Package rootless deb" step, which gets no coreutils on
+# PATH.  os.utime with follow_symlinks=False is the same call on GNU and BSD and keeps
+# the no-dereference behaviour: without it the link's own mtime is left alone and each
+# of the six staged links fails on a target that is absent on the packaging host.
+python3 - "${DEB_ROOT}" "${SOURCE_DATE_EPOCH}" <<'STAMP'
+import os
+import sys
+
+root, epoch = sys.argv[1], int(sys.argv[2])
+stamp = epoch * 10**9
+# os.walk does not descend into a linked directory without followlinks, and it lists
+# one in dirnames, so collecting both names covers every entry including the root.
+paths = [root]
+for directory, directories, files in os.walk(root):
+    for name in directories + files:
+        paths.append(os.path.join(directory, name))
+for path in paths:
+    os.utime(path, ns=(stamp, stamp), follow_symlinks=False)
+STAMP
 
 # ══════════════════════════════════════════════════════════════
 # STEP 9 — Build .deb
