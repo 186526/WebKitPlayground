@@ -92,7 +92,7 @@ GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及
 
 ## 6. 工作流里的两个注册点
 
-构建前的那个步骤只读 `.github/workflows/`，不碰 WebKit 检出，因此排在其他仓库级检查里、`Build` 之前（build job 第 47 步，`Build` 是第 52 步）；构建后那个步骤排在 `Build` 与 `Assert iOS 16.1 deployment gates` 之后（第 54 步，前两者分别是第 52、53 步），用同一份判定复核这个 job 实际读到的树。`scripts/test-check-workflow-context-availability.py` 由 `Run every checker test suite before the build starts` 的 `scripts/test-*.py` 通配符发现，不需要单独登记。
+构建前的那个步骤只读 `.github/workflows/`，不碰 WebKit 检出，因此与其它仓库级检查排在一起、在 `Build` 之前；构建后那个步骤排在 `Build` 与 `Assert iOS 16.1 deployment gates` 之后，用同一份判定复核这个 job 实际读到的树。两处都按步骤标题定位，不写第几步，因为任何新门禁都会把后面的序号推开。`scripts/test-check-workflow-context-availability.py` 由 `Run every checker test suite before the build starts` 的 `scripts/test-*.py` 通配符发现，不需要单独登记。
 
 构建前：
 
