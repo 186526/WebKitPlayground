@@ -2388,7 +2388,11 @@ def load_commands_bytes(data: bytes) -> list[tuple[int, str | None]]:
 
 def case_override_lifecycle() -> None:
     with tempfile.TemporaryDirectory() as work:
-        root = Path(work)
+        # The same physical path this case's sibling takes: the generated init_owner writes
+        # os.path.realpath, and on macOS TMPDIR lives under /var/folders behind a link to
+        # private/var, so a spelling built from TemporaryDirectory's own string would compare the
+        # hook's canonical output against a path with a link in it.
+        root = Path(os.path.realpath(work))
         bin_dir = root / "bin"
         bin_dir.mkdir()
         write_shims(bin_dir)
@@ -2411,13 +2415,28 @@ def case_override_lifecycle() -> None:
                                        start_new_session=True)
             return BuildRun(completed)
 
-        def interrupt_configure(control: Path, commands: tuple[str, ...]) -> None:
+        def interrupt_configure(control: Path, commands: tuple[str, ...],
+                                when_staged: bool = False) -> None:
+            """Kill the configure process group while it runs one of these commands.
+
+            The private publish runs through mkdir and python3 now that the GNU-only flags are
+            gone.  python3 also runs before the staging directory exists, in init_owner, so
+            `when_staged` only kills on the call that runs while a WebKitOverride.deb-stage.*
+            directory is present: that is the remnant the retry contract is about.
+            """
+            staged_guard = ("staged = glob.glob(os.environ['DPKG_ROOT'] + "
+                            "'/var/jb/Library/WebKitOverride.deb-stage.*')\n"
+                            "if staged:\n"
+                            "    os.killpg(os.getpgrp(), signal.SIGKILL)\n"
+                            if when_staged else "")
             for command in commands:
                 shim = bin_dir / command
                 shim.write_text(f"#!{sys.executable}\n"
-                                "import os, signal, subprocess, sys\n"
+                                "import glob, os, signal, subprocess, sys\n"
                                 f"subprocess.run([{shutil.which(command)!r}, *sys.argv[1:]], check=True)\n"
-                                "os.killpg(os.getpgrp(), signal.SIGKILL)\n")
+                                + staged_guard
+                                + ("" if when_staged else
+                                   "os.killpg(os.getpgrp(), signal.SIGKILL)\n"))
                 shim.chmod(0o755)
             try:
                 result = hook(control, "postinst", "configure", check=False)
@@ -2460,7 +2479,7 @@ def case_override_lifecycle() -> None:
                 for path in missing:
                     path.with_suffix(".saved").rename(path)
                 interrupt_configure(control, ("mkdir", "mktemp"))
-                interrupt_configure(control, ("stat",))
+                interrupt_configure(control, ("python3",), when_staged=True)
             else:
                 stale = override / "WebKit.framework"
                 stale.unlink()
@@ -2501,6 +2520,109 @@ def case_override_lifecycle() -> None:
     print("PASS rootless override lifecycle")
 
 
+def case_maintainer_scripts_survive_a_device_path() -> None:
+    """The generated hooks must run under the PATH dpkg gives them, not this host's.
+
+    dpkg runs a maintainer script with PATH=/usr/bin:/bin:/usr/sbin:/sbin, which holds no jailbreak
+    root.  On a device the BSD tools underneath rejected the GNU-only flags the header passed:
+    `realpath: illegal option -- m`, configure exited 1, and no override directory appeared.  With a
+    GNU PATH the same script exited 0 and wrote the ownership record, so PATH alone decided it.
+
+    This case puts realpath, stat, ln, mv and mktemp in front of the host's PATH, each rejecting the
+    exact flags the header used to pass the way BSD does, and runs the generated postinst with that
+    PATH.  That run proves the GNU-only flags are gone but cannot prove the export exists: the shims
+    resolve through shutil.which to the real tools, and bin_dir is on PATH, so deleting the export
+    whole would still pass it.  The shipped postinst and prerm are therefore also read for the
+    export line, which is the separate regression a device hits first.
+    """
+    label = "configure and prerm succeed under dpkg's PATH"
+    with tempfile.TemporaryDirectory() as work:
+        # macOS's TMPDIR is /var/folders/... and /var is a symlink to private/var, so the path
+        # TemporaryDirectory hands back is spelled through a link while the generated init_owner
+        # writes os.path.realpath of it. Taking the physical path here keeps every derived value
+        # spelled the way the ownership record spells it, so the comparison below measures the
+        # script rather than this host's temp layout.
+        root = Path(os.path.realpath(work))
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        for command in ("chown", "uicache"):
+            shim = bin_dir / command
+            shim.write_text("#!/bin/sh\nexit 0\n")
+            shim.chmod(0o755)
+        # Each shim refuses the flags this defect was about, and passes everything else through so
+        # that a script which stops using them still works.
+        bsd_rejections = {
+            "realpath": ("-m",),
+            "stat": ("-c",),
+            "ln": ("-T",),
+            "mv": ("-nT",),
+            "mktemp": ("--",),
+        }
+        for command, options in bsd_rejections.items():
+            rejected = "|".join(options)
+            write_stand_in(bin_dir, command, f'''for argument in "$@"; do
+    case "$argument" in
+        {rejected}) printf '%s: illegal option -- %s\\n' {command} "${{argument#-}}" >&2; exit 1;;
+    esac
+done
+exec {shutil.which(command)} "$@"''')
+
+        product = build_product(root)
+        installed = root / "installed"
+        deb = root / "webkit.deb"
+        result = run_script(product, deb, "--rootless", bin_dir, root / "ldid.log")
+        if result.returncode != 0:
+            failures.append(f"{label}: the package build failed\n{result.stdout}{result.stderr}")
+            return
+        control = root / "control"
+        subprocess.run(["dpkg-deb", "-e", deb, control], check=True, timeout=10)
+        # The run below cannot observe the export on its own: the shims resolve through
+        # shutil.which to the real tools, and bin_dir is on PATH, so the hook would succeed even
+        # with no export at all.  Reading the shipped control scripts is what pins it, and it is a
+        # different regression from the GNU-only flags: this one is "the jailbreak PATH is never
+        # named", which is what a device hits first.
+        expected_export = ('export PATH="/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:'
+                           '/var/jb/sbin:${PATH:-}"')
+        for name in ("postinst", "prerm"):
+            shipped = (control / name).read_text().splitlines()
+            if expected_export not in shipped:
+                failures.append(f"{label}: {name} does not export the jailbreak PATH; it reads "
+                                f"{shipped[:6]!r}")
+                return
+        unpack(deb, installed)
+        override = installed / "var/jb/Library/WebKitOverride"
+        marker = installed / "var/jb/Library/WebKitOverride.deb-owner"
+        # dpkg's PATH exactly: the shims, then the host's own /usr/bin:/bin.  The host tools the
+        # hook needs and does not shadow (sh, python3, head, readlink, dirname) are here, and $HOME
+        # is not on it, which is the shape a device run has.
+        environment = {"PATH": f"{bin_dir}:/usr/bin:/bin", "DPKG_ROOT": str(installed),
+                       "DPKG_MAINTSCRIPT_PACKAGE": "net.sunoaki.webkit-override"}
+        hook = BuildRun.run(["sh", str(control / "postinst"), "configure"], env=environment)
+        if hook.returncode != 0:
+            failures.append(f"{label}: configure exited {hook.returncode}\n"
+                            f"{hook.stdout}{hook.stderr}")
+            return
+        if not override.is_dir():
+            failures.append(f"{label}: configure created no override directory\n{hook.stdout}")
+            return
+        if not marker.is_file():
+            failures.append(f"{label}: configure wrote no ownership record\n{hook.stdout}")
+            return
+        record = marker.read_text().splitlines()
+        if record[:2] != ["net.sunoaki.webkit-override", str(override)] or not re.fullmatch(
+                r"\d+:\d+", record[2] if len(record) > 2 else ""):
+            failures.append(f"{label}: the ownership record reads {record!r}")
+            return
+        removal = BuildRun.run(["sh", str(control / "prerm"), "remove"], env=environment)
+        if removal.returncode != 0 or override.exists() or marker.exists():
+            failures.append(f"{label}: prerm exited {removal.returncode} and left "
+                            f"override={override.exists()} marker={marker.exists()}\n"
+                            f"{removal.stdout}{removal.stderr}")
+            return
+    print(f"PASS {label}")
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--sign":
         # The signer stand-ins call back into this module so the fixtures carry seals the packaging
@@ -2520,6 +2642,7 @@ def main() -> int:
 
     case_device_contract()
     case_override_lifecycle()
+    case_maintainer_scripts_survive_a_device_path()
     case_shipped_layout("a rootless package ships the overlay inside WebKit.framework",
                         "--rootless", "var/jb")
     case_shipped_layout("a rootful package ships the overlay inside WebKit.framework",
