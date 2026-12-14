@@ -247,11 +247,11 @@ PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push    # force-pushes th
 ```
 
 Both commands run `packaging/publish-pages.sh`, which reads the remote name from `PAGES_REMOTE` (default `origin`) and runs
-`packaging/validate-pages.py` before building the tree; a data file that violates the criteria below stops it and is named.
-This repository's `origin` is an HTTPS URL without workflow scope, so pushing there fails; publish through the `sshpush`
-SSH remote. `pages/catalog.json` carries the reference table: `probes` describes the 63 probes, `safari` and `safariIos`
-each hold 51 rows with `version`, `webkit`, `releaseDate`, `status` and a `features` map, and adjacent versions with
-identical feature vectors are compressed into one segment before matching, which is why an exact hit usually names a range.
+`packaging/validate-pages.py` before building the tree; a data file that violates the criteria in `docs/webkit-override-agent.md`
+§11 stops it and is named. This repository's `origin` is an HTTPS URL without workflow scope, so pushing there fails; publish
+through the `sshpush` SSH remote. `pages/catalog.json` carries the reference table: `probes` describes the 63 probes, `safari`
+and `safariIos` each hold 51 rows with `version`, `webkit`, `releaseDate`, `status` and a `features` map, and adjacent versions
+with identical feature vectors are compressed into one segment before matching, which is why an exact hit usually names a range.
 
 Every probe reports `true`, `false` or `null`. `null` means the probe could not run — it needs
 `document`, or an engine constructor to build the object under test — so no reading is possible, and a

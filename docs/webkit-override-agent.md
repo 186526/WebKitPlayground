@@ -251,7 +251,7 @@ PAGES_REMOTE=sshpush bash packaging/publish-pages.sh --push     # 推 gh-pages
 python3 packaging/validate-pages.py        # 只跑校验，打印两项读数
 ```
 
-**判据**：`catalog.json` 能解析成 JSON，`probes` 有 63 条，`safari` 与 `safariIos` 各 51 行，每行的 `features` 恰好覆盖全部 63 个 probe id；`macos-availability.json` 的 `releases` 有 23 个键，每个键去掉末尾 `.0` 后都在 `catalog.json` 的 `safari` 版本号里，每条 `macos` 名字都能在自己的 `quote` 里找到。任何一条不成立时 `validate-pages.py` 以 1 退出，打印文件路径与第一条不成立的判定，`publish-pages.sh` 随即停止，gh-pages 上不会出现半个站点。
+**判据**：`catalog.json` 能解析成 JSON 对象，`probes` 有 63 条且 id 都是字符串，`safari` 与 `safariIos` 各 51 行且 version 都是字符串，每行的 `features` 恰好覆盖全部 63 个 probe id。`macos-availability.json` 的判据见下面「macOS 这一列的数据从哪来」一节的末行。任何一条不成立时 `validate-pages.py` 以 1 退出，打印文件路径与第一条不成立的判定，`publish-pages.sh` 随即停止，gh-pages 上不会出现半个站点。
 
 ### macOS 这一列的数据从哪来
 
@@ -262,7 +262,7 @@ python3 packaging/validate-pages.py        # 只跑校验，打印两项读数
 - `macosNames()` 先去掉键末尾的 `.0`（`17.0` → `17`）再比对区间里的版本，两种写法都要保留：省略末尾 `.0` 与带安全更新号（`15.6.3` 落到 `15.6` 那个键）。命中回退时页面上显示的 macOS 名单来自相邻版本，与 `safari` 不同就说明这一行沿用了邻近版本的名单。
 - Safari 15.1 与 15.3 在官方索引里没有发布说明条目，这两版在 JSON 里不存在，对应区间的 `macos` 为空数组。**不要为了填满而补写。**
 
-**判据**：`releases` 有 23 个键，每条 `macos` 名字都能在自己的 `quote` 里找到。
+**判据**：`releases` 有 23 个键，每个键去掉末尾 `.0` 后都在 `catalog.json` 的 `safari` 版本号里；每条 `macos` 是数组，名字都能在自己的 `quote` 里逐字找到。这两条与 `catalog.json` 的判据一起由 `packaging/validate-pages.py` 检查。
 
 `--push` 会 `git push --force` 到 `$PAGES_REMOTE`（默认 `origin`）的 `gh-pages`；本仓库的 `origin` 是 HTTPS 且缺 workflow scope，必须用 `sshpush`。没有用户明确指示不要跑这一条。
 

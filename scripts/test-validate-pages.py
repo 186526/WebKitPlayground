@@ -200,10 +200,6 @@ def main() -> int:
     check("malformed JSON names catalog.json", str(Path(work) / "pages/catalog.json") in result.stdout + result.stderr,
           result.stdout + result.stderr)
 
-    def bad_release_key(data):
-        first = next(iter(data["releases"]))
-        data["releases"]["99.9"] = data["releases"].pop(first)
-
     # load() must reject a value that parses but is not the mapping each file is built on, on the
     # same file-naming path as every other violation, instead of raising AttributeError from .get.
     for label, filename, text in (
@@ -232,6 +228,32 @@ def main() -> int:
         rewrite(pages / "catalog.json", list_probe_id)
         result = validate(pages)
     check("a probe id that is a list names the probe position", "第 1 条" in result.stdout,
+          result.stdout + result.stderr)
+
+    # Row versions carry the same set() shape: a list version is unhashable, and a numeric version
+    # would sort and match as if it were a string, so both have to be refused before uniqueness.
+    def list_version(data):
+        data["safariIos"][2]["version"] = ["15"]
+
+    rejected("a version that is a list", list_version, "catalog.json")
+
+    with tempfile.TemporaryDirectory() as work:
+        pages = planted_pages(Path(work))
+        rewrite(pages / "catalog.json", list_version)
+        result = validate(pages)
+    check("a version that is a list names the row", "第 3 行" in result.stdout,
+          result.stdout + result.stderr)
+
+    def numeric_version(data):
+        data["safari"][4]["version"] = 15.0
+
+    rejected("a numeric version", numeric_version, "catalog.json")
+
+    with tempfile.TemporaryDirectory() as work:
+        pages = planted_pages(Path(work))
+        rewrite(pages / "catalog.json", numeric_version)
+        result = validate(pages)
+    check("a numeric version names the row", "第 5 行" in result.stdout,
           result.stdout + result.stderr)
 
     # A successful dry run must leave exactly one commit object. Without this, commits_in() could
