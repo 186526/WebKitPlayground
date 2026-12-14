@@ -542,7 +542,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 52 records, grouped by what they answer.
+`docs/` holds 53 records, grouped by what they answer.
 
 Using and installing the override (6):
 
@@ -618,7 +618,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (21):
+Building (22):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -694,6 +694,10 @@ Building (21):
   CoreGraphics, CoreText and IOSurface symbols a 16.1 device does not export and the three
   `PlatformHave.h` switches that have to stay off until 18.0 or 26.0, with the allowlist
   `requires` clauses the same patches add.
+- [`ios16-swift-feature-exclusions.md`](docs/ios16-swift-feature-exclusions.md) — the seven
+  availability errors run 49226264239 stopped the `Build` step on, the two feature macros that own
+  the three Swift files raising them, why `@available` cannot fix either, and how
+  `GCC_PREPROCESSOR_DEFINITIONS` reaches the Swift frontend through the platform-args `.resp`.
 
 What CI executes (1):
 
