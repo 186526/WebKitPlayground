@@ -33,14 +33,17 @@ The cases:
   stub that writes b'before\xef\x41after\n' to stderr and exits 3, once on a copy of packaging/
   with that same printf and an `exit 1` inserted before the closing report. The stub half requires
   the call to return rather than raise, the exit status to be the stub's, the decoded text to hold
-  a U+FFFD between `before` and `after`, and the failure detail to name the `ef 41` pair. The copy
-  half requires the same of a real build, so the detail a failing case prints is the one an
-  operator would read on the runner. The runner decodes the child's bytes as UTF-8 with
-  errors='replace' instead of subprocess's `text=True`, which decodes with the locale encoding and
-  strict errors: on macos-15 run 49315709459 a single 0xef byte at offset 110 of the build's
-  stderr raised UnicodeDecodeError out of this suite after one PASS, which took the other ten
-  checks and every suite after it in the step with it. What wrote that byte is still unknown, so
-  the point is that the next run reports it instead of aborting.
+  a U+FFFD between `before` and `after`, and the failure detail to name the `ef 41` pair. The stub
+  half runs with LC_ALL and LANG pinned to C, so the bytes are the same on every host; the pin
+  reaches the child only, and this process decodes what it captured, so what that half proves is
+  strict-versus-replace decoding and the raw-byte evidence, not locale-independence. The copy
+  half requires the same of a real build, under the suite's own environment, so the detail a
+  failing case prints is the one an operator would read on the runner. The runner decodes the
+  child's bytes as UTF-8 with errors='replace' instead of subprocess's `text=True`, which decodes
+  with the locale encoding and strict errors: on macos-15 run 49315709459 a single 0xef byte at
+  offset 110 of the build's stderr raised UnicodeDecodeError out of this suite after one PASS,
+  which took the other ten checks and every suite after it in the step with it. What wrote that
+  byte is still unknown, so the point is that the next run reports it instead of aborting.
 
   `case_stale_declaration` ages the tracked control file to `Installed-Size: 260` on a copy of the
   tree and requires the build to fail naming both 260 and 173. The `sed` write still replaces the
@@ -175,13 +178,18 @@ class BuildRun(subprocess.CompletedProcess[str]):
 
 def run_build(script: Path, out: Path, *, umask: int | None = None,
               tmpdir: Path | None = None,
-              environment: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+              environment: dict[str, str] | None = None,
+              extra_environment: dict[str, str] | None = None
+              ) -> subprocess.CompletedProcess[str]:
     """Run one build of script into out.
 
     umask is applied by the shell that launches the build, since it is a builtin with no environment
     form. tmpdir, when given, becomes TMPDIR, which is where the script stages the tree; that is how
     the filesystem case moves the staging tree onto another filesystem. environment replaces the
     inherited environment entirely, which is how the macOS-surface case puts its shims first on PATH.
+    extra_environment is applied over whichever of those two the run starts from, so a case can pin
+    one variable without restating the environment: the non-UTF-8 case uses it to force LC_ALL and
+    LANG to C.
 
     The script copies the preference bundle into the payload tree it reads from, and that directory
     is ignored by git. A run of the real script in place would therefore leave it in the checkout,
@@ -192,6 +200,7 @@ def run_build(script: Path, out: Path, *, umask: int | None = None,
         if tmpdir is not None:
             environment["TMPDIR"] = str(tmpdir)
     environment["SOURCE_DATE_EPOCH"] = str(FIXED_EPOCH)
+    environment.update(extra_environment or {})
     if umask is None:
         argv = ["bash", str(script), "--out", str(out)]
     else:
@@ -307,7 +316,11 @@ def case_non_utf8_stderr() -> None:
         out = root / "stub-out"
         out.mkdir()
         try:
-            result = run_build(stub, out)
+            # The stub runs with LC_ALL and LANG pinned to C, so the bytes it writes are the same
+            # on every host. The pin reaches the child only: this process decodes what it captured,
+            # so a runner that consulted the preferred encoding would still pass here on a UTF-8
+            # host. What this half pins is strict-versus-replace decoding and the raw-byte evidence.
+            result = run_build(stub, out, extra_environment={"LC_ALL": "C", "LANG": "C"})
         except UnicodeDecodeError as error:
             check(label, False, f"the runner raised instead of returning: {error}")
             return
