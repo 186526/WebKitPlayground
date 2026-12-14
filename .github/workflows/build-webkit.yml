@@ -3400,10 +3400,10 @@ jobs:
           # reproduces the checker's own findings, which name the citing file and line. So a stale
           # README.md:<N> under docs/ failed the job before this step existed. What nothing read
           # was patches/: at this branch's base the three workflow citations inside them were
-          # stale while the checker and the suite both exited 0. This step therefore adds no
-          # coverage, because the suite catches whatever the checker catches; it gives the check
-          # its own named step, so a broken citation fails under a title that says what broke
-          # instead of inside the suite loop's aggregate log.
+          # stale while the checker and the suite both exited 0, apart from ten build-webkit.yml
+          # citations it lists as this tree's known-stale set: a checker that reports exactly the
+          # listed ones docs/ still carries and exits 1 passes it, so those ten fail the job only
+          # at this step. One the suite catches fails at step 3.
           #
           # It reads no WebKit/ file, so it runs with the other repository-only checks, well before
           # the Build step: a citation that broke costs seconds there instead of surfacing after
