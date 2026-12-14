@@ -3791,7 +3791,7 @@ jobs:
           # The same check the pre-build step runs, repeated over the tree this job actually read.
           # Nothing in this job writes .github/workflows/, so a failure here means the checkout a
           # step ran against differs from the one the pre-build step read, which is worth failing
-          # rather than assuming. The check is a few seconds on four files.
+          # rather than assuming. The check is a few seconds on the five workflow files it reads.
           #
           # A step's `export` does not reach the next step, so this one probes for yaml again and
           # builds its own venv if needed, exactly as the pre-build step does.

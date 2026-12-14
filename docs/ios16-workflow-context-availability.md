@@ -70,6 +70,8 @@ GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及
 
 映射键上的表达式同样读取：GitHub 的 schema 允许 `env` 这类键写成表达式，转换器对 `pair.Key is ExpressionToken` 有专门分支。键上的表达式按父键的上下文集合判定，键名本身不进入路径，所以顶层 `env:` 下写成 `${{ runner.temp }}: value` 的一对会报成 `env` 不允许 `runner`。
 
+只有开头标记、没有引号外闭合 `}}` 的表达式落一条文件级 finding，与「YAML 解析失败」「非 UTF-8」同级，并点名文件与行号。GitHub 不会跳过它：`TemplateReader.ParseScalar` 走到末尾仍未找到闭合标记时直接报 `ExpressionNotClosed`，整份文件在加载阶段被拒绝，所以静默跳过就是放行一份永远不加载的工作流。这种表达式的正文不参与上下文判定，因为它没有 GitHub 会求值的内容。
+
 判定上下文名的规则是「十二个名字中的任意一个以完整标识符的形式出现」，左右两侧都要求前后不是标识符字符。所以 `secrets.X`、`matrix.os`、`runner['temp']`、`toJson(runner)`、`runner != null` 以及表达式末尾单独出现的 `runner` 都算点名了该上下文；`my_secrets.x` 这类更长的标识符、以及 `startsWith(` 这种函数名不算。
 
 名字比较不区分大小写，因为 GitHub 的表达式解析器把这些名字放在 `StringComparer.OrdinalIgnoreCase` 的字典里，Contexts 文档也写明 "The variable names are case insensitive"。`RUNNER.TEMP` 就是 `runner`，在 `jobs.<job_id>.env` 下同样会在加载阶段被拒绝，所以检查器把命中的名字先转成小写再与允许集合比较。
@@ -128,4 +130,4 @@ python3 scripts/test-check-workflow-context-availability.py
 
 行号是否落在表达式所在的那一行，用本机 `~/go/bin/actionlint`（`v1.7.12`，Go 源码编译）对照过一次：一份写了 run-name、顶层 concurrency、顶层 env、runs-on、`jobs.<job_id>.if`、timeout-minutes、name、`steps.if` 八处违规的合成工作流，actionlint 报 9 条 `[expression]`，检查器报出同样的 9 条，行号与上下文名逐条相同。这次对照是手工执行的一次核对，不是 CI 的一环；检查器本身不调用 actionlint，见第 4 节。
 
-`scripts/test-check-workflow-context-availability.py` 在本机跑完 86 项检查用时约 2 秒，最后一行 `all cases pass`。新增的用例把本节改掉的识别缺陷各自钉住两个方向：`RUNNER.TEMP` 被拒而 `GITHUB.REF` 通过；`toJson(runner)` 被拒而 `toJson(github)` 通过；裸 `if: runner != null` 被拒且计入受表管辖的计数，而 `if: github.ref == ...` 通过；引号字面量里的 `runner.temp` 不判为上下文，而同一行字面量之外的 `runner.os` 仍被拒；单引号字面量里的 `}}` 不结束表达式，而同一字面量里没有 `}}` 时照常通过；键上的表达式按父键判定，父键允许时通过；折行块里跨源码行的表达式报开始那一行。另有折行 `>` 块报真实行号、同一折行块里两处相同表达式各报自己那一行、非 UTF-8 文件落成 finding 而不是 traceback 三个用例。拿整套 86 项去跑改动前更早的检查器（`8f3ba43`），13 项失败，说明这些断言不是空转的；其中 `a bare if: github.ref == 'refs/heads/main' passes` 与 `a refused context outside the literal on the same line is still refused` 在旧检查器上恰好也给出正确结论。本轮五处修复对应的用例拿上一版 tip（`372c541`）的检查器跑，四项失败——字面量里的 `}}`、键上的表达式两例、跨行的表达式行号——第五项（字面量里 `}}` 之后没有点名任何被拒上下文则该通过）在旧检查器上本来就通过，它守的是不要修过头。
+`scripts/test-check-workflow-context-availability.py` 在本机跑完 88 项检查用时约 2 秒，最后一行 `all cases pass`。新增的用例把本节改掉的识别缺陷各自钉住两个方向：`RUNNER.TEMP` 被拒而 `GITHUB.REF` 通过；`toJson(runner)` 被拒而 `toJson(github)` 通过；裸 `if: runner != null` 被拒且计入受表管辖的计数，而 `if: github.ref == ...` 通过；引号字面量里的 `runner.temp` 不判为上下文，而同一行字面量之外的 `runner.os` 仍被拒；单引号字面量里的 `}}` 不结束表达式，而同一字面量里没有 `}}` 时照常通过；键上的表达式按父键判定，父键允许时通过；折行块里跨源码行的表达式报开始那一行；只有开头标记、没有引号外闭合 `}}` 的表达式在单独一棵树与真实 5 文件树上都落一条文件级 finding 并退出 1。另有折行 `>` 块报真实行号、同一折行块里两处相同表达式各报自己那一行、非 UTF-8 文件落成 finding 而不是 traceback 三个用例。拿整套 88 项去跑改动前更早的检查器（`8f3ba43`），15 项失败，说明这些断言不是空转的；其中 `a bare if: github.ref == 'refs/heads/main' passes` 与 `a refused context outside the literal on the same line is still refused` 在旧检查器上恰好也给出正确结论。本轮修复对应的用例拿最近两版 tip 的检查器跑：`372c541` 上六项失败，分别是字面量里的 `}}`、键上表达式两例、跨行的表达式行号、未闭合表达式的两例；`1a63b80` 上两项失败，即未闭合表达式的两例。另有一项（字面量里 `}}` 之后没有点名任何被拒上下文则该通过）在旧检查器上本来就通过，它守的是不要修过头。

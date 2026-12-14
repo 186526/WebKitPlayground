@@ -30,10 +30,12 @@ Names are matched without regard to case, because GitHub resolves them in a case
 dictionary: `RUNNER.TEMP` is refused where `runner` is. A quoted string literal is data, not a name,
 so it is blanked before the match and `contains(..., 'runner.temp')` passes.
 
-An expression is read where GitHub substitutes one: inside `${{ ... }}` anywhere in a scalar, and in
-the bare form `if:` and `continue-on-error:` accept. A `#` line of YAML is not a scalar and is never
-read, so a commented-out gate does not fail the run. A file that is not UTF-8, like one that does not
-parse, is a finding of its own rather than a traceback.
+An expression is read where GitHub substitutes one: inside `${{ ... }}` anywhere in a scalar, in a
+mapping key as well as a value, and in the bare form `if:` and `continue-on-error:` accept. A `#` line
+of YAML is not a scalar and is never read, so a commented-out gate does not fail the run. A file that
+is not UTF-8, like one that does not parse, is a finding of its own rather than a traceback; so is a
+`${{` with no closing `}}` outside a string literal, because GitHub refuses that file at load time
+instead of substituting anything.
 
 Two counts are printed and both must be non-zero for the run to pass: workflow files read, and
 expressions the table governs. A tree that lost its workflows, or a row set that stopped matching
@@ -223,17 +225,22 @@ def folded_source_line(text: str, ordinal: int, slice_text: str) -> int | None:
     return slice_text.count("\n", 0, matches[ordinal].start())
 
 
-def expression_spans(value: str) -> list[tuple[int, str]]:
-    """Every `${{ ... }}` in the scalar, as (offset of the expression, its text).
+def expression_spans(value: str) -> tuple[list[tuple[int, str]], list[int]]:
+    """Every `${{ ... }}` in the scalar, as (spans, offsets of unclosed openers).
 
-    The closing `}}` is the first one outside a single-quoted string, which is what GitHub's
-    TemplateReader does. A literal inside the expression may hold `}}` without ending it, so the
-    contexts written after such a literal are still read instead of being dropped with the tail.
-    An opening `${{` with no closing `}}` outside a literal has no decidable end, so it is skipped
-    rather than guessed at; a file where that is the only expression then reports zero governed
-    expressions and fails on that guard instead of passing over nothing.
+    A span is (offset of the expression body, its text). The closing `}}` is the first one outside
+    a single-quoted string, which is what GitHub's TemplateReader does: a literal inside the
+    expression may hold `}}` without ending it, so the contexts written after such a literal are
+    still read instead of being dropped with the tail.
+
+    An opening `${{` with no closing `}}` outside a literal is reported rather than skipped. GitHub
+    refuses the file instead of substituting anything - TemplateReader.ParseScalar raises
+    ExpressionNotClosed when it reaches the end without a closing token - so a checker that skipped
+    it would pass a workflow that never loads. Its body is not applied to any table row either,
+    because there is no body GitHub would evaluate.
     """
     spans: list[tuple[int, str]] = []
+    unclosed: list[int] = []
     start = value.find(EXPRESSION_OPEN)
     while start != -1:
         index = start + len(EXPRESSION_OPEN)
@@ -243,27 +250,36 @@ def expression_spans(value: str) -> list[tuple[int, str]]:
             if character == QUOTE:
                 in_string = not in_string
             elif not in_string and value.startswith("}}", index):
-                spans.append((start + len(EXPRESSION_OPEN), value[start + len(EXPRESSION_OPEN):index]))
+                spans.append((start + len(EXPRESSION_OPEN),
+                              value[start + len(EXPRESSION_OPEN):index]))
                 index += 2
                 break
             index += 1
         else:
+            unclosed.append(start + len(EXPRESSION_OPEN))
             break
         start = value.find(EXPRESSION_OPEN, index)
-    return spans
+    return spans, unclosed
 
 
-def expressions_in(node: yaml.ScalarNode, key: str, source: str) -> list[tuple[int, str]]:
-    """Return (line, expression text) for every span GitHub substitutes in this scalar.
+def expressions_in(node: yaml.ScalarNode, key: str, source: str) -> tuple[
+        list[tuple[int, str]], list[int]]:
+    """(line, expression text) for every span GitHub substitutes, and lines of unclosed openers.
 
     An `if:` or `continue-on-error:` value is an expression with or without the markers, so a value
     carrying none is read whole. A value that does carry them is read only through them, because
-    reading it both ways would report the same offending context twice.
+    reading it both ways would report the same offending context twice. A value holding an unclosed
+    opener is not read as a bare expression either: GitHub refuses the file, so judging the text as
+    a context would report a second finding for a statement it never evaluates.
     """
-    marked = [(offset, text) for offset, text in expression_spans(node.value)]
-    if key in BARE_KEYS and not marked:
+    spans, unclosed = expression_spans(node.value)
+    marked = [(offset, text) for offset, text in spans]
+    if key in BARE_KEYS and not marked and not unclosed:
         marked = [(0, node.value)]
-    return [(scalar_line(node, offset, text, source), text) for offset, text in marked]
+    lines = [(scalar_line(node, offset, text, source), text) for offset, text in marked]
+    unclosed_lines = [scalar_line(node, offset, node.value[offset:], source)
+                      for offset in unclosed]
+    return lines, unclosed_lines
 
 
 def mask_string_literals(text: str) -> str:
@@ -305,7 +321,8 @@ def check_workflow(path: Path, failures: list[str]) -> tuple[int, int, set[tuple
     A file that does not parse is a finding of its own: GitHub rejects it at load time for the same
     reason, and a checker that skipped it would report a pass over a file it never read. A file that
     is not UTF-8 is the same case one step earlier, and is reported the same way rather than raising
-    a traceback.
+    a traceback. So is an expression that opens and never closes, which `visit` files per scalar so
+    the finding keeps its line.
     """
     try:
         source = path.read_text(encoding="utf-8")
@@ -329,7 +346,13 @@ def check_workflow(path: Path, failures: list[str]) -> tuple[int, int, set[tuple
         nonlocal governed, mentions
         key = path_segments[-1] if path_segments else ""
         row = row_for(path_segments)
-        for line, text in expressions_in(node, key, source):
+        lines, unclosed_lines = expressions_in(node, key, source)
+        for line in unclosed_lines:
+            failures.append(
+                f"{path}:{line}: an expression opens with `${{{{` and never closes outside a "
+                f"string literal, so GitHub refuses this file at load time"
+            )
+        for line, text in lines:
             for match in CONTEXT_REFERENCE.finditer(mask_string_literals(text)):
                 mentions += 1
                 context = match.group(1).lower()

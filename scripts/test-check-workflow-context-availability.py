@@ -323,6 +323,38 @@ jobs:
     steps:
       - run: echo hi
 """, 0, "Result: PASS")
+
+    # An opener with no closing braces is a file GitHub refuses, not an expression to skip. The
+    # first case puts it alone so the finding is the only reason for the failure; the second puts it
+    # in the real tree, where the other files lift the governed count and the empty-tree guard can
+    # no longer stand in for the check.
+    exact_findings("an unclosed `${{` is a finding on its own",
+                   """name: w
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    env:
+      BAD: ${{ runner.temp
+    steps:
+      - run: echo hi
+""", 1, ("workflow.yml:7: an expression opens with `${{` and never closes outside a string "
+          "literal, so GitHub refuses this file at load time"))
+    with tempfile.TemporaryDirectory(prefix="context-availability-") as directory:
+        root = Path(directory)
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            (root / workflow.name).write_text(workflow.read_text(encoding="utf-8"),
+                                              encoding="utf-8")
+        (root / "alien.yml").write_text(
+            "name: alien\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+            "    env:\n      BAD: ${{ runner.temp\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8")
+        result = run(root)
+        combined = result.stdout + result.stderr
+        check("an unclosed `${{` fails inside the real tree instead of being lifted by its count",
+              result.returncode == 1 and "alien.yml:7: an expression opens with" in combined
+              and finding_count(result) == 1,
+              f"exit {result.returncode} with {finding_count(result)} finding(s)\n{combined}")
     exact_findings("top-level env refuses needs and matrix, one finding each",
                    """name: w
 on: push
