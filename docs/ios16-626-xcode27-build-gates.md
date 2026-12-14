@@ -159,11 +159,11 @@ command -v dpkg-deb
 
 这两处属于同一类：它们看起来是门禁，实际上不会拦任何东西。
 
-### 9.1 没有门禁把选中的 Xcode 与树声明的下界比较
+### 9.1 选中的 Xcode 与树声明的下界由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 比较
 
 626 树的 `Tools/Scripts/webkitdirs.pm:2430` 判断 `v$xcodeVersion lt v26.2`，命中时 `:2431-2435` 打印五行提示，`checkRequiredSystemConfig` 在 `:2438` 直接返回，既没有 `die` 也没有非零退出。`Tools/Scripts/build-webkit:53` 调用它之后继续往下走。
 
-工作流 `xcode` 输入的缺省值是 `Xcode_16.4`（`.github/workflows/build-webkit.yml:29-32`），所以一次不带 `xcode` 输入的手动触发会静默选中一个被树判为过旧的工具链。`Select Xcode`（`:102-107`）只装配这一个值，不读树的 `webkitdirs.pm`，也不比较版本。整套工作流里没有第二步在 Build 之前把这两侧对上。
+工作流 `xcode` 输入的缺省值是 `Xcode_16.4`（`.github/workflows/build-webkit.yml:29-32`），所以一次不带 `xcode` 输入的手动触发会静默选中一个被树判为过旧的工具链。`Select Xcode`（`:102-107`）只装配这一个值，不读树的 `webkitdirs.pm`，也不比较版本。补上这一环的是 `Refuse a dispatch whose Xcode is older than the fetched tree requires`（`:428`）：它排在 `Fetch WebKit source` 之后、`Refuse a build whose Swift driver rejects a flag the tree sets` 之前，用 `scripts/check-xcode-meets-tree-floor.sh` 读出选中工具的 `xcodebuild -version`，再按 `Tools/Scripts/webkitdirs.pm` 里 `v$xcodeVersion` 与树声明的下界逐段比较，低于下界时以退出码 1 拦下这次触发。
 
 后果是失败点被推到 Build 内部。两次实测都在 2026-12-14T20:34 触发，调用方提交 `ab664488`：
 
@@ -213,7 +213,7 @@ command -v dpkg-deb
 | `Assert iOS 16.1 deployment gates` | `:3776-3785` | 读构建产物的 minos 与架构 | 未验证 |
 | 打包与验证尾部 | `:3904-4057` | llvm-objdump 的选项兼容性 | 未验证，见第 7 节 |
 
-另有两个构造不随工具链变化、也不构成风险，因为它们永远不会触发：Xcode 版本下界没有门禁执行，`Inspect build output` 的 LinkFileList 一半匹配不到，见第 9 节。
+另一个构造不随工具链变化、也不构成风险，因为它永远不会触发：`Inspect build output` 的 LinkFileList 一半匹配不到，见第 9.2 节。选中的 Xcode 与树声明的下界已由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 在 Build 之前比较，见第 9.1 节。
 
 ## 11. 尚未证实的门禁，以及各自的证明方式
 

@@ -32,8 +32,14 @@ passed in:
   26.2, asked with 26.10. A string sort answers `26.10 < 26.2` and would refuse a toolchain the tree
   accepts, because Perl's `v26.10 lt v26.2` is false. The case requires exit 0. `case_dotted_compare_reverse`
   pins the other direction on the same shape, 26.9 against a 26.10 floor, which a string sort would
-  accept and the tree would refuse: it requires exit 1. `case_padded_components` requires 26.2 to
-  equal a fixture floor of 26.2.0, since the comparison pads the shorter side with zeros.
+  accept and the tree would refuse: it requires exit 1.
+
+  `case_trailing_zero_is_lower` and `case_trailing_zero_floor_is_met` pin the pair that separates this
+  gate from a zero-padding compare, measured with the repository's own Perl: `v26.2 lt v26.2.0` is
+  true and `v26.2.0 lt v26.2` is false. So 26.2 against a floor of 26.2.0 must refuse (exit 1), and
+  26.2.0 against a floor of 26.2 must pass (exit 0). A compare that padded the shorter side with
+  zeros would answer the first pair equal and let through a toolchain the tree refuses, so reverting
+  the tie-break to padding fails `case_trailing_zero_is_lower`.
 
   `case_osx_floor_is_not_the_xcode_floor` holds a file carrying only the OS X sentence the 626 tree
   prints six lines above the Xcode one ("OS X Yosemite v10.10.5 or later is required to build
@@ -229,12 +235,22 @@ def case_dotted_compare_reverse() -> None:
           ("::error::", "26.9", "26.10"), absent=("OK:", "SKIP:"))
 
 
-def case_padded_components() -> None:
+def case_trailing_zero_is_lower() -> None:
+    """Perl: v26.2 lt v26.2.0 is true, so the gate must refuse 26.2 against a 26.2.0 floor."""
     with tempfile.TemporaryDirectory(prefix="xcode-floor-test-") as directory:
         worktree = make_worktree(Path(directory), floor_sentence("26.2.0"))
         result = run(worktree, "--xcode-version", "26.2")
-    check("26.2 equals a 26.2.0 floor", result, 0,
-          ("OK:", "26.2"), absent=("::error::", "SKIP:"))
+    check("26.2 is below a 26.2.0 floor, as Perl's v-string compare says", result, 1,
+          ("::error::", "26.2", "26.2.0"), absent=("OK:", "SKIP:"))
+
+
+def case_trailing_zero_floor_is_met() -> None:
+    """The other direction: v26.2.0 lt v26.2 is false, so 26.2.0 meets a 26.2 floor."""
+    with tempfile.TemporaryDirectory(prefix="xcode-floor-test-") as directory:
+        worktree = make_worktree(Path(directory), WEBKITDIRS_626)
+        result = run(worktree, "--xcode-version", "26.2.0")
+    check("26.2.0 meets a 26.2 floor", result, 0,
+          ("OK:", "26.2.0", "26.2"), absent=("::error::", "SKIP:"))
 
 
 def case_osx_floor_is_not_the_xcode_floor() -> None:
@@ -334,7 +350,8 @@ def main() -> int:
     case_no_floor()
     case_dotted_compare()
     case_dotted_compare_reverse()
-    case_padded_components()
+    case_trailing_zero_is_lower()
+    case_trailing_zero_floor_is_met()
     case_osx_floor_is_not_the_xcode_floor()
     case_floor_is_read_not_hardcoded()
     case_no_webkitdirs()

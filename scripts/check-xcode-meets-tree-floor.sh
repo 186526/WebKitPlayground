@@ -41,11 +41,11 @@
 # the toolchain on PATH after Select Xcode, which is the one the build then runs under.
 # --xcode-version substitutes a value so a suite can test this without an Xcode install.
 #
-# The comparison is the tree's own: Perl's `v$xcodeVersion lt v26.2` compares
-# dot-separated components as numbers, so 26.10 sorts above 26.2. A string sort answers
-# that pair backwards, which is why this script compares component by component and pads
-# the shorter side with zeros, the same way `version_gt` in
-# scripts/check-ios-deployment-gates.sh does.
+# The comparison is the tree's own: Perl's `v$xcodeVersion lt v26.2` at
+# Tools/Scripts/webkitdirs.pm:2430 compares dot-separated components as numbers, so 26.10
+# sorts above 26.2, and when every shared component is equal the longer version is the
+# greater, so 26.2 is below 26.2.0. A string sort answers the first pair backwards and
+# zero-padding answers the second pair equal; both directions are pinned by the suite.
 #
 # Usage:
 #   scripts/check-xcode-meets-tree-floor.sh --worktree <WebKit checkout>
@@ -160,20 +160,30 @@ if [ -z "$xcode_version" ]; then
 fi
 
 # One outcome per call: -1 when $1 is older, 0 when the two are equal, 1 when newer.
-# Components are read as numbers, so 26.10 is above 26.2; the shorter side is padded with
-# zeros, so 26.2 equals 26.2.0.
+# This is Perl's `v$selected lt v$floor` rule, which is what the tree itself evaluates at
+# Tools/Scripts/webkitdirs.pm:2430. Perl compares v-strings component by component, as
+# numbers, and when every shared component is equal the longer one is the greater:
+#
+#   v26.10 lt v26.2   is false    v26.9 lt v26.10   is true
+#   v26.2  lt v26.2.0 is true     v26.2.0 lt v26.2  is false
+#
+# So 26.10 is above 26.2, and 26.2 is BELOW 26.2.0. Padding the shorter side with zeros
+# would answer that last pair equal and let through a toolchain the tree refuses, which
+# is the wrong direction for a gate that guards the tree, so the length is the tie-break
+# rather than padding.
 compare_versions() {
     awk -v a="$1" -v b="$2" 'BEGIN {
         na = split(a, av, ".")
         nb = split(b, bv, ".")
-        n = (na > nb) ? na : nb
+        n = (na < nb) ? na : nb
         for (i = 1; i <= n; i++) {
-            x = (i <= na) ? av[i] + 0 : 0
-            y = (i <= nb) ? bv[i] + 0 : 0
+            x = av[i] + 0
+            y = bv[i] + 0
             if (x > y) { print 1; exit }
             if (x < y) { print -1; exit }
         }
-        print 0
+        if (na == nb) { print 0; exit }
+        print (na < nb) ? -1 : 1
     }'
 }
 

@@ -368,8 +368,8 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   Xcode `Select Xcode` has just selected. The floor is the `<version>` in that file's `Xcode <version>
   or later is required to build WebKit.` sentence, read at run time rather than written in the script:
   the 626 tree states `26.2`, and a tag that states a different number or none is answered by the same
-  reading. The comparison is component by component, as the tree's own `v$xcodeVersion lt v26.2` is,
-  so `26.10` is above `26.2`. A tree whose file is absent or states no such sentence prints `SKIP`. A
+  reading. The comparison is the tree's own: `26.10` is above `26.2`, and the longer version is greater
+  when shared parts tie, so `26.2` is below `26.2.0`; a tree with no such sentence prints `SKIP`. A
   refusal names both versions and exits 1. It sits immediately after `Fetch WebKit source`, beside the
   Swift driver gate, because that is the first point where the fetched tree and the selected toolchain
   both exist; `Select Xcode` has already run, so a mismatch fails in about a second instead of costing
