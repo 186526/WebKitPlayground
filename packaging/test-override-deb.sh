@@ -27,6 +27,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# 下面第一个动作就是 rm -rf "$SIM_ROOT"，所以 SIM_ROOT 的合法性必须先于任何
+# 文件操作确认。判据放在同目录的 sim-root-guard.sh，只要 source 就能单独测试。
+# shellcheck source=packaging/sim-root-guard.sh
+. "$HERE/sim-root-guard.sh"
+require_safe_sim_root "$SIM_ROOT" || exit 1
+
 [ -f "$DEB" ] || { echo "缺包：$DEB" >&2; exit 1; }
 DEB=$(cd "$(dirname "$DEB")" && pwd)/$(basename "$DEB")
 command -v dpkg >/dev/null || { echo "缺 dpkg" >&2; exit 1; }

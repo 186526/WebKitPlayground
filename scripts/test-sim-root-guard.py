@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Regression tests for the isolated-root guard packaging/test-override-deb.sh sources.
+
+The defect these cases pin is the first destructive line of that suite: `rm -rf "$SIM_ROOT"`.
+SIM_ROOT is an environment variable, so `SIM_ROOT=/ bash packaging/test-override-deb.sh` used to
+delete the host's root and `mkdir //root` before dpkg was ever called.  CI never sets SIM_ROOT, so
+the default `.tmp/override-sim` was the only value exercised and nothing noticed.
+
+The guard lives in packaging/sim-root-guard.sh, sourced rather than executed, and uses bash builtins
+only.  That is what lets these cases run it with no dpkg, no unshare, no deb and no root: each case
+starts a plain `bash` under the same `set -euo pipefail` the suite runs with, sources the helper and
+calls `require_safe_sim_root`.
+
+The cases:
+
+  `case_refusals` requires exit 1 and a message naming the rejected value for the empty string, a
+  relative path, `.` and `..`, `/`, `//`, `/tmp/..` (root after normalisation), a single-component
+  path, this checkout's root, the repository root spelled through `..`, and $HOME.  A refusal has to
+  carry the value the caller typed, or an operator reading the log cannot tell which export was
+  wrong.
+
+  `case_acceptances` requires exit 0 and empty stderr for the suite's own default
+  (`<packaging>/../../.tmp/override-sim`), for `/tmp/<name>/sim`, and for the same path typed with a
+  trailing slash or an inner `..`.  These are the values the suite must keep working with.
+
+  `case_home_is_the_shell_home` sets HOME to a scratch directory and moves the refusal with it: the
+  scratch home must be refused, and a sibling directory of it must not be.  Without this the $HOME
+  case above would pass even if the helper compared against a constant.
+
+  `case_suite_wiring` reads packaging/test-override-deb.sh and requires the source of the helper and
+  the `require_safe_sim_root "$SIM_ROOT"` call to sit before the first `rm -rf "$SIM_ROOT"`.  The
+  behavioural cases above cannot see that ordering, and a guard that runs after the delete guards
+  nothing.
+
+  `case_suite_benign_run` runs the real suite with a safe SIM_ROOT and a deb path that does not
+  exist.  It must reach the missing-deb message and exit 1 without printing the guard's refusal, so
+  a helper that rejects everything fails here.  The case is skipped where unshare or dpkg is
+  missing: below root the suite re-execs itself under `unshare -r -m`, and the deb check follows
+  dpkg.  It is never run against an unsafe value.
+
+Usage: python3 scripts/test-sim-root-guard.py
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+GUARD = REPO / "packaging" / "sim-root-guard.sh"
+SUITE = REPO / "packaging" / "test-override-deb.sh"
+DEFAULT_SIM_ROOT = REPO / "packaging" / ".." / ".." / ".tmp" / "override-sim"
+
+# Runs under the suite's own shell options, through the same `|| exit 1` wiring the suite uses, so a
+# helper that only works without `set -euo pipefail` fails here instead of in CI.
+HARNESS = r'''
+set -euo pipefail
+. "$1"
+require_safe_sim_root "$2" || exit 1
+'''
+
+failures: list[str] = []
+
+
+def check(label: str, condition: bool, detail: str) -> None:
+    if condition:
+        print(f"PASS {label}")
+        return
+    failures.append(f"{label}: {detail}")
+
+
+def run_guard(value: str, home: str | None = None) -> subprocess.CompletedProcess[str]:
+    environment = dict(os.environ)
+    if home is not None:
+        environment["HOME"] = home
+    return subprocess.run(
+        ["bash", "-c", HARNESS, "guard", str(GUARD), value],
+        capture_output=True, text=True, env=environment, timeout=30,
+    )
+
+
+def expect_refused(value: str, reason: str) -> None:
+    label = f"SIM_ROOT={reason} is refused with the value in the message"
+    result = run_guard(value)
+    if result.returncode != 1:
+        check(label, False, f"exit {result.returncode}, expected 1\n{result.stdout}{result.stderr}")
+        return
+    problems = []
+    if f"SIM_ROOT='{value}'" not in result.stderr:
+        problems.append(f"stderr does not name the value: {result.stderr!r}")
+    if "拒绝" not in result.stderr:
+        problems.append(f"stderr is not the guard's refusal: {result.stderr!r}")
+    check(label, not problems, "\n" .join(problems))
+
+
+def expect_accepted(value: str, reason: str) -> None:
+    label = f"{reason} is accepted"
+    result = run_guard(value)
+    if result.returncode != 0:
+        check(label, False,
+              f"exit {result.returncode} for {value!r}, expected 0\n{result.stdout}{result.stderr}")
+        return
+    check(label, result.stderr == "", f"{value!r} was accepted but wrote to stderr: {result.stderr!r}")
+
+
+def case_refusals() -> None:
+    expect_refused("", "the empty string")
+    expect_refused(".", "a relative dot")
+    expect_refused("..", "a relative double dot")
+    expect_refused("relative/sim", "a relative path")
+    expect_refused("/", "the root directory")
+    expect_refused("//", "the root directory spelled with two slashes")
+    expect_refused("/tmp/..", "a path that normalises to the root directory")
+    expect_refused("/tmp", "a single-component path")
+    expect_refused(str(REPO), "this checkout's root")
+    expect_refused(str(REPO / ".."), "the repository root spelled through ..")
+    home = os.environ.get("HOME", "")
+    if home:
+        expect_refused(home, "$HOME")
+    else:
+        print("SKIP $HOME is refused (HOME is unset in this environment)")
+
+
+def case_acceptances() -> None:
+    expect_accepted(str(DEFAULT_SIM_ROOT), "the suite's default .tmp/override-sim")
+    expect_accepted("/tmp/sim-root-guard/sim", "/tmp/<name>/sim")
+    expect_accepted(str(DEFAULT_SIM_ROOT) + "/", "the default path with a trailing slash")
+    expect_accepted(str(REPO / ".tmp" / ".." / ".tmp" / "override-sim"),
+                    "the default path with an inner ..")
+
+
+def case_home_is_the_shell_home() -> None:
+    label = "the $HOME refusal follows HOME instead of a constant"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-home-") as work:
+        root = Path(work)
+        scratch_home = root / "scratch-home"
+        scratch_home.mkdir()
+        sibling = root / "sibling" / "sim"
+        refused = run_guard(str(scratch_home), home=str(scratch_home))
+        accepted = run_guard(str(sibling), home=str(scratch_home))
+        problems = []
+        if refused.returncode != 1:
+            problems.append(f"the scratch home exited {refused.returncode}, expected 1: "
+                            f"{refused.stdout}{refused.stderr}")
+        elif str(scratch_home) not in refused.stderr:
+            problems.append(f"the refusal does not name the scratch home: {refused.stderr!r}")
+        if accepted.returncode != 0:
+            problems.append(f"a sibling of HOME exited {accepted.returncode}, expected 0: "
+                            f"{accepted.stdout}{accepted.stderr}")
+        check(label, not problems, "\n".join(problems))
+
+
+def statement_line(text: str, fragment: str) -> int:
+    """Line number of the first non-comment line holding fragment, or -1.
+
+    The suite's own comments mention `rm -rf "$SIM_ROOT"`, so a plain substring search would
+    compare against prose.  Comments are the lines whose first non-blank character is `#`.
+    """
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        if fragment in line:
+            return number
+    return -1
+
+
+def case_suite_wiring() -> None:
+    label = "the suite sources the guard and calls it before its first rm -rf of SIM_ROOT"
+    text = SUITE.read_text(encoding="utf-8")
+    source_at = statement_line(text, '. "$HERE/sim-root-guard.sh"')
+    call_at = statement_line(text, 'require_safe_sim_root "$SIM_ROOT"')
+    delete_at = statement_line(text, 'rm -rf "$SIM_ROOT"')
+    problems = []
+    if source_at < 0:
+        problems.append('the suite does not source "$HERE/sim-root-guard.sh"')
+    if call_at < 0:
+        problems.append('the suite does not call require_safe_sim_root "$SIM_ROOT"')
+    if delete_at < 0:
+        problems.append('the line rm -rf "$SIM_ROOT" is gone, so this case no longer guards it')
+    if not problems:
+        if not source_at < call_at < delete_at:
+            problems.append(
+                f"ordering is source on line {source_at}, call on line {call_at}, "
+                f"rm -rf on line {delete_at}")
+    check(label, not problems, "\n".join(problems))
+
+
+def case_suite_benign_run() -> None:
+    label = "the suite still runs past the guard when SIM_ROOT is safe"
+    if shutil.which("unshare") is None or shutil.which("dpkg") is None:
+        print(f"SKIP {label} (no unshare or dpkg on PATH; this case runs the real suite)")
+        return
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-run-") as work:
+        sim_root = Path(work) / "sim"
+        missing_deb = Path(work) / "absent.deb"
+        environment = dict(os.environ, SIM_ROOT=str(sim_root))
+        result = subprocess.run(
+            ["bash", str(SUITE), "--deb", str(missing_deb)],
+            capture_output=True, text=True, env=environment, timeout=120,
+        )
+        combined = result.stdout + result.stderr
+        problems = []
+        if result.returncode != 1:
+            problems.append(f"exit {result.returncode}, expected 1\n{combined}")
+        if "拒绝" in combined:
+            problems.append(f"the safe SIM_ROOT was refused\n{combined}")
+        if "缺包" not in combined:
+            problems.append(f"the run did not reach the missing-deb message\n{combined}")
+        if sim_root.exists():
+            problems.append(f"the run created {sim_root} before rejecting the missing deb")
+        check(label, not problems, "\n".join(problems))
+
+
+def main() -> int:
+    case_refusals()
+    case_acceptances()
+    case_home_is_the_shell_home()
+    case_suite_wiring()
+    case_suite_benign_run()
+
+    if failures:
+        print(f"\n{len(failures)} failure(s):", file=sys.stderr)
+        for failure in failures:
+            print(f"- {failure}", file=sys.stderr)
+        return 1
+    print("\nall cases pass")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
