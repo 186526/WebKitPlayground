@@ -14,7 +14,10 @@ if [ "$(id -u)" -ne 0 ]; then
   exec unshare -r -m bash "$0" "$@"
 fi
 
-HERE=$(cd "$(dirname "$0")" && pwd)
+# 物理路径，不保留调用方拼写里的符号链接：默认 SIM_ROOT 由 HERE 拼出来，
+# 检出目录本身经链接拼写时（macOS 的 /tmp、CI 里的临时目录都这样），默认值里会
+# 带一个链接之后的 `..`，判据按设计拒绝它，套件跑不起来。
+HERE=$(cd "$(dirname "$0")" && pwd -P)
 PKG=net.sunoaki.webkit-override
 VERSION=$(sed -n 's/^Version: //p' "$HERE/override/DEBIAN/control")
 DEB=${DEB:-$HERE/../../artifacts/${PKG}_${VERSION}_iphoneos-arm64.deb}
@@ -26,6 +29,12 @@ while [ $# -gt 0 ]; do
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
+
+# 下面第一个动作就是 rm -rf "$SIM_ROOT"，所以 SIM_ROOT 的合法性必须先于任何
+# 文件操作确认。判据放在同目录的 sim-root-guard.sh，只要 source 就能单独测试。
+# shellcheck source=packaging/sim-root-guard.sh
+. "$HERE/sim-root-guard.sh"
+require_safe_sim_root "$SIM_ROOT" || exit 1
 
 [ -f "$DEB" ] || { echo "缺包：$DEB" >&2; exit 1; }
 DEB=$(cd "$(dirname "$DEB")" && pwd)/$(basename "$DEB")

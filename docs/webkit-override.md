@@ -154,7 +154,8 @@ sudo launchctl print system | sed -n '/environment = {/,/}/p'
 | 文件 | 作用 |
 | --- | --- |
 | `packaging/build-override-deb.sh` | 十步构建，含符号链接、语法、断言、路径集合、`Depends` 与脱敏检查（覆盖 `packaging/`、`pages/`、`scripts/`、`docs/` 四个树，见 [`scan-secrets-gate.md`](scan-secrets-gate.md)） |
-| `packaging/test-override-deb.sh` | 隔离根里的入口 × action 回归，八个案例（0、1、2、3、3b、4、5、6）；`.github/workflows/override-deb-test.yml` 在 `ubuntu-latest` 上随每次推送到 `main` 先出包再跑它，非零退出码让任务失败，它不需要 macOS 与设备 |
+| `packaging/test-override-deb.sh` | 隔离根里的入口 × action 回归，八个案例（0、1、2、3、3b、4、5、6），删掉 `SIM_ROOT` 之前先用 `packaging/sim-root-guard.sh` 拒绝 `/`、`//`、`$HOME`、仓库根这类取值；`HERE` 取 `pwd -P`，所以检出目录经符号链接拼写时默认 `SIM_ROOT` 仍能跑；`.github/workflows/override-deb-test.yml` 在 `ubuntu-latest` 上随每次推送到 `main` 先出包再跑它，非零退出码让任务失败，它不需要 macOS 与设备 |
+| `packaging/sim-root-guard.sh` | 被套件 source 的 `SIM_ROOT` 判据，只用 bash 内建：拒绝空值、相对路径、本身是符号链接的取值（含 `/lib/` 这种带尾斜杠的写法，`rm -rf` 会顺着它清空链接目标）、`..` 落在符号链接之后的取值（`/lib/../lib` 经 `lib -> usr/lib` 清空 `/usr/lib`，字面折叠却读成 `/lib`）、规范化后是根目录的路径、单层目录、仓库根与 `$HOME`，`scripts/test-sim-root-guard.py` 逐项钉住接受与拒绝两侧 |
 | `packaging/override/payload/usr/libexec/sunoaki/override_merge.py` | 规则唯一实现：默认值、生效名单、写 `basebin`、写 Polyfills 键 |
 | `packaging/override/payload/usr/libexec/sunoaki/app_scanner.py` | 应用扫描，运行中进程与静态枚举两路 |
 | `packaging/shim/` | `BrowserEngineCore` 空实现，源码与设备侧构建脚本 |

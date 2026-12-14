@@ -174,7 +174,7 @@ reads that name from `SymlinkedHeaders.xcfilelist` and adds a same-named symlink
 
 ```bash
 bash packaging/build-override-deb.sh
-bash packaging/test-override-deb.sh    # cases 0, 1, 2, 3, 3b, 4, 5, 6 in an isolated root; must end "失败 0 项"
+bash packaging/test-override-deb.sh    # cases 0, 1, 2, 3, 3b, 4, 5, 6 in an isolated root, after refusing a SIM_ROOT that would delete the host; must end "失败 0 项"
 scp artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb mobile@<device>:/tmp/
 ssh mobile@<device> 'sudo dpkg -i /tmp/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb'
 ```
