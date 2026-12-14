@@ -119,4 +119,4 @@ node scripts/test-matcher.mjs              # 85 项 ok，结尾「全部通过�
 
 三套在 node 24.15.0 上依次运行，退出码都是 0，`test-matcher.mjs` 用时约 0.06 秒。
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，共 60 个步骤，其中 54 个带 `run:` 块。这个步骤只加了一行 `node scripts/test-matcher.mjs`，步骤数与带 `run:` 的步骤数都没有变。没有触发真实的 GitHub Actions 运行，所以「镜像上 `actions/setup-node` 取到 24.22.3」这一步是按镜像清单推断的：`macos-15` 镜像 `20261130.0572.1` 的 `Cached Tools` 一节列出 Node 22.23.5 与 24.22.3，24.22.3 因此不需要联网下载。若镜像清单更新后不再列这个版本，`actions/setup-node` 会改为下载；那时应把 `node-version` 改成清单里仍有的 24.x，而不是退回 22.x。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，每个 `run:` 块都通过 `bash -n`。这个步骤只加了一行 `node scripts/test-matcher.mjs`，既没有增加也没有减少 `run:` 块，而步骤总数本文不记录，因为它随每次改动变化。没有触发真实的 GitHub Actions 运行，所以「镜像上 `actions/setup-node` 取到 24.22.3」这一步是按镜像清单推断的：`macos-15` 镜像 `20261130.0572.1` 的 `Cached Tools` 一节列出 Node 22.23.5 与 24.22.3，24.22.3 因此不需要联网下载。若镜像清单更新后不再列这个版本，`actions/setup-node` 会改为下载；那时应把 `node-version` 改成清单里仍有的 24.x，而不是退回 22.x。

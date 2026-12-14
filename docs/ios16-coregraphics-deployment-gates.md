@@ -391,13 +391,13 @@ rc=3
 
 两条负测：向已打补丁的 WebCore 文件追加第二个带门的同名块，脚本报 `appears 2 times`；在保留 `requires-os` 的新块里再加一行 `requires = ["ENABLE_FOO"]`，脚本报 `the audit reads ENABLE_* from GCC_PREPROCESSOR_DEFINITIONS only`。
 
-## 10. 应用顺序与三个补丁在全部补丁中的位置
+## 10. 应用顺序与三个补丁在补丁目录里的位置
 
-`ls patches/*.patch` 排序后，两个宏补丁在第 9、15 位，imageio 补丁在第 18 位，split 补丁在第 29 位，白名单补丁在第 30 位。
+`ls patches/*.patch` 排序后，两个宏补丁在第 9、15 位，imageio 补丁在第 18 位，split 补丁与白名单补丁在它们之后（当时是第 29 与第 30 位）。
 
-按排序把全部 62 个补丁套在一棵 626 导出树上（HEAD `2c78fb2b07` 的 `Source/`，只取这些补丁触及的 99 个文件，`git apply --unidiff-zero`），57 个应用成功，5 个失败。其中两个是 worktree dump：`webkit_iOS_16.3.1-worktree-20260412-004539.patch` 停在 `Source/JavaScriptCore/Sources.txt:63`，`webkit_iOS_16.4.1-worktree-20260411-143740.patch` 停在 `:64`；这两个按设计就该跳过，工作流的 `webkit_iOS_16.*)` 臂不把它们视为失败。剩下三个里，`ios16-ipc-message-number-translation.patch` 是 18.3.1 树的版本，在 626 树上单独应用就停在 `Source/WebKit/Platform/IPC/Connection.cpp:30`，`ios16-xpc-bootstrap-compat.patch` 停在 `Source/WebKit/Shared/AuxiliaryProcess.h:213`；这两个补丁要改的既有文件在 626 里全都在（translation 的头文件由补丁自己新建），失败来自上下文不匹配。`ios18-public-sdk-text-extraction-availability.patch` 是唯一缺文件的，`Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 里不存在。这三个也都由工作流按各自的前置条件跳过，它们的前置条件在 626 上不成立。
+当时的 `patches/` 里共 62 个补丁（commit `4774fff`），按排序全部套在一棵 626 导出树上（HEAD `2c78fb2b07` 的 `Source/`，只取这些补丁触及的 99 个文件，`git apply --unidiff-zero`），57 个应用成功，5 个失败。其中两个是 worktree dump：`webkit_iOS_16.3.1-worktree-20260412-004539.patch` 停在 `Source/JavaScriptCore/Sources.txt:63`，`webkit_iOS_16.4.1-worktree-20260411-143740.patch` 停在 `:64`；这两个按设计就该跳过，工作流的 `webkit_iOS_16.*)` 臂不把它们视为失败。剩下三个里，`ios16-ipc-message-number-translation.patch` 是 18.3.1 树的版本，在 626 树上单独应用就停在 `Source/WebKit/Platform/IPC/Connection.cpp:30`，`ios16-xpc-bootstrap-compat.patch` 停在 `Source/WebKit/Shared/AuxiliaryProcess.h:213`；这两个补丁要改的既有文件在 626 里全都在（translation 的头文件由补丁自己新建），失败来自上下文不匹配。`ios18-public-sdk-text-extraction-availability.patch` 是唯一缺文件的，`Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 里不存在。这三个也都由工作流按各自的前置条件跳过，它们的前置条件在 626 上不成立。
 
-去掉本轮三个补丁重跑同一棵合成树，应用成功 54 个，失败的仍是同样五个，所以这五个与本轮改动无关。本轮改动直接改变的是第 30 位的白名单补丁：改写前它在 imageio 落地之后停在 `Source/WebKit/Configurations/AllowedSPI-legacy.toml:740`，改写后 `rc=0`。
+去掉本轮三个补丁重跑同一棵合成树，应用成功 54 个，失败的仍是同样五个，所以这五个与本轮改动无关。本轮改动直接改变的是那批补丁里的白名单补丁：改写前它在 imageio 落地之后停在 `Source/WebKit/Configurations/AllowedSPI-legacy.toml:740`，改写后 `rc=0`。
 
 ## 11. 工作流里的注册
 
