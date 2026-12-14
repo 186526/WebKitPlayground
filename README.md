@@ -296,13 +296,20 @@ anything else `macos-15`. No image carries every bundle: `macos-15` has Xcode 16
 `xcode-27` has 27.0–27.2 and nothing older. A bundle the image lacks fails at `Select Xcode`. The job
 ceiling is 360 minutes; `WK_BUILD_DEPLOYMENT_TARGET` is `16.1` and `WK_BUILD_ARCH` is `arm64e`.
 
-`xcode` also has to be new enough for the tree's own Swift flags. `Configurations/CommonBase.xcconfig`
-in the 626 tree puts `-strict-memory-safety` into every Swift compile, the Swift 6.1 driver in Xcode
-16.4 cannot parse that flag, and run 49386402332 spent 44m32s in `Build` before JavaScriptCore failed
-on it. `Refuse a build whose Swift driver rejects a flag the tree sets` reads the flags out of the
-fetched tree and asks the selected driver about each one, so that mismatch now fails in about a
-minute. The 626 tree asks for Xcode 26.2 or later in its `Tools/Scripts/webkitdirs.pm` and builds on
-`Xcode_27.2`; the 18.3.1 tag sets no such flag and the step prints `SKIP`.
+`xcode` also has to meet the tree. Two properties of the 626 tree are decided by the selected
+toolchain. `Configurations/CommonBase.xcconfig` there puts `-strict-memory-safety` into every Swift
+compile, the Swift 6.1 driver in Xcode 16.4 cannot parse that flag, and run 49386402332 spent 44m32s
+in `Build` before JavaScriptCore failed on it; `Refuse a build whose Swift driver rejects a flag the
+tree sets` reads the flags out of the fetched tree and asks the selected driver about each one, so
+that mismatch now fails in about a minute. `Tools/Scripts/webkitdirs.pm` there prints `Xcode 26.2 or
+later is required to build WebKit.` and then returns, so the tree never stops the build itself and the
+default `Xcode_16.4` reaches `Build`; `Refuse a dispatch whose Xcode is older than the fetched tree
+requires` reads that sentence out of the fetched tree, reads the selected version from `xcodebuild
+-version`, and stops the run when the selected one is older. 626 builds on `Xcode_27.2`. Neither gate
+carries a version of its own: the driver gate reads the flags out of the tree, and the floor gate reads
+the sentence, so a later tag that raises either is answered by the same reading. The 18.3.1 tag sets
+no such Swift flag, so the driver gate prints `SKIP` there, and it states `7.0`, so the floor gate
+passes on `Xcode_16.4`.
 
 For the 626 tree the source is the commit and `webkit_ref` stays out of the payload:
 
@@ -355,6 +362,18 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `basebin.tar`. The packaging suites still read byte counts and digests with the GNU `stat -c %s`
   and `sha256sum` that `packaging/build-override-deb.sh` and its two suites call, so the step installs
   `dpkg` and Homebrew `coreutils` ahead of the BSD tools on `PATH`, plus the Xcode `llvm-nm`.
+- `Refuse a dispatch whose Xcode is older than the fetched tree requires` — runs
+  `scripts/check-xcode-meets-tree-floor.sh`, which reads the toolchain floor out of the fetched tree's
+  `Tools/Scripts/webkitdirs.pm` and compares it with the version `xcodebuild -version` reports for the
+  Xcode `Select Xcode` has just selected. The floor is the `<version>` in that file's `Xcode <version>
+  or later is required to build WebKit.` sentence, read at run time rather than written in the script:
+  the 626 tree states `26.2`, and a tag that states a different number or none is answered by the same
+  reading. The comparison is component by component, as the tree's own `v$xcodeVersion lt v26.2` is,
+  so `26.10` is above `26.2`. A tree whose file is absent or states no such sentence prints `SKIP`. A
+  refusal names both versions and exits 1. It sits immediately after `Fetch WebKit source`, beside the
+  Swift driver gate, because that is the first point where the fetched tree and the selected toolchain
+  both exist; `Select Xcode` has already run, so a mismatch fails in about a second instead of costing
+  the 44m32s that run 49386402332 spent in `Build` before JavaScriptCore reported the symptom.
 - `Refuse a build whose Swift driver rejects a flag the tree sets` — runs
   `scripts/check-swift-driver-accepts-tree-flags.sh`, which reads `WK_SWIFT_MEMORY_SAFETY_FLAGS` out
   of the fetched tree's `Configurations/CommonBase.xcconfig` and asks the selected Xcode's `swiftc`
@@ -560,7 +579,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 54 records, grouped by what they answer.
+`docs/` holds 55 records, grouped by what they answer.
 
 Using and installing the override (6):
 
@@ -636,7 +655,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (22):
+Building (23):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -716,6 +735,10 @@ Building (22):
   availability errors run 49226264239 stopped the `Build` step on, the two feature macros that own
   the three Swift files raising them, why `@available` cannot fix either, and how
   `GCC_PREPROCESSOR_DEFINITIONS` reaches the Swift frontend through the platform-args `.resp`.
+- [`ios16-626-xcode27-build-gates.md`](docs/ios16-626-xcode27-build-gates.md) — which gates can stop
+  a 626 build on `Xcode_27.2`, and the three classes whose answer the toolchain changes: the pinned
+  `MacOSX27.0.sdk`, the `-Werror=unguarded-availability` diagnostics, and every target after `WebKit`,
+  which has never compiled on 27.2.
 
 What CI executes (2):
 
