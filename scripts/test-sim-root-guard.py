@@ -212,6 +212,111 @@ def case_link_to_root() -> None:
         check(label, not problems, "\n".join(problems))
 
 
+def case_deeplink_dotdot() -> None:
+    """A symlink whose target sits deeper than the link, followed by `..`, reaches elsewhere.
+
+    This is the round-3 defect.  The guard used to collapse `..` textually and resolve the
+    collapsed string, so `deeplink/../../../home/sub` collected to `/home/sub` and was accepted
+    while the kernel landed in `$work/home/sub`.  The fix resolves as the kernel does, `..`
+    included, so the compared path is the one `rm -rf` acts on.
+
+    The four shapes the review asked for, each in its own temporary tree:
+
+      `deeplink/../../../home/sub` — a directory inside $HOME -> exit 1;
+      `deeplink/../../../repo` — a symlink to this checkout's parent -> exit 1;
+      `deeplink/../../../outside/deep/sub` — outside both -> exit 0, and an `rm -rf` on it
+        deletes only that directory, which is the control that keeps the fix from refusing
+        every path holding `..`;
+      `outside/./../outside/deep/sub` — no symlink at all -> exit 0.
+    """
+    label = "a symlink deeper than its `..` is judged by the path the kernel reaches"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-deeplink-") as work:
+        root = Path(work)
+        (root / "a" / "b" / "c").mkdir(parents=True)
+        (root / "home" / "sub").mkdir(parents=True)
+        (root / "outside" / "deep" / "sub").mkdir(parents=True)
+        (root / "home" / "canary.txt").write_text("keep\n", encoding="utf-8")
+        (root / "outside" / "deep" / "sub" / "own.txt").write_text("own\n", encoding="utf-8")
+        (root / "deeplink").symlink_to(root / "a" / "b" / "c")
+        (root / "repo").symlink_to(REPO.parent)
+        into_home = str(root / "deeplink" / ".." / ".." / ".." / "home" / "sub")
+        onto_repo = str(root / "deeplink" / ".." / ".." / ".." / "repo")
+        outside = str(root / "deeplink" / ".." / ".." / ".." / "outside" / "deep" / "sub")
+        plain = str(root / "outside" / "." / ".." / "outside" / "deep" / "sub")
+
+        problems = []
+        refused_home = run_guard(into_home, home=str(root / "home"))
+        if refused_home.returncode != 1:
+            problems.append(f"the $HOME landing exited {refused_home.returncode}, expected 1: "
+                            f"{refused_home.stdout}{refused_home.stderr}")
+        refused_repo = run_guard(onto_repo)
+        if refused_repo.returncode != 1:
+            problems.append(f"the repo landing exited {refused_repo.returncode}, expected 1: "
+                            f"{refused_repo.stdout}{refused_repo.stderr}")
+        accepted_outside = run_guard(outside, home=str(root / "home"))
+        if accepted_outside.returncode != 0:
+            problems.append(f"the outside landing exited {accepted_outside.returncode}, "
+                            f"expected 0: {accepted_outside.stdout}{accepted_outside.stderr}")
+        accepted_plain = run_guard(plain, home=str(root / "home"))
+        if accepted_plain.returncode != 0:
+            problems.append(f"the plain `..` path exited {accepted_plain.returncode}, "
+                            f"expected 0: {accepted_plain.stdout}{accepted_plain.stderr}")
+        # The control only means something if the accepted path is the one that disappears.
+        deleted = subprocess.run(["rm", "-rf", outside], capture_output=True, text=True)
+        if deleted.returncode != 0:
+            problems.append(f"rm -rf on the accepted path exited {deleted.returncode}: "
+                            f"{deleted.stderr}")
+        elif (root / "outside" / "deep" / "sub").exists():
+            problems.append("the accepted path survived its own rm -rf")
+        if not (root / "home" / "sub").is_dir() or not (root / "home" / "canary.txt").is_file():
+            problems.append("$HOME was touched by the control delete")
+        if not (root / "outside" / "deep").is_dir():
+            problems.append("the delete reached above the accepted path")
+        check(label, not problems, "\n".join(problems))
+
+
+def case_copy_outside_checkout() -> None:
+    """The guard still resolves physically when sourced from a copy of packaging/.
+
+    `repo_root` is derived from the helper's own location, so a copy at /tmp/x/packaging treats
+    /tmp/x as the repository root: that is the tree it would delete into, and it is refused.  The
+    checkout the copy came from is not recognised as a repository root, because nothing in the
+    helper records where it was copied from; the suite always sources the helper in place, so
+    this is the copy's own contract to pin.  What must not change under a copy is the physical
+    resolution: a symlink pointing at the copy's parent has to be refused exactly as the literal
+    spelling is, or the round-3 hole returns for anyone running a copy.
+    """
+    label = "a copy of the helper outside the checkout refuses its own parent, literally and linked"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-copy-") as work:
+        root = Path(work)
+        copy_dir = root / "copy" / "packaging"
+        copy_dir.mkdir(parents=True)
+        shutil.copy2(GUARD, copy_dir / GUARD.name)
+        copied = copy_dir / GUARD.name
+        literal = str(root / "copy")
+        link = root / "copy-link"
+        link.symlink_to(root / "copy")
+        sibling = str(root / "sibling" / "sim")
+
+        def run_copy(value: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["bash", "-c", '. "$1"; require_safe_sim_root "$2"', "g", str(copied), value],
+                capture_output=True, text=True, timeout=30,
+            )
+
+        problems = []
+        for spelled, value in (("literally", literal), ("through a link", str(link))):
+            result = run_copy(value)
+            if result.returncode != 1:
+                problems.append(f"the copy's parent {spelled} exited {result.returncode}, "
+                                f"expected 1: {result.stdout}{result.stderr}")
+        accepted = run_copy(sibling)
+        if accepted.returncode != 0:
+            problems.append(f"a sibling of the copy exited {accepted.returncode}, expected 0: "
+                            f"{accepted.stdout}{accepted.stderr}")
+        check(label, not problems, "\n".join(problems))
+
+
 def statement_line(text: str, fragment: str) -> int:
     """Line number of the first non-comment line holding fragment, or -1.
 
@@ -280,6 +385,8 @@ def main() -> int:
     case_home_is_the_shell_home()
     case_symlinked_spellings()
     case_link_to_root()
+    case_deeplink_dotdot()
+    case_copy_outside_checkout()
     case_suite_wiring()
     case_suite_benign_run()
 
