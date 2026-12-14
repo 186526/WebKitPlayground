@@ -18,7 +18,7 @@
 # 判据拒绝两类会顺着链接删到别处的写法：取值本身是符号链接，以及取值里有一个
 # `..` 落在符号链接之后。
 #
-# 第一类是链接本身。packaging/test-override-deb.sh:46 的 `rm -rf "$SIM_ROOT"`
+# 第一类是链接本身。packaging/test-override-deb.sh:55 的 `rm -rf "$SIM_ROOT"`
 # 遇到带尾斜杠的写法会把链接目标整棵树清空：GNU coreutils 9.12 实测
 # `rm -rf lib` 只删链接、目标内容原样保留，`rm -rf lib/` 与 `rm -rf lib//`
 # 却返回 0 并删掉目标里的每个文件。Linux 的 /bin、/lib、/lib64、/sbin 都指向

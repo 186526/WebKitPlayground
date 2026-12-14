@@ -649,6 +649,14 @@ def case_suite_symlinked_checkout() -> None:
     The suite now resolves HERE with `pwd -P`, so the default value contains no link and the run
     reaches the missing-deb message.  The second half feeds the same symlinked invocation a value
     the guard must refuse: fixing the default must not disable the rule.
+
+    The second half assumes a merged-usr host, where `/lib` is a symlink to `usr/lib`.  There
+    `/lib/../lib` crosses that link and is refused by the `..`-after-link rule, which is what the
+    assertion checks.  On a host without merged-usr, `/lib` is a real directory, so the value folds
+    to a path the depth rule refuses instead: the exit code is still 1 and the run stays red only
+    because the message names a different rule.  CI does not reach this: the Ubuntu job does not run
+    `scripts/test-*.py` and is merged-usr, and the macOS job skips the case because `unshare` is
+    absent.
     """
     label = "the default SIM_ROOT works when the checkout is spelled through a symlink"
     if shutil.which("unshare") is None or shutil.which("dpkg") is None:
