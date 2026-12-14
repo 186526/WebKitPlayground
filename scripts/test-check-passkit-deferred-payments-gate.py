@@ -11,7 +11,7 @@ must be rejected because they leave an iOS arm open:
     --needs-gate answers 3;
   * the same block still inside #if HAVE(PASSKIT_FRAMEWORK) with the gate written on the define
     line, which is the other legal way to write it and answers 3;
-  * the 18.3.1 shape, which carries the same bare define eight lines higher: --needs-gate answers 0
+  * the 18.3.1 shape, which carries the same bare define three lines higher: --needs-gate answers 0
     there too, because the patch applies to that tree;
   * a tree with no macro at all, which is a legitimate skip and answers 3;
   * a version test written as __IPHONE_OS_VERSION_MAX_ALLOWED, which answers 1 on every iOS case
@@ -74,7 +74,7 @@ GATED_INSIDE = PRELUDE + """\
 #endif
 """
 
-# The 18.3.1 shape: the same bare define, eight lines higher, and no HAVE_PASSKIT_APPLE_PAY_LATER
+# The 18.3.1 shape: the same bare define, three lines higher, and no HAVE_PASSKIT_APPLE_PAY_LATER
 # version clause either. ..tmp183/wk183 answers this way.
 SHAPE_183 = PRELUDE + """\
 #if HAVE(PASSKIT_FRAMEWORK)

@@ -151,8 +151,10 @@ PassKit 没有这个类，软链接本来也取不到它，保留声明只会得
 | tvOS 17.0 | 0 |
 | visionOS 1.0 | 1 |
 
-macCatalyst、watchOS、tvOS 在补丁前后都是 0：`PLATFORM(IOS)` 从未覆盖它们，补丁也没有放宽。visionOS
-保留原块由于 `HAVE_PASSKIT_FRAMEWORK` 得到的 1。macOS 是唯一在补丁前给出 1 的非 iOS 平台，补丁后仍是 1。
+macCatalyst、watchOS、tvOS 在补丁前后都是 0：`PLATFORM(IOS)` 从未覆盖它们，补丁也没有放宽。macOS 与
+visionOS 的 1 来自原块：626 树的 `HAVE_PASSKIT_FRAMEWORK` 由
+`PLATFORM(IOS) || PLATFORM(MAC) || PLATFORM(VISION)` 定义（`PlatformHave.h:646-648`），这两个平台都在其
+中，补丁把 `PLATFORM(MAC)` 与 `PLATFORM(VISION)` 留在新条件里，所以两者补丁后仍是 1。
 
 `--needs-gate`（同义写法 `--needs-patch`）把退出码当作答案：需要补丁返回 0，树里从未定义这个宏或已经
 全部带版本条件返回 3，头文件读不出返回 1。三个答案互不复用，是因为构建前的判定步骤如果把「读不出来」

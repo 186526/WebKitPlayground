@@ -271,7 +271,7 @@ def locate_define(lines: list[str]) -> int:
     """Return the line index of the #define of MACRO, or -1 when the header has none.
 
     There is exactly one #define to find in every tree this patch covers: 626 puts it inside the
-    HAVE(PASSKIT_FRAMEWORK) block and 18.3.1 carries the same bare line eight lines higher. A tree
+    HAVE(PASSKIT_FRAMEWORK) block and 18.3.1 carries the same bare line three lines higher. A tree
     with several is rejected by the caller rather than silently graded on the first.
     """
     indices = [
