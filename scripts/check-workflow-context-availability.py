@@ -19,9 +19,10 @@ resolver; only compose keeps the source position of every scalar, which is what 
 `file:line`. compose also keeps the literal key text, where safe_load resolves `on:` to the boolean
 `True`, so the table's `on.workflow_call.*` rows match the key as written. A value inside a literal
 `|` block is reported through its newline count; a folded `>` block folds those newlines to spaces, so
-that block is located in the source slice instead. Keys are matched after list indices are dropped
-and the job id is replaced, so `jobs.build.steps[3].env` resolves through the
-`jobs.<job_id>.steps.env` row.
+that block is located in the source slice instead, including an expression that spans source lines.
+Keys are matched after list indices are dropped and the job id is replaced, so `jobs.build.steps[3].env`
+resolves through the `jobs.<job_id>.steps.env` row. A mapping key is read as well as its value, under
+the parent's row, because GitHub substitutes an expression in either position.
 
 A context is named wherever one of the twelve names stands as a whole identifier, however it is used:
 `runner.temp`, `runner['temp']`, `toJson(runner)`, `runner != null` and a bare `runner` all count.
@@ -134,8 +135,14 @@ CONTEXTS = ("github", "env", "vars", "job", "jobs", "steps", "runner", "secrets"
 # case-insensitive dictionary: `RUNNER.TEMP` is the runner context and is refused where runner is.
 CONTEXT_REFERENCE = re.compile(
     r"(?<![\w.$-])(" + "|".join(CONTEXTS) + r")(?![\w$-])", re.IGNORECASE)
-# `${{ ... }}` with any character inside, because an expression may wrap across lines.
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+EXPRESSION_OPEN = "${{"
+
+# GitHub's TemplateReader.ParseScalar keeps an inString flag and only closes an expression on `}}`
+# outside a single-quoted string, so `'{"a":{"b":1}}'` stays inside the expression it belongs to.
+# Matching the nearest `}}` instead would cut the expression at that literal and silently drop every
+# context after it, which is the fail-open shape: `fromJSON('{"retry":{"max":3}}') || runner.temp`
+# names runner in a job-level env and would pass. Double quotes do not drive that state machine.
+QUOTE = "'"
 # A single- or double-quoted string literal inside an expression, with GitHub's own escapes.
 LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
 # `if:` and `continue-on-error:` accept an expression without the markers.
@@ -175,29 +182,75 @@ def normalize(segments: list[str]) -> tuple[str, ...]:
 
 
 def scalar_line(node: yaml.ScalarNode, offset: int, text: str, source: str) -> int:
-    """The 1-based line of the expression `text`, which starts at `offset` in the scalar's value.
+    """The 1-based line where the expression `text` starts, `offset` into the scalar's value.
 
     A block scalar's value starts on the line after its `|` or `>` indicator. For a literal `|`
     block the value keeps every line break, so the newline count up to `offset` lands on the right
     line. A folded `>` block replaces those breaks with spaces, so the value has fewer newlines than
     the source and counting them would put every expression on the first content line; the source
-    slice is searched instead, which finds the line the expression is actually written on. When the
-    same text repeats, the expression's ordinal within the value picks the matching occurrence, so
-    two copies on two lines report two different lines.
+    slice is searched instead, which finds the line the expression is written on. An expression may
+    itself span source lines after folding, so the search treats each run of whitespace as a possible
+    line break and reports the line the expression starts on. When the same text repeats, the
+    expression's ordinal within the value picks the matching occurrence, so two copies on two lines
+    report two different lines.
     """
     if node.style == ">":
-        needle = text.split("\n", 1)[0].strip()
-        if needle:
-            ordinal = node.value.count(needle, 0, offset)
-            raw = source[node.start_mark.index:node.end_mark.index]
-            seen = 0
-            for index, raw_line in enumerate(raw.split("\n")):
-                if needle in raw_line:
-                    if seen == ordinal:
-                        return node.start_mark.line + index + 1
-                    seen += 1
+        folded = text.strip()
+        if folded:
+            ordinal = node.value.count(folded, 0, offset)
+            index = folded_source_line(folded, ordinal,
+                                       source[node.start_mark.index:node.end_mark.index])
+            if index is not None:
+                return node.start_mark.line + index + 1
     base = node.start_mark.line + (1 if node.style in ("|", ">") else 0)
     return base + node.value.count("\n", 0, offset) + 1
+
+
+def folded_source_line(text: str, ordinal: int, slice_text: str) -> int | None:
+    """The line index within `slice_text` where the `ordinal`-th occurrence of `text` starts.
+
+    Escaping the text and turning every run of whitespace into `\\s+` matches an expression that the
+    source writes across several lines, which is the normal shape inside a folded block: the value
+    carries `jobs.a .outputs.b` as one run, while the source holds `jobs.a.outputs` on one line and
+    `.b }}` on the next. None means fewer occurrences than the ordinal, so the caller falls back.
+    """
+    parts = [re.escape(part) for part in text.split()]
+    if not parts:
+        return None
+    matches = list(re.compile(r"\s+".join(parts)).finditer(slice_text))
+    if ordinal >= len(matches):
+        return None
+    return slice_text.count("\n", 0, matches[ordinal].start())
+
+
+def expression_spans(value: str) -> list[tuple[int, str]]:
+    """Every `${{ ... }}` in the scalar, as (offset of the expression, its text).
+
+    The closing `}}` is the first one outside a single-quoted string, which is what GitHub's
+    TemplateReader does. A literal inside the expression may hold `}}` without ending it, so the
+    contexts written after such a literal are still read instead of being dropped with the tail.
+    An opening `${{` with no closing `}}` outside a literal has no decidable end, so it is skipped
+    rather than guessed at; a file where that is the only expression then reports zero governed
+    expressions and fails on that guard instead of passing over nothing.
+    """
+    spans: list[tuple[int, str]] = []
+    start = value.find(EXPRESSION_OPEN)
+    while start != -1:
+        index = start + len(EXPRESSION_OPEN)
+        in_string = False
+        while index < len(value):
+            character = value[index]
+            if character == QUOTE:
+                in_string = not in_string
+            elif not in_string and value.startswith("}}", index):
+                spans.append((start + len(EXPRESSION_OPEN), value[start + len(EXPRESSION_OPEN):index]))
+                index += 2
+                break
+            index += 1
+        else:
+            break
+        start = value.find(EXPRESSION_OPEN, index)
+    return spans
 
 
 def expressions_in(node: yaml.ScalarNode, key: str, source: str) -> list[tuple[int, str]]:
@@ -207,7 +260,7 @@ def expressions_in(node: yaml.ScalarNode, key: str, source: str) -> list[tuple[i
     carrying none is read whole. A value that does carry them is read only through them, because
     reading it both ways would report the same offending context twice.
     """
-    marked = [(match.start(1), match.group(1)) for match in EXPRESSION.finditer(node.value)]
+    marked = [(offset, text) for offset, text in expression_spans(node.value)]
     if key in BARE_KEYS and not marked:
         marked = [(0, node.value)]
     return [(scalar_line(node, offset, text, source), text) for offset, text in marked]
@@ -224,8 +277,18 @@ def mask_string_literals(text: str) -> str:
 
 
 def walk(node: yaml.Node, segments: list[str], visit) -> None:
+    """Visit every scalar, keys included.
+
+    GitHub substitutes an expression in a mapping key too: the env rows accept a key that is an
+    expression, and the converter handles `pair.Key is ExpressionToken` explicitly. A key's
+    expression is evaluated under its parent's row, not under a row of its own, so the key is
+    visited with the segments collected so far and the key text never joins them - `env:` with
+    `${{ runner.temp }}: value` is a finding against `env`.
+    """
     if isinstance(node, yaml.MappingNode):
         for key_node, value_node in node.value:
+            if isinstance(key_node, yaml.ScalarNode):
+                visit(key_node, normalize(segments))
             walk(value_node, segments + [str(key_node.value)], visit)
         return
     if isinstance(node, yaml.SequenceNode):
@@ -337,7 +400,7 @@ def main() -> int:
         print(f"{len(ungoverned)} key(s) the table does not list, so their expressions were read "
               f"and not judged:")
         for key in sorted(ungoverned):
-            print(f"  {'.'.join(key)}")
+            print(f"  {'.'.join(key) if key else '<document root>'}")
 
     print("\nResult: PASS")
     return 0

@@ -266,6 +266,63 @@ jobs:
       - run: echo hi
 """, 1,
          ("workflow.yml:6", "jobs.<job_id>.if does not allow the runner context"))
+
+    # A literal inside an expression may hold `}}`. GitHub's TemplateReader only closes an expression
+    # on `}}` outside a single-quoted string, so cutting at the nearest `}}` would drop the tail -
+    # here `runner.temp` - and pass a file GitHub refuses at load time.
+    exact_findings("a `}}` inside a JSON literal does not end the expression",
+                   """name: w
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    env:
+      CFG: ${{ fromJSON('{"retry":{"max":3}}').retry.max || runner.temp }}
+      REF: ${{ github.ref }}
+    steps:
+      - run: echo hi
+""", 1, ("workflow.yml:7", "jobs.<job_id>.env does not allow the runner context"))
+    case("a JSON literal whose `}}` sits after a refused context still passes when nothing is named",
+         """name: w
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    env:
+      CFG: ${{ fromJSON('{"retry":{"max":3}}').retry.max }}
+      REF: ${{ github.ref }}
+    steps:
+      - run: echo hi
+""", 0, "Result: PASS")
+
+    # GitHub substitutes an expression in a mapping key as well as a value, and evaluates it under the
+    # key's parent. Reading only values left a job-level `env` key free to name runner.
+    exact_findings("an expression in a mapping key is read and judged by the key's parent",
+                   """name: w
+on: push
+env:
+  ${{ runner.temp }}: value
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    env:
+      REF: ${{ github.ref }}
+    steps:
+      - run: echo hi
+""", 1, ("workflow.yml:4", "env does not allow the runner context"))
+    case("an expression in a mapping key the parent allows passes",
+         """name: w
+on: push
+env:
+  ${{ github.workspace }}: value
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    env:
+      ${{ github.ref }}: value
+    steps:
+      - run: echo hi
+""", 0, "Result: PASS")
     exact_findings("top-level env refuses needs and matrix, one finding each",
                    """name: w
 on: push
@@ -565,6 +622,24 @@ jobs:
           echo "${{ jobs.a.outputs.b }}"
           echo "${{ jobs.a.outputs.b }}"
 """, 2, ("workflow.yml:8", "workflow.yml:9"))
+    # An expression may itself span source lines, and folding hides which line it starts on: the
+    # value holds `jobs.a.outputs .b` as one run while the source splits it after `outputs`. The
+    # finding must name the line the expression starts on, not the line the block's content starts
+    # on and not the line the `}}` closes on. The expression opens on line 11 here.
+    exact_findings("an expression that spans source lines in a folded block reports its first line",
+                   """name: w
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: >
+          echo zero
+          echo one
+          echo two
+          echo ${{ jobs.a.outputs
+          .b }}
+""", 1, ("workflow.yml:11", "jobs.<job_id>.steps.run does not allow the jobs context"))
     case("a YAML comment naming a refused context is not read",
          """name: w
 on: push

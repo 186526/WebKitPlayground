@@ -66,7 +66,9 @@ M147 新增 `.github/workflows/override-deb-test.yml`，第 36、37 行在 `jobs
 
 ## 3. 表达式在哪里被读
 
-GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及 `if:` 与 `continue-on-error:` 接受的不带标记形式。检查器按这两条读取。YAML 自身的 `#` 注释不是标量，从不读取，所以注释掉的一行不会让运行失败；`run: |` 块里的 `#` 是 shell 注释，但它属于字符串值的一部分，GitHub 在 shell 看到那一行之前就先替换了表达式，所以检查器照常读取它。
+GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及 `if:` 与 `continue-on-error:` 接受的不带标记形式。检查器按这两条读取。`${{ ... }}` 的结束位置按 GitHub 自己的 `TemplateReader.ParseScalar` 判定：只有单引号字符串之外的 `}}` 才算结束，引号内的 `}}` 属于字面量。所以 `fromJSON('{"retry":{"max":3}}')` 之后还写了 `runner.temp` 的表达式读完整段，不会被截断在字面量里那一对括号上——截断会让后面的上下文一个都不判，正是本门禁要拦的那种放行。YAML 自身的 `#` 注释不是标量，从不读取，所以注释掉的一行不会让运行失败；`run: |` 块里的 `#` 是 shell 注释，但它属于字符串值的一部分，GitHub 在 shell 看到那一行之前就先替换了表达式，所以检查器照常读取它。
+
+映射键上的表达式同样读取：GitHub 的 schema 允许 `env` 这类键写成表达式，转换器对 `pair.Key is ExpressionToken` 有专门分支。键上的表达式按父键的上下文集合判定，键名本身不进入路径，所以顶层 `env:` 下写成 `${{ runner.temp }}: value` 的一对会报成 `env` 不允许 `runner`。
 
 判定上下文名的规则是「十二个名字中的任意一个以完整标识符的形式出现」，左右两侧都要求前后不是标识符字符。所以 `secrets.X`、`matrix.os`、`runner['temp']`、`toJson(runner)`、`runner != null` 以及表达式末尾单独出现的 `runner` 都算点名了该上下文；`my_secrets.x` 这类更长的标识符、以及 `startsWith(` 这种函数名不算。
 
@@ -74,7 +76,7 @@ GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及
 
 引号内的字符串是数据而不是名字：`contains(github.event.pull_request.title, 'runner.temp in job env')` 把这段文字交给函数，没有点名 `runner`，这个工作流能正常加载。检查器在匹配前把 `'...'` 与 `"..."` 两段字面量替换成等长空格，既让字面量不参与匹配，又保持其余字符的位置不变，于是同一行上字面量之外的 `runner.os` 照常判定。
 
-行号来自 `yaml.compose` 保留的源码位置，而不是 `safe_load` 之后的值。字面量块（`|`）的值保留每个换行，按值内换行数就能换算到真实行号；折行块（`>`）把换行折成空格，值里的换行数少于源码行数，按换行数换算会把每个表达式都报成指示符的下一行，所以这种块回退到源码切片里查找表达式所在的那一行。合成用例里两种块各有一例，检查器对 9 处违规报出的行号与 `actionlint` 报出的行号逐条相同。
+行号来自 `yaml.compose` 保留的源码位置，而不是 `safe_load` 之后的值。字面量块（`|`）的值保留每个换行，按值内换行数就能换算到真实行号；折行块（`>`）把换行折成空格，值里的换行数少于源码行数，按换行数换算会把每个表达式都报成指示符的下一行，所以这种块回退到源码切片里查找表达式所在的那一行。折行块里一个表达式也可能自己跨源码行，此时值里是 `jobs.a.outputs .b` 这样一整段，源码却分写在两行，查找按「每段空白都可能是一个换行」来匹配，报出表达式开始的那一行。合成用例里两种块各有覆盖，跨行表达式单独有一例；检查器对 9 处违规报出的行号与 `actionlint` 报出的行号逐条相同。
 
 一份不是 UTF-8 的工作流在读取阶段就失败，与此前的解析失败同样落成一条文件级 finding（`not readable as UTF-8`），而不是抛出 traceback：GitHub 对这份文件同样会在加载阶段拒绝。
 
@@ -126,4 +128,4 @@ python3 scripts/test-check-workflow-context-availability.py
 
 行号是否落在表达式所在的那一行，用本机 `~/go/bin/actionlint`（`v1.7.12`，Go 源码编译）对照过一次：一份写了 run-name、顶层 concurrency、顶层 env、runs-on、`jobs.<job_id>.if`、timeout-minutes、name、`steps.if` 八处违规的合成工作流，actionlint 报 9 条 `[expression]`，检查器报出同样的 9 条，行号与上下文名逐条相同。这次对照是手工执行的一次核对，不是 CI 的一环；检查器本身不调用 actionlint，见第 4 节。
 
-`scripts/test-check-workflow-context-availability.py` 在本机跑完 81 项检查用时不到 3 秒，最后一行 `all cases pass`。新增的用例把本节改掉的四处识别缺陷各自钉住两个方向：`RUNNER.TEMP` 被拒而 `GITHUB.REF` 通过；`toJson(runner)` 被拒而 `toJson(github)` 通过；裸 `if: runner != null` 被拒且计入受表管辖的计数，而 `if: github.ref == ...` 通过；引号字面量里的 `runner.temp` 不判为上下文，而同一行字面量之外的 `runner.os` 仍被拒。另有折行 `>` 块报真实行号、同一折行块里两处相同表达式各报自己那一行、非 UTF-8 文件落成 finding 而不是 traceback 三个用例。把其中只针对这五处缺陷的十个用例拿去跑改动前的检查器，八个失败，说明它们不是空转的断言；另两个（`GITHUB.REF` 通过、字面量之外的 `runner.os` 被拒）在旧检查器上恰好也给出正确结论。
+`scripts/test-check-workflow-context-availability.py` 在本机跑完 86 项检查用时约 2 秒，最后一行 `all cases pass`。新增的用例把本节改掉的识别缺陷各自钉住两个方向：`RUNNER.TEMP` 被拒而 `GITHUB.REF` 通过；`toJson(runner)` 被拒而 `toJson(github)` 通过；裸 `if: runner != null` 被拒且计入受表管辖的计数，而 `if: github.ref == ...` 通过；引号字面量里的 `runner.temp` 不判为上下文，而同一行字面量之外的 `runner.os` 仍被拒；单引号字面量里的 `}}` 不结束表达式，而同一字面量里没有 `}}` 时照常通过；键上的表达式按父键判定，父键允许时通过；折行块里跨源码行的表达式报开始那一行。另有折行 `>` 块报真实行号、同一折行块里两处相同表达式各报自己那一行、非 UTF-8 文件落成 finding 而不是 traceback 三个用例。拿整套 86 项去跑改动前更早的检查器（`8f3ba43`），13 项失败，说明这些断言不是空转的；其中 `a bare if: github.ref == 'refs/heads/main' passes` 与 `a refused context outside the literal on the same line is still refused` 在旧检查器上恰好也给出正确结论。本轮五处修复对应的用例拿上一版 tip（`372c541`）的检查器跑，四项失败——字面量里的 `}}`、键上的表达式两例、跨行的表达式行号——第五项（字面量里 `}}` 之后没有点名任何被拒上下文则该通过）在旧检查器上本来就通过，它守的是不要修过头。
