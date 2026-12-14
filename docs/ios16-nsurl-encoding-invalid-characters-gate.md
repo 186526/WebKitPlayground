@@ -190,5 +190,5 @@ checker 在 `.github/workflows/build-webkit.yml` 里被调用三次（预检、�
 本文的读数来自源码、预处理器求值与 checker 退出码，没有做真实构建，也没有在设备上复跑那批 selector
 探测（那批读数是 tower 提供的）。
 
-工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，本 tip 的 `.github/workflows/build-webkit.yml` 共 60 个步骤，其中 54 个带 `run:` 块，
-54 个全部通过 `bash -n`。没有触发真实的 GitHub Actions 运行。
+工作流改动的验证是静态的：YAML 能被 `yaml.safe_load` 解析，每个 `run:` 块都通过 `bash -n`。
+本文不记录步骤数，因为它随每次改动增加。没有触发真实的 GitHub Actions 运行。

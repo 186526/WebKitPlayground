@@ -19,11 +19,23 @@ For each manifest entry it checks three things:
   * the section still carries the text that cites the construct, so a document edited to describe
     something else cannot pass against a stale manifest;
   * the section carries no workflow line number, no step position and no absolute step or run-block
-    total, because each of those is wrong after the next merge. These three scans read the
+    total, because each of those is wrong after the next merge. The first two scans read the
     registration section only, not the rest of the document.
 
-Outside those sections a number is allowed, because the rest of a document may describe an earlier
-tip. Every citation in docs/*.md of the form ``.github/workflows/<name>.yml:<N>`` or of the bare
+A step or run-block total is refused outside the registration sections too, in every markdown document
+under docs/ and in the README. The workflow grows whenever a gate lands, so a total measured on one tip
+is stale on the next wherever it is written, and a total that sits outside the registration sections is
+the one no reader can check: two documents went on saying "60 steps, 54 with a run block" through two
+merges that each added a step. The two scans split the document by line, so one total has one owner: a
+line inside a registered section belongs to the section scan, which refuses any total, and every other
+line belongs to the document-wide scan. Only that second scan exempts a dated reading — a clause that
+names a past run id or a past commit or tip, because such a sentence reports what one measurement saw:
+the ccache document's 「run 47853899900 是第一个走到 Build 步骤的 626 运行 … 此前的 26 个步骤全部
+通过」 stays true as the workflow grows. It is read on the clause that carries the number (split at
+``。！？；``), so a fresh total written beside a dated one is still refused. An ordinal (「第 28 个
+步骤」) names a position rather than a total, and stays with the position scan.
+
+Every citation in docs/*.md of the form ``.github/workflows/<name>.yml:<N>`` or of the bare
 ``<name>.yml:<N>`` that names one of those files is then checked against that workflow, every
 ``README.md:<N>`` citation against this checkout's README, and every ``docs/<file>.md:<N>`` citation
 against that document under docs/. Only those forms are resolved: a bare ``:NNN`` with no file name,
@@ -116,9 +128,10 @@ Usage:
   # exit 0: every cited construct resolves, every citation lands on the line it quotes, and every
   #         section is free of moving numbers
   # exit 1: a construct is gone or ambiguous, a section stopped citing it, a section quotes a line
-  #         number, a step position or a total, or a citation of a workflow file, the README or
-  #         another document under docs/ points at a line that no longer holds the quoted construct,
-  #         or a citation written inside a patch body does the same
+  #         number or a step position, any document quotes an undated step or run-block total, or a
+  #         citation of a workflow file, the README or another document under docs/ points at a line
+  #         that no longer holds the quoted construct, or a citation written inside a patch body does
+  #         the same
 """
 from __future__ import annotations
 
@@ -601,6 +614,25 @@ COUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\d+\s*个带\s*`run:`\s*块"),
 )
 
+# An ordinal names a position, not a total. It is stripped before the count scan so a step position
+# is reported once, by ``check_positions``, and not twice.
+STEP_ORDINAL = re.compile(r"第\s*\d+\s*个步骤")
+
+# A sentence that names a run, a commit or a tip reports what that one measurement saw, so the total it
+# quotes stays true as the workflow or the tree grows. A run is a long digit string. A commit or a tip
+# has to be introduced as one — ``commit``, ``HEAD``, ``tip``, or the preposition 在 that dates a
+# reading — because the bare hex shape is also how a word like ``effaced`` or an address like
+# ``0x2c78fb2b07`` looks, and an unrelated token in the same clause must not date the total beside it.
+# The hex run needs a letter among its digits too: without it a bare 1000000 or a date 20261214 reads
+# as a commit. A backticked token is introduced on its own, because a code span that holds only a hex
+# run is a name the document marks as a value rather than a word in the prose.
+PAST_MEASUREMENT = re.compile(
+    r"(?<![\w-])run\s+\d{6,}"
+    r"|(?:\bcommit\b|\bHEAD\b|\btip\b|在)\s*[`（(]?\s*(?=[0-9a-f]*[a-f])[0-9a-f]{7,}(?![0-9a-fA-F])"
+    r"|`(?=[0-9a-f]*[a-f])[0-9a-f]{7,}`",
+    re.ASCII,
+)
+
 # A step position moves whenever a step is added above it, exactly like a line number.
 POSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"第\s*\d+\s*个步骤"),
@@ -882,6 +914,57 @@ def check_step(entry: StepRegistration, steps: list[tuple[int, str]], texts: dic
     return failures
 
 
+def count_findings(doc: str, number: int, line: str, where: str, exempt_past: bool) -> list[str]:
+    """The absolute step or run-block totals a line states.
+
+    An ordinal is stripped first: 「第 28 个步骤」 names a position, and ``check_positions`` reports it.
+
+    ``exempt_past`` is the one difference between the two scans that read a line. The document-wide
+    scan sets it, because a clause naming a run id or a commit/tip is a reading of one past
+    measurement, so its total is what that run saw and not a claim about the tip; the clause is what
+    is read, since a fresh total written beside a dated one shares the line with it. A registration
+    section leaves it unset: a section must not quote a total at all, so even a dated reading there is
+    refused, which is the rule the section scan has always applied.
+    """
+    failures: list[str] = []
+    line = STEP_ORDINAL.sub("", line)
+    for pattern in COUNT_PATTERNS:
+        for match in pattern.finditer(line):
+            if exempt_past:
+                start, end = sentence_bounds(line, match.start())
+                if PAST_MEASUREMENT.search(line[start:end]) is not None:
+                    continue
+                remedy = (
+                    "the sentence must not quote a total that the next addition invalidates, and a "
+                    "total that reports one past run names that run"
+                )
+            else:
+                remedy = "a registration section must not quote a total at all"
+            failures.append(
+                f"{doc}:{number}: {where} states an absolute count 「{match.group(0)}」; the workflow "
+                f"grows with every gate, so {remedy}"
+            )
+    return failures
+
+
+def section_line_numbers(texts: dict[str, list[str]]) -> dict[str, frozenset[int]]:
+    """The one-based line numbers the section scans own, per document.
+
+    ``check_counts`` and ``check_positions`` each own the lines of a registered section, so the
+    document-wide scan skips them: a line has exactly one owner, and a single total is not reported
+    twice with two different remedies.
+    """
+    owned: dict[str, set[int]] = {}
+    for doc, heading in SECTIONS:
+        bounds = section_bounds(texts[doc], heading)
+        if bounds is None:
+            # A missing section was reported once by main.
+            continue
+        start, end = bounds
+        owned.setdefault(doc, set()).update(range(start + 1, end + 1))
+    return {doc: frozenset(numbers) for doc, numbers in owned.items()}
+
+
 def check_counts(texts: dict[str, list[str]]) -> list[str]:
     """Reject an absolute step or run-block total in these sections.
 
@@ -889,13 +972,11 @@ def check_counts(texts: dict[str, list[str]]) -> list[str]:
     next merge. The checker measures the real size at run time for its report; the sections carry no
     number, so nothing has to be edited when the workflow grows.
 
-    The scan is limited to the registration section, as ``check_line_tokens`` is: a total quoted
-    elsewhere in the document is not this checker's subject.
+    The scan is limited to the registration section, as ``check_line_tokens`` is, and it is strict: a
+    total is refused even when the clause around it names a past run. ``check_document_counts`` covers
+    every line outside these sections and is the only scan that exempts a dated reading.
     """
     failures: list[str] = []
-    # An ordinal such as 「第 28 个步骤」 names a position, not a total; strip it before scanning so
-    # it is reported once, by check_positions, rather than twice.
-    strip_ordinal = re.compile(r"第\s*\d+\s*个步骤")
     for doc, heading in SECTIONS:
         lines = section_lines(texts[doc], heading)
         if lines is None:
@@ -903,13 +984,30 @@ def check_counts(texts: dict[str, list[str]]) -> list[str]:
             # repeat that finding.
             continue
         for number, line in lines:
-            line = strip_ordinal.sub("", line)
-            for pattern in COUNT_PATTERNS:
-                for match in pattern.finditer(line):
-                    failures.append(
-                        f"{doc}:{number}: §{heading} states an absolute count 「{match.group(0)}」; a "
-                        f"section must not quote a total that the next workflow addition invalidates"
-                    )
+            failures.extend(count_findings(doc, number, line, f"§{heading}", exempt_past=False))
+    return failures
+
+
+def check_document_counts(documents: dict[str, list[str]], texts: dict[str, list[str]]) -> list[str]:
+    """Reject an absolute step or run-block total outside every registration section.
+
+    A total written outside the registration sections is the one nobody re-reads: two documents went
+    on saying "60 steps, 54 with a run block" through two merges that each added a step, and the
+    section scans never saw either sentence. The exemption is a clause that names a run id or a commit
+    or tip, because such a sentence reports what one measurement saw and stays true as the workflow
+    grows.
+
+    The lines a registered section owns are skipped here, because ``check_counts`` reports them under
+    that section's stricter rule. Without the split one total under a section yields two findings.
+    """
+    failures: list[str] = []
+    owned = section_line_numbers(texts)
+    for doc, lines in documents.items():
+        skip = owned.get(doc, frozenset())
+        for number, line in enumerate(lines, 1):
+            if number in skip:
+                continue
+            failures.extend(count_findings(doc, number, line, "the document", exempt_past=True))
     return failures
 
 
@@ -1506,15 +1604,14 @@ def main() -> int:
         failures.extend(check_step(entry, steps, texts))
 
     targets = read_targets(args.repo_root, workflow_path)
+    documents = read_source_citation_documents(args.repo_root)
     for label, found in (
         ("in doc", check_line_tokens(texts)),
         ("count", check_counts(texts)),
+        ("total", check_document_counts(documents, texts)),
         ("position", check_positions(texts)),
         ("citation", check_citations(read_citation_documents(args.repo_root), targets)),
-        (
-            "source",
-            check_source_citations(read_source_citation_documents(args.repo_root), args.repo_root),
-        ),
+        ("source", check_source_citations(documents, args.repo_root)),
         ("patches", check_patch_citations(read_patch_documents(args.repo_root), targets)),
     ):
         failures.extend(found)
@@ -1523,6 +1620,7 @@ def main() -> int:
                 {
                     "in doc": "ok   no registration section quotes a workflow line number",
                     "count": "ok   no registration section quotes an absolute step or run-block total",
+                    "total": "ok   no document under docs/ or the README quotes an undated step or run-block total",
                     "position": "ok   no registration section quotes a step position",
                     "citation": "ok   every workflow, README and docs citation in docs/ lands on the line it quotes",
                     "source": "ok   every patch and script citation in docs/ and README.md is in bounds and non-blank",
