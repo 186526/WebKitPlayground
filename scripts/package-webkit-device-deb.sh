@@ -349,7 +349,7 @@ fi
 # clamp.
 # The default is the checkout's HEAD commit time, so repeated packaging of one
 # checkout at the same --version gives one artifact.  The version is part of that
-# condition: without --version the run appends the wall clock to it below, and the
+# condition: without --version the run appends the wall clock to it above, and the
 # package then differs in control.tar.gz whatever this epoch does.  A caller that
 # sets the variable still pins every staged entry to the time it names.  0 is the
 # fallback for a tree that is not a git checkout; it is a constant, so two builds
