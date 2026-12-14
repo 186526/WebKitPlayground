@@ -32,9 +32,11 @@ jobs:
     # 360-minute budget.
     timeout-minutes: 10
     env:
+      # Only the github context is available in jobs.<job_id>.env. runner.* is
+      # available at step level, so DEB_DIR and SIM_ROOT are declared on the
+      # steps that read them instead of here; a job-level ${{ runner.temp }}
+      # makes the workflow fail to load.
       LOGS: ${{ github.workspace }}/diagnostics
-      DEB_DIR: ${{ runner.temp }}/override-deb
-      SIM_ROOT: ${{ runner.temp }}/override-sim
 
     steps:
       - uses: actions/checkout@v4
@@ -46,10 +48,10 @@ jobs:
           {
             echo "uname -a: $(uname -a)"
             cat /etc/os-release
-            dpkg --version | head -1
-            dpkg-deb --version | head -1
+            dpkg --version | sed -n 1p
+            dpkg-deb --version | sed -n 1p
             unshare --version
-            sha256sum --version | head -1
+            sha256sum --version | sed -n 1p
             python3 --version
             echo "apparmor_restrict_unprivileged_userns: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)"
           } | tee "$LOGS/runner.txt"
@@ -57,19 +59,23 @@ jobs:
       - name: Install the host packages the scripts read
         run: |
           set -euo pipefail
-          # dpkg ships in the base image, but dpkg-deb is what
-          # build-override-deb.sh --root-owner-group and its -c/-f readbacks
-          # call, and the suite's dpkg --root/--force-script-chrootless paths
-          # are part of the dpkg package, so both are named here rather than
-          # assumed: this step is the record of what the job depends on.
-          # unshare is util-linux (present on the image, named for the same
-          # reason): test-override-deb.sh re-execs itself under
-          # `unshare -r -m` when uid != 0, and the bind mounts into /mnt and
-          # /var happen inside that user namespace, never on the runner itself.
+          # Every name here is a command one of the two scripts runs, checked by
+          # reading them rather than assumed from the image:
+          #   dpkg       test-override-deb.sh's --root/--admindir/--force-script-chrootless
+          #              calls and its dpkg-query status read. On Ubuntu dpkg-deb
+          #              ships in this same package, so there is no separate entry
+          #              for it: `apt-get install dpkg-deb` has no such package.
+          #   util-linux unshare, which test-override-deb.sh re-execs itself
+          #              under; the bind mounts into /mnt and /var happen inside
+          #              that user namespace, never on the runner itself
+          #   python3    build-override-deb.sh's syntax check and
+          #              test-override-deb.sh's plist reads
+          # dpkg-dev is deliberately absent: no script calls dpkg-buildpackage,
+          # dpkg-source or fakeroot.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            dpkg dpkg-dev util-linux python3
-          dpkg-deb --version | head -1
+            dpkg util-linux python3
+          command -v dpkg dpkg-deb dpkg-query
           unshare --version
 
       - name: Allow unprivileged user namespaces on the runner
@@ -92,13 +98,16 @@ jobs:
           echo "unshare -r -m with a bind mount: ok" | tee "$LOGS/userns.txt"
 
       - name: Build the deb
+        env:
+          DEB_DIR: ${{ runner.temp }}/override-deb
         run: |
           set -euo pipefail
           # The build exits 1 on any of its ten assertions, so a shim or payload
           # hash that drifted from the tracked file fails here before the suite
-          # runs. --out keeps the deb out of the checkout: artifacts/ is
-          # gitignored, and a stray deb in the worktree would hide what the
-          # next step actually consumed.
+          # runs. --out points at the runner temp dir so the deb never lands in
+          # the checkout: the script's default OUT_DIR is ../artifacts, one level
+          # above the checkout, and nothing here ignores it, so a stray deb would
+          # outlive the job and hide what the next step actually consumed.
           bash packaging/build-override-deb.sh --out "$DEB_DIR" 2>&1 |
             tee "$LOGS/build.txt"
           deb=$(ls "$DEB_DIR"/net.sunoaki.webkit-override_*_iphoneos-arm64.deb)
@@ -107,6 +116,8 @@ jobs:
           sha256sum "$deb" >> "$LOGS/build.txt"
 
       - name: Run the isolated-root suite
+        env:
+          SIM_ROOT: ${{ runner.temp }}/override-sim
         run: |
           set -euo pipefail
           # set -o pipefail is what makes this step fail on the suite's exit
