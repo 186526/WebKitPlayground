@@ -224,9 +224,9 @@ PROLOGUE = """\
 
 # The files that may reference an absent name, relative to --source-root, and the guards of the names
 # each one can carry. ImageIOSPI.h is where the names are declared, so its own references must sit
-# inside the guard. The guard list decides what an absent file means: a file whose guards the header
-# still defines cannot be checked, while a file whose guards the header never defines is legitimately
-# absent, which is ShareableGainMap.cpp in 18.3.1.
+# inside the guard. The guard list decides what an absent file means: a file whose name class is
+# still live in the tree cannot be checked, while a file whose name class the tree never shows is
+# legitimately absent, which is ShareableGainMap.cpp in 18.3.1.
 CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("WebCore/PAL/pal/spi/cg/ImageIOSPI.h", (HDR_MACRO, DISABLE_MACRO, ENABLE_MACRO)),
     ("WebCore/platform/graphics/cg/ImageDecoderCG.cpp", (HDR_MACRO,)),
@@ -448,21 +448,44 @@ def reachable_references(source_root: Path) -> list[str]:
     return findings
 
 
-def missing_consumers(source_root: Path, header: Path) -> list[str]:
-    """Return each CONSUMER file that is absent while a guard its names need still has a block.
+def names_a_file_can_carry(guards: tuple[str, ...]) -> set[str]:
+    """Return the absent names whose guards make them reachable through a file with `guards`."""
+    return {name for name, name_guards in NAME_GUARDS.items() if set(name_guards) & set(guards)}
 
-    The 18.3.1 tree carries the two CGImageSource blocks and no HDR block: WebPage.cpp and
-    WebProcessCocoa.mm must be there, while ShareableGainMap.cpp is legitimately absent because the
-    HDR macro it needs has no block to read. A file whose guard the header does define but which is
-    gone from the tree cannot be checked, so the caller names it instead of letting its names leave
-    coverage. A file guarded by several macros is only excused when every one of them has no block.
+
+def live_names(source_root: Path) -> set[str]:
+    """Return every absent name some listed file that exists still spells outside a comment."""
+    live: set[str] = set()
+    for relative, _ in CONSUMERS:
+        path = source_root / relative
+        if not path.is_file():
+            continue
+        text = "\n".join(strip_comments(path.read_text(encoding="utf-8", errors="replace")))
+        live.update(NAME.findall(text))
+    return live
+
+
+def missing_consumers(source_root: Path, header: Path) -> list[str]:
+    """Return each CONSUMER file that is absent while the tree still shows its names are live.
+
+    A file is excused only when the tree holds no trace of the names it can carry: neither a gate
+    macro of those names has a block, nor does any listed file that exists still spell one of them.
+    The 18.3.1 tree is the shape that is excused -- it carries the two CGImageSource blocks, no HDR
+    block, and no HDR name anywhere, so its absent ShareableGainMap.cpp has nothing to miss. A tree
+    that does spell one of those names while the file is gone cannot be checked, so the caller names
+    the file instead of letting its references leave coverage unseen.
     """
-    defined = {block for block in GATE_MACROS if extract_block(header, block) is not None}
-    return [
-        relative
-        for relative, guards in CONSUMERS
-        if not (source_root / relative).is_file() and any(guard in defined for guard in guards)
-    ]
+    defined = {macro for macro in GATE_MACROS if extract_block(header, macro) is not None}
+    live = live_names(source_root)
+    missing: list[str] = []
+    for relative, guards in CONSUMERS:
+        if (source_root / relative).is_file():
+            continue
+        if any(guard in defined for guard in guards):
+            missing.append(relative)
+        elif names_a_file_can_carry(guards) & live:
+            missing.append(relative)
+    return missing
 
 
 def absent_consumers(source_root: Path, header: Path) -> list[str]:
@@ -478,9 +501,11 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
     needed" and "could not tell" would let the precheck loop read a parse failure as a legitimate
     skip and build for hours before the device aborts.
 
-    A CONSUMER file that is absent while a guard its names need still has a block is CANNOT_TELL: the
-    gate cannot say whether that file references an absent name. In the 18.3.1 shape every absent
-    file's guard has no block, so only a note is printed.
+    A CONSUMER file that is absent while the tree still shows its names are live is CANNOT_TELL:
+    the gate cannot say whether that file references an absent name. "Live" means one of the file's
+    gate macros has a block, or a listed file that exists still spells a name the absent file can
+    carry. In the 18.3.1 shape the absent ShareableGainMap.cpp passes neither test, so only a note
+    is printed.
     """
     macro_failures: list[str] = []
     with tempfile.TemporaryDirectory(prefix="imageio-hdr-gate-") as tmp:
@@ -505,8 +530,9 @@ def needs_gate(header: Path, source_root: Path | None, clang: str) -> int:
     if source_root is not None:
         absent = absent_consumers(source_root, header)
         for relative in absent:
-            print(f"note: {relative} is not under {source_root}, and none of its guards has a block "
-                  f"in {header}, so there is nothing to check there")
+            print(f"note: {relative} is not under {source_root}: none of its guards has a block "
+                  f"in {header}, and no listed file that exists still spells a name it can carry, "
+                  f"so there is nothing to check there")
         if len(absent) == len(CONSUMERS):
             print(f"not needed: no listed consumer file exists under {source_root}")
         elif absent:
@@ -564,8 +590,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(f"SKIP: {args.platform_have} defines none of {', '.join(GATE_MACROS)}")
         for relative in absent_consumers(args.source_root, args.platform_have) if args.source_root else []:
-            print(f"note: {relative} is not under {args.source_root}, and none of its guards has a "
-                  f"block in {args.platform_have}, so there is nothing to check there")
+            print(f"note: {relative} is not under {args.source_root}: none of its guards has a "
+                  f"block in {args.platform_have}, and no listed file that exists still spells a "
+                  f"name it can carry, so there is nothing to check there")
         if findings:
             print("FAIL: an ImageIO name exists in a tree that never defines its guard:")
             for finding in findings:
@@ -604,8 +631,9 @@ def main(argv: list[str] | None = None) -> int:
             print("ok   every absent ImageIO name sits behind a guard that is off")
         else:
             for relative in excused:
-                print(f"note: {relative} is not under {args.source_root}, and none of its guards "
-                      f"has a block in {args.platform_have}, so there is nothing to check there")
+                print(f"note: {relative} is not under {args.source_root}: none of its guards "
+                      f"has a block in {args.platform_have}, and no listed file that exists still "
+                      f"spells a name it can carry, so there is nothing to check there")
 
     if failures:
         print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)

@@ -188,13 +188,12 @@ def case(label: str, body: str, expected_status: int, expected: str | tuple[str,
 
 def absent_case(label: str, removed: str | tuple[str, ...], expected_status: int,
                 expected: str | tuple[str, ...], absent_fragment: str | None = None,
-                platform_have: str = PLATFORM_HAVE, *arguments: str) -> None:
+                platform_have: str = PLATFORM_HAVE, *arguments: str,
+                consumers: dict[str, str] | None = None) -> None:
     """Run with listed consumer files removed from a tree whose header decides their guards."""
     with tempfile.TemporaryDirectory(prefix="imageio-hdr-gate-test-") as directory:
-        header, source_root = write_tree(
-            Path(directory), platform_have,
-            {GAIN_MAP: HEADER + "}\n"},
-        )
+        written = {GAIN_MAP: HEADER + "}\n", **(consumers or {})}
+        header, source_root = write_tree(Path(directory), platform_have, written)
         for relative in (removed,) if isinstance(removed, str) else removed:
             (source_root / relative).unlink()
         check(label, run(header, source_root, *arguments), expected_status, expected, absent_fragment)
@@ -327,6 +326,30 @@ def main() -> int:
                 [f"note: {GAIN_MAP} is not under", "Result: PASS (skipped)"], None, no_macro)
     absent_case("a tree whose header defines no HDR block answers 3 for --needs-gate", GAIN_MAP, 3,
                 "not needed: only 8 of the 9 listed consumer files were read", None, no_macro, "--needs-gate")
+
+    # The file-local excuse. This header defines the two CGImageSource blocks and no HDR block, and
+    # ImageDecoderCG.cpp carries only HDR-guarded names, so a rule that reads that file's own guards
+    # excuses it and its references leave coverage unseen. The tree still spells an HDR name in
+    # GraphicsContextCG.cpp, which is what makes the absence a finding: the surface is live, so the
+    # file that carries it cannot be gone without the gate losing a scan.
+    hdr_site = "#if HAVE(SUPPORT_HDR_DISPLAY_APIS)\n" + SITE + "#endif\n"
+    absent_case("a file guarded by a macro without a block is a finding while its names are live",
+                "WebCore/platform/graphics/cg/ImageDecoderCG.cpp", 1,
+                ["FAIL WebCore/platform/graphics/cg/ImageDecoderCG.cpp: not found under",
+                 "so its absent ImageIO names are not checked"],
+                "ok   every absent ImageIO name sits behind a guard that is off", SOURCES_ONLY,
+                consumers={"WebCore/platform/graphics/cg/GraphicsContextCG.cpp": hdr_site})
+    absent_case("that absence cannot be told for --needs-gate",
+                "WebCore/platform/graphics/cg/ImageDecoderCG.cpp", 1,
+                "cannot tell: WebCore/platform/graphics/cg/ImageDecoderCG.cpp is not under",
+                None, SOURCES_ONLY, "--needs-gate",
+                consumers={"WebCore/platform/graphics/cg/GraphicsContextCG.cpp": hdr_site})
+    # The same absence with no HDR name anywhere in the tree is still excused: that is the 18.3.1
+    # shape, and excusing it is what keeps that tree green.
+    absent_case("that absence is excused when the tree spells none of its names",
+                "WebCore/platform/graphics/cg/ImageDecoderCG.cpp", 0,
+                ["note: WebCore/platform/graphics/cg/ImageDecoderCG.cpp is not under",
+                 "Result: PASS"], "FAIL", SOURCES_ONLY)
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
