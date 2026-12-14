@@ -475,6 +475,9 @@ check "偏好 bundle 的二进制在位" present "$ROOT/var/jb/Library/Preferenc
 check "未写 apps 域时生效数与收录数相等" test "$(counts_equal)" = "yes"
 
 echo "== 案例 2：同版本重装 =="
+# 不先存快照，重装会从案例 1 之前的 lower.tar 解包，等于又做一次全新安装：
+# 基线由本次重装自己写出来，后面对基线的断言就失去了意义。
+snapshot
 check "dpkg -i 重装返回 0" dpkg_call current -i "$DEB"
 check "状态仍是 install ok installed" status_ok
 check "基线没有被覆盖" \
@@ -518,7 +521,11 @@ check "basebin 配置逐字节还原" \
 check "基线目录保留" present "$ROOT/var/jb/var/lib/sunoaki/webkit-override/basebin-config.plist.baseline"
 
 echo "== 案例 5：清除，连跑两次 =="
+snapshot
 check "第一次 --purge 返回 0" dpkg_call current --purge "$PKG"
+# 同理：不存快照，第二次 purge 会拿第一次 purge 之前的包状态重跑，测不到
+# 「已清除之后再清除一次」。
+snapshot
 check "第二次 --purge 返回 0" dpkg_call current --purge "$PKG"
 # purge 成功后 dpkg 会把条目完全移出数据库，-s 直接报「未安装」，
 # Status 行也不再写 purge ok not-installed。
