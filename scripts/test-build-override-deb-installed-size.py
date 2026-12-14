@@ -29,6 +29,22 @@ The cases:
   field out of the artifact, so a build that computed the number and then failed to write it into
   the staged control cannot pass.
 
+  `case_non_utf8_stderr` runs the same runner twice against bytes that are not UTF-8: once on a
+  stub that writes b'before\xef\x41after\n' to stderr and exits 3, once on a copy of packaging/
+  with that same printf and an `exit 1` inserted before the closing report. The stub half requires
+  the call to return rather than raise, the exit status to be the stub's, the decoded text to hold
+  a U+FFFD between `before` and `after`, and the failure detail to name the `ef 41` pair. The stub
+  half runs with LC_ALL and LANG pinned to C, so the bytes are the same on every host; the pin
+  reaches the child only, and this process decodes what it captured, so what that half proves is
+  strict-versus-replace decoding and the raw-byte evidence, not locale-independence. The copy
+  half requires the same of a real build, under the suite's own environment, so the detail a
+  failing case prints is the one an operator would read on the runner. The runner decodes the
+  child's bytes as UTF-8 with errors='replace' instead of subprocess's `text=True`, which decodes
+  with the locale encoding and strict errors: on macos-15 run 49315709459 a single 0xef byte at
+  offset 110 of the build's stderr raised UnicodeDecodeError out of this suite after one PASS,
+  which took the other ten checks and every suite after it in the step with it. What wrote that
+  byte is still unknown, so the point is that the next run reports it instead of aborting.
+
   `case_stale_declaration` ages the tracked control file to `Installed-Size: 260` on a copy of the
   tree and requires the build to fail naming both 260 and 173. The `sed` write still replaces the
   field with the computed value, so what fails here is the comparison against the tracked
@@ -95,6 +111,11 @@ PAYLOAD_BYTES = 176640
 PAYLOAD_SIZE = 173
 STALE_SIZE = 260
 
+# Two bytes no UTF-8 decoder accepts: 0xEF opens a three-byte sequence and 0x41 is not a
+# continuation byte. The text on either side stays readable, so the case can require both, and the
+# runner has to turn the pair into U+FFFD instead of raising.
+INVALID_SEQUENCE = b"before\xef\x41after\n"
+
 # One fixed epoch, so the package size and sha256 are comparable across the builds one case makes.
 # No package size or digest is pinned as a constant: dpkg-deb's two gzip members carry zlib's
 # OS_CODE at offset 9 of each member header, 3 on Linux and 19 on Apple, so the same payload
@@ -121,15 +142,54 @@ def rounded_kib(total: int) -> int:
     return (total + 1023) // 1024
 
 
+class BuildRun(subprocess.CompletedProcess[str]):
+    """One build's output, decoded as UTF-8 with undecodable bytes replaced, and its stderr kept.
+
+    This is a CompletedProcess, so every call site reads `returncode`, `stdout` and `stderr` as it
+    did when the runner asked subprocess for text. It does not ask subprocess: `text=True` decodes
+    with the locale encoding and strict errors, so the first 0xEF byte a child wrote to stderr
+    raised UnicodeDecodeError out of the runner on macos-15 run 49315709459 and took the suite with
+    it, after one PASS. Decoding here turns that byte into U+FFFD and keeps the raw bytes, which
+    `detail` prints so a reader can see which byte arrived without re-running the build.
+    """
+
+    raw_stderr: bytes
+
+    def __init__(self, result: subprocess.CompletedProcess[bytes]) -> None:
+        stderr = result.stderr or b""
+        super().__init__(result.args, result.returncode,
+                         (result.stdout or b"").decode("utf-8", errors="replace"),
+                         stderr.decode("utf-8", errors="replace"))
+        self.raw_stderr = stderr
+
+    def detail(self) -> str:
+        """Both streams decoded, then the raw stderr as bytes and as hex.
+
+        The decoded text cannot carry the undecodable bytes: each one reads as U+FFFD. The repr
+        escapes them, and the hex listing names each one as a byte value, which is what a
+        `position 110: invalid continuation byte 0xef` in a traceback used to say.
+        """
+        return "\n".join([f"exit {self.returncode}",
+                          f"stdout:\n{self.stdout}",
+                          f"stderr:\n{self.stderr}",
+                          f"raw stderr ({len(self.raw_stderr)} bytes): {self.raw_stderr!r}",
+                          f"raw stderr bytes: {self.raw_stderr.hex(' ')}"])
+
+
 def run_build(script: Path, out: Path, *, umask: int | None = None,
               tmpdir: Path | None = None,
-              environment: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+              environment: dict[str, str] | None = None,
+              extra_environment: dict[str, str] | None = None
+              ) -> subprocess.CompletedProcess[str]:
     """Run one build of script into out.
 
     umask is applied by the shell that launches the build, since it is a builtin with no environment
     form. tmpdir, when given, becomes TMPDIR, which is where the script stages the tree; that is how
     the filesystem case moves the staging tree onto another filesystem. environment replaces the
     inherited environment entirely, which is how the macOS-surface case puts its shims first on PATH.
+    extra_environment is applied over whichever of those two the run starts from, so a case can pin
+    one variable without restating the environment: the non-UTF-8 case uses it to force LC_ALL and
+    LANG to C.
 
     The script copies the preference bundle into the payload tree it reads from, and that directory
     is ignored by git. A run of the real script in place would therefore leave it in the checkout,
@@ -140,6 +200,7 @@ def run_build(script: Path, out: Path, *, umask: int | None = None,
         if tmpdir is not None:
             environment["TMPDIR"] = str(tmpdir)
     environment["SOURCE_DATE_EPOCH"] = str(FIXED_EPOCH)
+    environment.update(extra_environment or {})
     if umask is None:
         argv = ["bash", str(script), "--out", str(out)]
     else:
@@ -148,7 +209,9 @@ def run_build(script: Path, out: Path, *, umask: int | None = None,
     bundle = script.parent / "override" / "payload" / "Library" / "PreferenceBundles"
     preexisting = bundle.exists()
     try:
-        return subprocess.run(argv, capture_output=True, text=True, env=environment, timeout=180)
+        # Bytes, not text: the decoding is BuildRun's, so a child byte outside UTF-8 becomes U+FFFD
+        # in the message instead of raising out of this call.
+        return BuildRun(subprocess.run(argv, capture_output=True, env=environment, timeout=180))
     finally:
         if not preexisting and bundle.exists():
             shutil.rmtree(bundle)
@@ -160,26 +223,28 @@ def one_package(out: Path) -> Path | None:
 
 
 def declared_size(deb: Path) -> str | None:
-    result = subprocess.run(["dpkg-deb", "-f", str(deb), "Installed-Size"],
-                            capture_output=True, text=True)
+    # Every helper here decodes through BuildRun too: a strict decode of dpkg-deb's or du's output
+    # would abort the suite exactly as the build runner's did, and these read the same tree.
+    result = BuildRun(subprocess.run(["dpkg-deb", "-f", str(deb), "Installed-Size"],
+                                     capture_output=True))
     return result.stdout.strip() if result.returncode == 0 else None
 
 
 def extract(deb: Path, into: Path) -> bool:
     into.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(["dpkg-deb", "-x", str(deb), str(into)], capture_output=True, text=True)
+    result = BuildRun(subprocess.run(["dpkg-deb", "-x", str(deb), str(into)], capture_output=True))
     return result.returncode == 0
 
 
 def block_usage(tree: Path) -> int | None:
-    result = subprocess.run(["du", "-sk", str(tree)], capture_output=True, text=True)
+    result = BuildRun(subprocess.run(["du", "-sk", str(tree)], capture_output=True))
     if result.returncode != 0:
         return None
     return int(result.stdout.split()[0])
 
 
 def sha256(path: Path) -> str:
-    result = subprocess.run(["sha256sum", str(path)], capture_output=True, text=True)
+    result = BuildRun(subprocess.run(["sha256sum", str(path)], capture_output=True))
     return result.stdout.split()[0] if result.returncode == 0 else ""
 
 
@@ -218,7 +283,7 @@ def case_real_package() -> None:
         out.mkdir()
         result = run_build(SCRIPT, out)
         if result.returncode != 0:
-            check(label, False, f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+            check(label, False, result.detail())
             return
         package = one_package(out)
         if package is None:
@@ -241,6 +306,80 @@ def case_real_package() -> None:
               f"updated together")
 
 
+def case_non_utf8_stderr() -> None:
+    label = "a non-UTF-8 stderr returns a failed run carrying the bytes, instead of raising"
+    with tempfile.TemporaryDirectory(prefix="override-size-bytes-") as work:
+        root = Path(work)
+        stub = root / "stub.sh"
+        escaped = "".join(f"\\{byte:03o}" for byte in INVALID_SEQUENCE)
+        stub.write_text(f"printf '{escaped}' >&2\nexit 3\n", encoding="ascii")
+        out = root / "stub-out"
+        out.mkdir()
+        try:
+            # The stub runs with LC_ALL and LANG pinned to C, so the bytes it writes are the same
+            # on every host. The pin reaches the child only: this process decodes what it captured,
+            # so a runner that consulted the preferred encoding would still pass here on a UTF-8
+            # host. What this half pins is strict-versus-replace decoding and the raw-byte evidence.
+            result = run_build(stub, out, extra_environment={"LC_ALL": "C", "LANG": "C"})
+        except UnicodeDecodeError as error:
+            check(label, False, f"the runner raised instead of returning: {error}")
+            return
+        detail = result.detail()
+        problems = []
+        if result.returncode != 3:
+            problems.append(f"the exit status is {result.returncode}, the stub exits 3")
+        if "before" not in result.stderr or "after" not in result.stderr:
+            problems.append(f"the decoded text loses the readable part: {result.stderr!r}")
+        if "\ufffdAafter" not in result.stderr:
+            problems.append(f"the invalid bytes are not U+FFFD followed by 'A': {result.stderr!r}")
+        if "ef 41" not in detail:
+            problems.append(f"the failure detail does not name the ef 41 pair:\n{detail}")
+        if result.raw_stderr != INVALID_SEQUENCE:
+            problems.append(f"the kept bytes are {result.raw_stderr!r}, not {INVALID_SEQUENCE!r}")
+        check(label + " (stub)", not problems, "\n".join(problems))
+
+        # The same runner on the real build, forced to write those bytes: the detail a failing case
+        # prints has to be the one an operator reads on the runner, not only the stub's.
+        script, tmp = probe_tree(root, CONTROL.read_text(encoding="utf-8"))
+        # Escaped octal, so the injected line stays valid UTF-8 shell: the bytes are produced by
+        # printf at run time, and the script text around them stays ASCII.
+        escaped = "".join(f"\\{byte:03o}" for byte in INVALID_SEQUENCE)
+        forced_line = f"printf '{escaped}' >&2\nexit 1\n"
+        text = script.read_text(encoding="utf-8")
+        injected = text.replace("say \"包：$DEB\"\n", forced_line + "say \"包：$DEB\"\n", 1)
+        if injected == text:
+            check(label + " (real build)", False,
+                  "the suite could not find the closing report to insert the printf above")
+            return
+        script.write_text(injected, encoding="utf-8")
+        real_out = root / "real-out"
+        real_out.mkdir()
+        try:
+            forced = run_build(script, real_out, tmpdir=tmp)
+        except UnicodeDecodeError as error:
+            check(label + " (real build)", False,
+                  f"the runner raised instead of returning: {error}")
+            return
+        real_detail = forced.detail()
+        real_problems = []
+        if forced.returncode != 1:
+            real_problems.append(f"the exit status is {forced.returncode}, the forced byte exits 1")
+        if "\ufffdAafter" not in forced.stderr:
+            real_problems.append(f"the decoded text lost the invalid bytes: {forced.stderr!r}")
+        if "ef 41" not in real_detail:
+            real_problems.append(f"the failure detail does not name the ef 41 pair:\n{real_detail}")
+        # Contained, not equal: the real build may write warnings of its own to stderr, and this
+        # case must fail only when the forced sequence is missing from the evidence.
+        if INVALID_SEQUENCE not in forced.raw_stderr:
+            real_problems.append(f"the kept bytes {forced.raw_stderr!r} do not contain "
+                                 f"{INVALID_SEQUENCE!r}")
+        # The build has to fail here because of the forced exit, so the package is not reported:
+        # a case that only checked the decoding would pass on a run that had kept going.
+        if "包：" in forced.stdout:
+            real_problems.append(f"the run still reported a package:\n{forced.stdout}")
+        check(label + " (real build)", not real_problems, "\n".join(real_problems))
+
+
 def case_stale_declaration() -> None:
     label = f"a tracked Installed-Size of {STALE_SIZE} fails the build, naming both numbers"
     with tempfile.TemporaryDirectory(prefix="override-size-stale-") as work:
@@ -253,7 +392,7 @@ def case_stale_declaration() -> None:
         out = root / "out"
         out.mkdir()
         result = run_build(script, out, tmpdir=tmp)
-        combined = result.stdout + result.stderr
+        combined = result.detail()
         problems = []
         if result.returncode == 0:
             problems.append("the build exited 0 with a stale declaration in the control file")
@@ -295,7 +434,7 @@ def case_missing_write() -> None:
         out = root / "out"
         out.mkdir()
         result = run_build(script, out, tmpdir=tmp)
-        combined = result.stdout + result.stderr
+        combined = result.detail()
         problems = []
         if result.returncode == 0:
             problems.append("the build exited 0 with the stale value carried into the package")
@@ -348,8 +487,7 @@ def case_filesystem() -> None:
             try:
                 result = run_build(SCRIPT, out, tmpdir=stage)
                 if result.returncode != 0:
-                    check(f"{label} ({kind})", False,
-                          f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+                    check(f"{label} ({kind})", False, result.detail())
                     return
                 package = one_package(out)
                 if package is None:
@@ -391,8 +529,7 @@ def case_umask() -> None:
             out.mkdir()
             result = run_build(SCRIPT, out, umask=umask)
             if result.returncode != 0:
-                check(f"{label} (umask {umask:03o})", False,
-                      f"exit {result.returncode}\n{result.stdout}{result.stderr}")
+                check(f"{label} (umask {umask:03o})", False, result.detail())
                 return
             package = one_package(out)
             if package is None:
@@ -466,8 +603,7 @@ def case_macos_surface() -> None:
         baseline = run_build(SCRIPT, baseline_out, tmpdir=None)
         baseline_package = one_package(baseline_out)
         if baseline.returncode != 0 or baseline_package is None:
-            check(label, False, f"the baseline build failed: exit {baseline.returncode}\n"
-                                f"{baseline.stdout}{baseline.stderr}")
+            check(label, False, f"the baseline build failed:\n{baseline.detail()}")
             return
         baseline_size = baseline_package.stat().st_size
         baseline_digest = sha256(baseline_package)
@@ -479,10 +615,10 @@ def case_macos_surface() -> None:
         environment["PATH"] = f"{bin_dir}:{environment.get('PATH', '')}"
         environment["M157_SHIM_SEEN"] = str(marker)
         result = run_build(SCRIPT, out, tmpdir=None, environment=environment)
-        combined = result.stdout + result.stderr
+        combined = result.detail()
         problems = []
         if result.returncode != 0:
-            check(label, False, f"exit {result.returncode}\n{combined}")
+            check(label, False, combined)
             return
         package = one_package(out)
         if package is None:
@@ -514,13 +650,13 @@ def case_macos_surface() -> None:
 
         # Rejection is the other half: a shim that stopped rejecting would let a build with
         # `-printf` or `sed -i` through, and the use above would then prove nothing about spellings.
-        used = subprocess.run([str(bin_dir / "find"), ".", "-printf", "%s\n"],
-                              capture_output=True, text=True)
+        used = BuildRun(subprocess.run([str(bin_dir / "find"), ".", "-printf", "%s\n"],
+                                       capture_output=True))
         check("the find shim rejects -printf as BSD does",
               used.returncode != 0 and "unknown primary" in used.stderr,
               f"exit {used.returncode}, stderr {used.stderr!r}")
-        used = subprocess.run([str(bin_dir / "sed"), "-i", "s/x/y/", str(CONTROL)],
-                              capture_output=True, text=True)
+        used = BuildRun(subprocess.run([str(bin_dir / "sed"), "-i", "s/x/y/", str(CONTROL)],
+                                       capture_output=True))
         check("the sed shim rejects a bare -i as BSD does",
               used.returncode != 0, f"exit {used.returncode}, stderr {used.stderr!r}")
 
@@ -603,6 +739,7 @@ def main() -> int:
             return 2
 
     case_structure()
+    case_non_utf8_stderr()
     case_real_package()
     case_stale_declaration()
     case_missing_write()

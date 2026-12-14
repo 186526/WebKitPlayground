@@ -135,6 +135,39 @@ def deb_mtimes(deb: Path) -> list[int]:
         return [member.mtime for member in archive.getmembers()]
 
 
+class BuildRun(subprocess.CompletedProcess[str]):
+    """One build's output, decoded as UTF-8 with undecodable bytes replaced, and its stderr kept.
+
+    This is a CompletedProcess, so every call site reads `returncode`, `stdout` and `stderr` as it
+    did when the runner asked subprocess for text. It does not ask subprocess: `text=True` decodes
+    with the locale encoding and strict errors, so one byte outside UTF-8 raised UnicodeDecodeError
+    out of the sibling suite scripts/test-build-override-deb-installed-size.py on macos-15 run
+    49315709459 and took every later check with it. Decoding here turns such a byte into U+FFFD and
+    keeps the raw bytes, which `detail` prints so a reader can see which byte arrived.
+    """
+
+    raw_stderr: bytes
+
+    def __init__(self, result: subprocess.CompletedProcess[bytes]) -> None:
+        stderr = result.stderr or b""
+        super().__init__(result.args, result.returncode,
+                         (result.stdout or b"").decode("utf-8", errors="replace"),
+                         stderr.decode("utf-8", errors="replace"))
+        self.raw_stderr = stderr
+
+    def detail(self) -> str:
+        """Both streams decoded, then the raw stderr as escaped bytes and as hex.
+
+        The decoded text cannot carry the undecodable bytes: each one reads as U+FFFD. The repr
+        escapes them, and the hex listing names each one as a byte value.
+        """
+        return "\n".join([f"exit {self.returncode}",
+                          f"stdout:\n{self.stdout}",
+                          f"stderr:\n{self.stderr}",
+                          f"raw stderr ({len(self.raw_stderr)} bytes): {self.raw_stderr!r}",
+                          f"raw stderr bytes: {self.raw_stderr.hex(' ')}"])
+
+
 def run_build(out: Path, epoch: int | None, umask: int | None = None) -> subprocess.CompletedProcess[str]:
     """Run the real build into out, with SOURCE_DATE_EPOCH set to epoch or dropped entirely.
 
@@ -161,26 +194,28 @@ def run_build(out: Path, epoch: int | None, umask: int | None = None) -> subproc
         argv = ["bash", "-c", f'umask {umask:03o}; exec bash "$@"', "bash",
                 str(SCRIPT), "--out", str(out)]
     try:
-        return subprocess.run(
-            argv, capture_output=True, text=True, env=environment, timeout=180,
-        )
+        # Bytes, not text: BuildRun decodes, so a child byte outside UTF-8 becomes U+FFFD in the
+        # message instead of raising out of this call.
+        return BuildRun(subprocess.run(argv, capture_output=True, env=environment, timeout=180))
     finally:
         if not preexisting and bundle.exists():
             shutil.rmtree(bundle)
 
 
 def build_once(work: Path, name: str, epoch: int | None,
-               umask: int | None = None) -> tuple[Path, str] | None:
-    """Build into work/name and return the package path and combined output, or None on failure."""
+               umask: int | None = None) -> tuple[Path | None, str]:
+    """Build into work/name and return the package path, or None, plus the run's detail.
+
+    The detail is the runner's decoded output with the raw stderr beside it, so a case that fails
+    on a non-zero exit reports the bytes the build wrote rather than only its exit status.
+    """
     out = work / name
     out.mkdir()
     result = run_build(out, epoch, umask)
-    if result.returncode != 0:
-        return None
     packages = sorted(out.glob("*.deb"))
-    if len(packages) != 1:
-        return None
-    return packages[0], result.stdout + result.stderr
+    if result.returncode != 0 or len(packages) != 1:
+        return None, result.detail()
+    return packages[0], result.detail()
 
 
 def with_mtime(path: Path, seconds: int, action):
@@ -197,12 +232,12 @@ def case_fixed_epoch() -> None:
     label = "two builds at a fixed epoch are byte-identical"
     with tempfile.TemporaryDirectory(prefix="override-deb-epoch-") as work:
         root = Path(work)
-        first = build_once(root, "first", FIXED_EPOCH)
-        second = build_once(root, "second", FIXED_EPOCH)
-        if first is None or second is None:
-            check(label, False, "one of the two builds exited non-zero")
+        one, one_detail = build_once(root, "first", FIXED_EPOCH)
+        two, two_detail = build_once(root, "second", FIXED_EPOCH)
+        if one is None or two is None:
+            check(label, False, "one of the two builds exited non-zero or made no package:\n"
+                                f"first:\n{one_detail}\nsecond:\n{two_detail}")
             return
-        (one, _), (two, _) = first, second
         problems = []
         if one.stat().st_size != two.stat().st_size:
             problems.append(f"sizes differ: {one.stat().st_size} and {two.stat().st_size}")
@@ -215,20 +250,20 @@ def case_older_mtime() -> None:
     label = "a payload file older than the epoch does not change the package"
     with tempfile.TemporaryDirectory(prefix="override-deb-older-") as work:
         root = Path(work)
-        baseline = build_once(root, "baseline", FIXED_EPOCH)
-        if baseline is None:
-            check(label, False, "the baseline build exited non-zero")
+        before, baseline_detail = build_once(root, "baseline", FIXED_EPOCH)
+        if before is None:
+            check(label, False, "the baseline build exited non-zero or made no package:\n"
+                                f"{baseline_detail}")
             return
-        before, _ = baseline
 
         def build_older():
             return build_once(root, "older", FIXED_EPOCH)
 
-        after = with_mtime(PAYLOAD_FILE, OLDER_MTIME, build_older)
-        if after is None:
-            check(label, False, "the build with the older mtime exited non-zero")
+        older, older_detail = with_mtime(PAYLOAD_FILE, OLDER_MTIME, build_older)
+        if older is None:
+            check(label, False, f"the build with the older mtime exited non-zero or made no "
+                                f"package:\n{older_detail}")
             return
-        older, _ = after
         problems = []
         if sha256(older) != sha256(before):
             problems.append(
@@ -245,20 +280,20 @@ def case_newer_mtime() -> None:
     label = "a payload file newer than the epoch does not change the package"
     with tempfile.TemporaryDirectory(prefix="override-deb-newer-") as work:
         root = Path(work)
-        baseline = build_once(root, "baseline", FIXED_EPOCH)
-        if baseline is None:
-            check(label, False, "the baseline build exited non-zero")
+        before, baseline_detail = build_once(root, "baseline", FIXED_EPOCH)
+        if before is None:
+            check(label, False, "the baseline build exited non-zero or made no package:\n"
+                                f"{baseline_detail}")
             return
-        before, _ = baseline
 
         def build_newer():
             return build_once(root, "newer", FIXED_EPOCH)
 
-        after = with_mtime(PAYLOAD_FILE, NEWER_MTIME, build_newer)
-        if after is None:
-            check(label, False, "the build with the newer mtime exited non-zero")
+        newer, newer_detail = with_mtime(PAYLOAD_FILE, NEWER_MTIME, build_newer)
+        if newer is None:
+            check(label, False, f"the build with the newer mtime exited non-zero or made no "
+                                f"package:\n{newer_detail}")
             return
-        newer, _ = after
         check(label, sha256(newer) == sha256(before),
               f"sha256 changed from {sha256(before)} to {sha256(newer)}")
 
@@ -269,12 +304,12 @@ def case_umask() -> None:
         root = Path(work)
         built = {}
         for umask in UMASKS:
-            result = build_once(root, f"umask-{umask:03o}", FIXED_EPOCH, umask)
-            if result is None:
+            package, detail = build_once(root, f"umask-{umask:03o}", FIXED_EPOCH, umask)
+            if package is None:
                 check(f"{label} (umask {umask:03o})", False,
-                      "the build exited non-zero")
+                      f"the build exited non-zero or made no package:\n{detail}")
                 return
-            built[umask] = result[0]
+            built[umask] = package
 
         reference = built[UMASKS[0]]
         problems = []
@@ -356,8 +391,10 @@ def case_structure() -> None:
 
 
 def commit_time() -> int | None:
-    result = subprocess.run(["git", "-C", str(REPO), "log", "-1", "--format=%ct"],
-                            capture_output=True, text=True)
+    # Decoded by BuildRun like the build runner: a strict decode here would abort the suite the
+    # same way, and this reads a child's output as that runner does.
+    result = BuildRun(subprocess.run(["git", "-C", str(REPO), "log", "-1", "--format=%ct"],
+                                     capture_output=True))
     if result.returncode != 0:
         return None
     stamp = result.stdout.strip()
@@ -371,11 +408,11 @@ def case_default_epoch() -> None:
         check(label, False, f"{REPO} has no git commit time to default to")
         return
     with tempfile.TemporaryDirectory(prefix="override-deb-default-") as work:
-        built = build_once(Path(work), "default", None)
-        if built is None:
-            check(label, False, "the build exited non-zero with SOURCE_DATE_EPOCH unset")
+        package, detail = build_once(Path(work), "default", None)
+        if package is None:
+            check(label, False, f"the build exited non-zero with SOURCE_DATE_EPOCH unset, or made "
+                                f"no package:\n{detail}")
             return
-        package, _ = built
         unexpected = sorted({mtime for mtime in deb_mtimes(package) if mtime != expected})
         check(label, not unexpected,
               f"tar headers carry {unexpected} instead of the commit time {expected}")
