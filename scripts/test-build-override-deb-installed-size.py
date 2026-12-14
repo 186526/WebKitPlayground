@@ -48,10 +48,19 @@ The cases:
   The computation reads no mode, so the umask cannot move the number; the sha256 half is the M153
   property that a mode-dependent value would break.
 
+  `case_macos_surface` puts two shims first on PATH and builds through them: a `find` that rejects
+  `-printf` the way BSD find does, and a `sed` that rejects a bare `-i` the way BSD sed does. The
+  build has to succeed and produce the same 40090-byte package, the same sha256 and the same field,
+  because .github/workflows/build-webkit.yml runs every scripts/test-*.py suite on macos-15 with
+  only `dpkg` and `coreutils` installed, and coreutils' gnubin supplies `stat`, `touch` and `mv` but
+  not `find` or `sed`. Two further checks run the shims directly, so a build that never reached
+  them cannot pass for the wrong reason.
+
   `case_structure` reads the script and requires the computation to sit after the payload copy and
-  before the dpkg-deb call, to read file sizes rather than blocks, and the gate to compare the
-  staged value with both the recomputation and the tracked declaration, with `die` messages that
-  name both numbers.
+  before the dpkg-deb call, to read file sizes rather than blocks through a spelling BSD find
+  accepts, to write the control through a temp file and `mv` rather than `sed -i`, and the gate to
+  compare the staged value with both the recomputation and the tracked declaration, with `die`
+  messages that name both numbers.
 
 The cases that need a wrong declaration or a missing write run a copy of the packaging tree, so the
 tracked control file is never rewritten.
@@ -80,6 +89,9 @@ STALE_SIZE = 260
 
 # One fixed epoch, so the package size and sha256 are comparable across the builds one case makes.
 FIXED_EPOCH = 1600000000
+# The package the tree produces at FIXED_EPOCH. The macOS-surface case pins it because the point
+# there is that the portable spelling changes no byte of the artifact.
+FIXED_SHA256 = "18dfb4c813c53c27fa57ed1048976a3eec8495488af2248e8417faf5fc365987"
 
 failures: list[str] = []
 
@@ -101,21 +113,24 @@ def rounded_kib(total: int) -> int:
 
 
 def run_build(script: Path, out: Path, *, umask: int | None = None,
-              tmpdir: Path | None = None) -> subprocess.CompletedProcess[str]:
+              tmpdir: Path | None = None,
+              environment: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Run one build of script into out.
 
     umask is applied by the shell that launches the build, since it is a builtin with no environment
     form. tmpdir, when given, becomes TMPDIR, which is where the script stages the tree; that is how
-    the filesystem case moves the staging tree onto another filesystem.
+    the filesystem case moves the staging tree onto another filesystem. environment replaces the
+    inherited environment entirely, which is how the macOS-surface case puts its shims first on PATH.
 
     The script copies the preference bundle into the payload tree it reads from, and that directory
     is ignored by git. A run of the real script in place would therefore leave it in the checkout,
     so this removes it again when the run is what created it.
     """
-    environment = dict(os.environ)
+    if environment is None:
+        environment = dict(os.environ)
+        if tmpdir is not None:
+            environment["TMPDIR"] = str(tmpdir)
     environment["SOURCE_DATE_EPOCH"] = str(FIXED_EPOCH)
-    if tmpdir is not None:
-        environment["TMPDIR"] = str(tmpdir)
     if umask is None:
         argv = ["bash", str(script), "--out", str(out)]
     else:
@@ -257,10 +272,15 @@ def case_missing_write() -> None:
             return
         script, tmp = probe_tree(root, stale)
         text = script.read_text(encoding="utf-8")
-        stripped, removed = re.subn(r'^\s*sed -i "s/\^Installed-Size: .*\n', "", text, count=1,
-                                    flags=re.MULTILINE)
+        # Drop the whole write: the sed into the temp file and the mv that puts it in place. What
+        # remains builds from the tracked control, so the package carries the stale value.
+        stripped, removed = re.subn(
+            r'^\s*sed "s/\^Installed-Size: .*\n\s*> "\$STAGE/DEBIAN/control\.new"\n'
+            r'\s*mv -f "\$STAGE/DEBIAN/control\.new".*\n',
+            "", text, count=1, flags=re.MULTILINE)
         if removed != 1:
-            check(label, False, "the suite could not find the sed write of Installed-Size to drop")
+            check(label, False,
+                  "the suite could not find the temp-file write of Installed-Size to drop")
             return
         script.write_text(stripped, encoding="utf-8")
         out = root / "out"
@@ -278,22 +298,27 @@ def case_missing_write() -> None:
 
 
 def filesystems() -> dict[str, Path]:
-    """One writable base directory per filesystem type this host offers, keyed by type.
+    """One writable base directory per filesystem this host offers, keyed by an identity for it.
 
     /tmp, /var/tmp and /dev/shm are the three a Linux host is likely to put on different
     filesystems; the temporary directory the suite runs under is the fallback. Two paths on the same
     filesystem are collapsed, because staging on both of them measures the same thing.
+
+    The identity comes from os.stat().st_dev, not from `stat -f -c %T`: the suite runs on the
+    macos-15 runner too, where GNU stat is the only stat and its `-f` means "filesystem" rather
+    than BSD's format flag. The device number is what tells two paths on different mounts apart,
+    and it needs no external tool at all.
     """
     bases: dict[str, Path] = {}
     candidates = [Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"), Path(tempfile.gettempdir())]
     for candidate in candidates:
         if not candidate.is_dir() or not os.access(candidate, os.W_OK):
             continue
-        kind = subprocess.run(["stat", "-f", "-c", "%T", str(candidate)],
-                              capture_output=True, text=True)
-        if kind.returncode != 0:
+        try:
+            device = os.stat(candidate).st_dev
+        except OSError:
             continue
-        bases.setdefault(kind.stdout.strip(), candidate)
+        bases.setdefault(str(device), candidate)
     return bases
 
 
@@ -375,6 +400,85 @@ def case_umask() -> None:
         check(label, not problems, "\n".join(problems))
 
 
+BSD_FIND_SHIM = r'''#!/bin/sh
+# BSD find has no -printf primary. Reject it the way it does, and pass everything else through to
+# the host find so the rest of the script keeps working.
+for argument in "$@"; do
+  case $argument in
+    -printf|-printf=*)
+      printf 'find: -printf: unknown primary or operator\n' >&2
+      exit 1
+      ;;
+  esac
+done
+exec %(real_find)s "$@"
+'''
+
+BSD_SED_SHIM = r'''#!/bin/sh
+# BSD sed's -i takes a required extension argument, so `sed -i "s/..."` consumes the expression as
+# the extension and then has no script to run. Reject the bare form the same way.
+if [ "${1:-}" = "-i" ]; then
+  printf 'sed: 1: "%%s": invalid command code\n' "${2:-}" >&2
+  exit 1
+fi
+exec %(real_sed)s "$@"
+'''
+
+
+def case_macos_surface() -> None:
+    label = "the build succeeds when find rejects -printf and sed -i demands an extension"
+    host_find = shutil.which("find")
+    host_sed = shutil.which("sed")
+    if host_find is None or host_sed is None:
+        print(f"SKIP {label} (no find or sed on PATH to forward the shims to)")
+        return
+    with tempfile.TemporaryDirectory(prefix="override-size-bsd-") as work:
+        root = Path(work)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "find").write_text(BSD_FIND_SHIM % {"real_find": host_find}, encoding="utf-8")
+        (bin_dir / "sed").write_text(BSD_SED_SHIM % {"real_sed": host_sed}, encoding="utf-8")
+        for name in ("find", "sed"):
+            (bin_dir / name).chmod(0o755)
+
+        out = root / "out"
+        out.mkdir()
+        environment = dict(os.environ)
+        environment["PATH"] = f"{bin_dir}:{environment.get('PATH', '')}"
+        result = run_build(SCRIPT, out, tmpdir=None, environment=environment)
+        combined = result.stdout + result.stderr
+        problems = []
+        if result.returncode != 0:
+            check(label, False, f"exit {result.returncode}\n{combined}")
+            return
+        package = one_package(out)
+        if package is None:
+            check(label, False, f"expected one package in {out}\n{combined}")
+            return
+        size = package.stat().st_size
+        digest = sha256(package)
+        field = declared_size(package)
+        if size != 40090:
+            problems.append(f"the package is {size} bytes, the pinned size is 40090")
+        if digest != FIXED_SHA256:
+            problems.append(f"sha256 is {digest}, the pinned value is {FIXED_SHA256}")
+        if field != str(PAYLOAD_SIZE):
+            problems.append(f"Installed-Size is {field}, the suite pins {PAYLOAD_SIZE}")
+        check(label, not problems, "\n".join(problems) + f"\n{combined}")
+
+        # The shims have to be the ones that ran, not the host tools: otherwise a build that still
+        # used -printf or -i would pass here for the wrong reason.
+        used = subprocess.run([str(bin_dir / "find"), ".", "-printf", "%s\n"],
+                              capture_output=True, text=True)
+        check("the find shim rejects -printf as BSD does",
+              used.returncode != 0 and "unknown primary" in used.stderr,
+              f"exit {used.returncode}, stderr {used.stderr!r}")
+        used = subprocess.run([str(bin_dir / "sed"), "-i", "s/x/y/", str(CONTROL)],
+                              capture_output=True, text=True)
+        check("the sed shim rejects a bare -i as BSD does",
+              used.returncode != 0, f"exit {used.returncode}, stderr {used.stderr!r}")
+
+
 def case_structure() -> None:
     label = "the script computes the field from file sizes and gates it on both comparisons"
     lines = SCRIPT.read_text(encoding="utf-8").splitlines()
@@ -384,7 +488,7 @@ def case_structure() -> None:
                 if re.match(r"^\s*dpkg-deb\s+--build\b", line)]
     compute_at = [index for index, line in enumerate(lines) if "INSTALLED_SIZE=$(find" in line]
     write_at = [index for index, line in enumerate(lines)
-                if re.match(r'^\s*sed -i .*Installed-Size', line)]
+                if re.match(r'^\s*sed .*Installed-Size', line)]
     if len(build_at) != 1:
         problems.append(f"expected one dpkg-deb --build line, found {len(build_at)}")
     if len(compute_at) != 1:
@@ -403,11 +507,28 @@ def case_structure() -> None:
     if write < compute:
         problems.append("the sed write sits before the computation it writes")
 
+    # File sizes, not blocks: `stat -c %s` is the byte count under coreutils, which the script
+    # already depends on for `stat -c %s` at its step 7. `-printf` is deliberately not accepted
+    # here even though it reads the same numbers: BSD find rejects it, and this script runs on the
+    # macos-15 runner that way. `-exec ... +` keeps one stat call per batch instead of one per file.
     computation = "\n".join(lines[compute:compute + 2])
-    if "-type f" not in computation or "-printf '%s\\n'" not in computation:
+    if "-type f" not in computation or "stat -c %s" not in computation:
         problems.append(f"the computation does not read regular-file byte sizes: {computation}")
+    if "-printf" in computation:
+        problems.append(f"the computation uses BSD-unknown find -printf: {computation}")
     if "du " in computation or "%b" in computation:
         problems.append(f"the computation reads block usage: {computation}")
+
+    # The in-place update has to be an explicit temp file plus mv: BSD sed's -i takes a required
+    # extension argument, so `sed -i "s/..."` is a usage error there and the build stops.
+    write_line = lines[write]
+    if re.search(r"\bsed\s+-i", write_line):
+        problems.append(f"the sed write uses BSD-incompatible -i: {write_line.strip()}")
+    # The write spans three lines: the sed with its continuation, and the mv that puts the temp
+    # file in place. Reading a window rather than one line keeps this from failing on the wrap.
+    if "mv " not in "\n".join(lines[write:write + 3]):
+        problems.append(f"the sed write does not move a temp file over the control: "
+                        f"{write_line.strip()}")
 
     gate = "\n".join(lines[compute:])
     if not re.search(r'\[ "\$installed_size" = "\$computed_size" \]', gate):
@@ -439,6 +560,7 @@ def main() -> int:
     case_real_package()
     case_stale_declaration()
     case_missing_write()
+    case_macos_surface()
     case_filesystem()
     case_umask()
 

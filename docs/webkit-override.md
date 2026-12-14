@@ -129,10 +129,12 @@ find "$STAGE" -type d -exec chmod 0755 {} +
 ```bash
 dpkg-deb -f artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb Installed-Size   # 173
 dpkg-deb -x artifacts/net.sunoaki.webkit-override_1.0.0_iphoneos-arm64.deb /tmp/is && \
-  find /tmp/is -type f -printf '%s\n' | awk '{s += $1} END {print int((s + 1023) / 1024)}'  # 173
+  find /tmp/is -type f -exec stat -c %s {} + | awk '{s += $1} END {print int((s + 1023) / 1024)}'  # 173
 ```
 
-`scripts/test-build-override-deb-installed-size.py` 钉住六种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、三种 umask 同一个字段与同一个 sha256、以及脚本里计算与读回的位置和形态。
+macOS 的 BSD `find` 没有 `-printf`，所以求和走 `stat -c %s`；这两条在 macOS 上也能跑。
+
+`scripts/test-build-override-deb-installed-size.py` 钉住七种情况：真实 dpkg-deb 打出的包字段等于自身解包树的字节数取整、仓库声明改成 260 时构建失败且同时写出两个数、去掉 `sed` 写入后陈旧声明仍经载荷比较失败、同一载荷在 tmpfs 与 btrfs 上声明同一个值（同时打印 `du -sk` 的 196 与 216 作对照）、三种 umask 同一个字段与同一个 sha256、把拒绝 `-printf` 的 `find` 与要求扩展名参数的 `sed` 放在 PATH 最前时构建仍打出同一个包（`macos-15` 的 CI 步骤只装 `dpkg` 与 `coreutils`，不含 `findutils` 与 `gnu-sed`，`find` 与 `sed` 因此仍是 BSD 版本）、以及脚本里计算与读回的位置和形态。
 
 核对两次构建是否逐字节相同：
 

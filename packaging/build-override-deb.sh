@@ -249,9 +249,16 @@ cp -a "$PAYLOAD/." "$STAGE/var/jb/"
 # umask 下都得到同一个值。块数不能用：同一棵树 du -sk 在 tmpfs 上读 196 KiB、在 btrfs 上读
 # 216 KiB，写进 control 会让同一个检出在不同机器上打出不同的包。向上取整只做一次，逐文件取整会
 # 多算 5 KiB（178 对 173）。这一行排在 chmod 与 touch 之前，权限位与 mtime 由后面两步统一。
-INSTALLED_SIZE=$(find "$STAGE/var/jb" -type f -printf '%s\n' \
+#
+# 写法要在 macOS 上也成立：BSD find 没有 -printf，BSD sed 的 -i 要求扩展名参数，两者都会让
+# 这一步在 .github/workflows/build-webkit.yml 的 macos-15 上失败。求和改用 coreutils 的
+# stat（这个脚本本来就依赖它，第 7 步末尾用 stat -c %s 读包大小，CI 的 gnubin 里有它），
+# 写入改成写临时文件再 mv 替换；紧随其后的 chmod 644 把权限定回原样。
+INSTALLED_SIZE=$(find "$STAGE/var/jb" -type f -exec stat -c %s {} + \
   | awk '{sum += $1} END {print int((sum + 1023) / 1024)}')
-sed -i "s/^Installed-Size: .*/Installed-Size: $INSTALLED_SIZE/" "$STAGE/DEBIAN/control"
+sed "s/^Installed-Size: .*/Installed-Size: $INSTALLED_SIZE/" "$STAGE/DEBIAN/control" \
+  > "$STAGE/DEBIAN/control.new"
+mv -f "$STAGE/DEBIAN/control.new" "$STAGE/DEBIAN/control"
 # 维护脚本必须可执行；plist 与普通文件被 launchd 要求不能有组写位，
 # 否则 bootstrap 返回 122。仓库里的权限位可能带着 664，这里统一收紧。
 chmod 755 "$STAGE"/DEBIAN/postinst "$STAGE"/DEBIAN/prerm "$STAGE"/DEBIAN/postrm
@@ -341,7 +348,7 @@ say "Depends: $depends"
 # 替身对任何 -f 都只回 Depends 那一行，读回会把每个构建都判成失败。读真实 deb 的字段由
 # scripts/test-build-override-deb-installed-size.py 覆盖，那一次构建用的是宿主真正的 dpkg-deb。
 installed_size=$(sed -n 's/^Installed-Size: //p' "$STAGE/DEBIAN/control")
-computed_size=$(find "$STAGE/var/jb" -type f -printf '%s\n' \
+computed_size=$(find "$STAGE/var/jb" -type f -exec stat -c %s {} + \
   | awk '{sum += $1} END {print int((sum + 1023) / 1024)}')
 declared_size=$(sed -n 's/^Installed-Size: //p' "$HERE/override/DEBIAN/control")
 [ "$installed_size" = "$computed_size" ] \
