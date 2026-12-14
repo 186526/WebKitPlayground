@@ -686,6 +686,24 @@ def is_macho(path):
     return magic in THIN_MAGICS or magic in FAT_MAGICS
 
 
+def display_path(value):
+    """The path as one printable line, with every byte that is not UTF-8 escaped.
+
+    os.walk hands back names decoded with surrogateescape, so a payload file whose
+    name carries a byte that is not UTF-8 arrives as a str holding a lone
+    surrogate.  Printing that to a UTF-8 stdout with strict errors raises
+    UnicodeEncodeError and the whole report is lost, which is why the report
+    escaping happens here and not at the print: a path that survives this can be
+    printed anywhere.  Encoding back with surrogateescape recovers the original
+    bytes, and decoding them with backslashreplace renders each such byte as
+    \\xNN.  A literal backslash is doubled first, so the escaping stays one-to-one
+    and a name holding the byte 0xef cannot read the same as one holding the four
+    characters that spell it.
+    """
+    return value.replace("\\", "\\\\").encode(
+        "utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def mach_slices(path, data):
     """The (offset, size) of every Mach-O slice in a thin or universal file.
 
@@ -754,7 +772,7 @@ def check_filetype(path, wanted_name):
             raise PayloadError("%s: requires %s, got %s (filetype %d)"
                                % (where, wanted_name, FILETYPE_NAMES.get(got, "unknown"), got))
     if len(slices) > 1:
-        print("  %s: %d slice(s), all %s" % (path, len(slices), wanted_name))
+        print("  %s: %d slice(s), all %s" % (display_path(path), len(slices), wanted_name))
 
 
 def payload_images(root):
@@ -835,7 +853,7 @@ def rewrite(root, prefix):
         image.append_rpaths(blobs)
         image.save()
         total += len(replacements)
-        print("  %s: rewrote %d load command(s)" % (os.path.relpath(path, root), len(replacements)))
+        print("  %s: rewrote %d load command(s)" % (display_path(os.path.relpath(path, root)), len(replacements)))
     print("Rewrote %d load command(s) across %d image(s)." % (total, len(plan)))
 
 
@@ -883,14 +901,26 @@ def verify_with_rabin2(tool, path, relative, dependencies, reexports):
     # status is a pass signal; both are checked here.  It also never lists an
     # LC_REEXPORT_DYLIB or LC_LOAD_UPWARD_DYLIB, so those names are checked
     # by the built-in parser only.
-    result = subprocess.run([tool, "-l", path], capture_output=True, text=True)
-    reported = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    if result.returncode != 0 or "ERROR" in result.stderr:
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        return ["%s: rabin2 -l could not read the image: %s" % (relative, detail[0] if detail else "no output")]
-    problems = ["%s: rabin2 -l still reports %s" % (relative, name)
+    #
+    # It is read as bytes and decoded with surrogateescape, not asked for text:
+    # rabin2 prints the load-command names verbatim, so an image whose name holds
+    # a byte that is not UTF-8 makes a strict decode raise UnicodeDecodeError
+    # before any report line is written.  surrogateescape gives the same str the
+    # built-in parser produced for that name, which is what lets the two readings
+    # be compared, and display_path escapes it for the message.
+    result = subprocess.run([tool, "-l", path], capture_output=True)
+    stdout = result.stdout.decode("utf-8", "surrogateescape")
+    stderr = result.stderr.decode("utf-8", "surrogateescape")
+    reported = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if result.returncode != 0 or "ERROR" in stderr:
+        detail = (stderr or stdout).strip().splitlines()
+        reason = detail[0] if detail else "no output"
+        return ["%s: rabin2 -l could not read the image: %s"
+                % (display_path(relative), display_path(reason))]
+    problems = ["%s: rabin2 -l still reports %s" % (display_path(relative), display_path(name))
                 for name in reported if name.startswith(FORBIDDEN_PREFIXES)]
-    problems += ["%s: rabin2 -l does not report the rewritten dependency %s" % (relative, name)
+    problems += ["%s: rabin2 -l does not report the rewritten dependency %s"
+                 % (display_path(relative), display_path(name))
                  for name in dependencies if name not in reexports and name not in reported]
     return problems
 
@@ -908,7 +938,8 @@ def verify(root, prefix):
         if tool:
             problems += verify_with_rabin2(tool, path, relative, dependencies, reexports)
         if not image_problems:
-            print("  %s: no system load paths, %d @rpath dependency(ies)" % (relative, len(dependencies)))
+            print("  %s: no system load paths, %d @rpath dependency(ies)"
+                  % (display_path(relative), len(dependencies)))
     if images == 0:
         problems.append("no Mach-O image found under %s" % root)
     if not tool:

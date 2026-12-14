@@ -36,6 +36,7 @@ Usage: python3 scripts/test-package-webkit-device-deb.py
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
@@ -1393,6 +1394,33 @@ def skip_without_dpkg_deb(label: str) -> bool:
     return True
 
 
+def skip_without_non_utf8_name(label: str, directory: Path) -> bool:
+    """Report a skip instead of a failure where the filesystem refuses a name that is not UTF-8.
+
+    The case has to create a file whose name holds a byte outside UTF-8, which is the input both
+    tools mishandled.  APFS refuses such a name at creation with OSError EILSEQ ("Illegal byte
+    sequence"), and that is by design rather than a host quirk: CPython skips its own
+    test_undecodable_filename on macOS for the same reason.  The CI job runs every
+    scripts/test-*.py suite on macos-15, so without this guard the OSError would escape main() and
+    take the other cases with it.
+
+    A skip costs no coverage here: the defect is the escaping of a name the filesystem would not
+    let the packaging script read either, so a filesystem that cannot hold the name cannot reach
+    the code under test.  Linux, where the name can exist, runs the case.
+    """
+    probe = os.path.join(os.fsencode(directory), b"probe\xef.dylib")
+    try:
+        with open(probe, "wb"):
+            pass
+    except OSError as error:
+        if error.errno != errno.EILSEQ:
+            raise
+        print(f"SKIP {label} (this filesystem refuses a name that is not UTF-8)")
+        return True
+    os.unlink(probe)
+    return False
+
+
 def make_deb(root: Path, images: dict[str, bytes], prefix: str = "var/jb") -> Path:
     """Write a package holding the given images under the install prefix.
 
@@ -1639,6 +1667,100 @@ def case_stale_seal_is_rejected() -> None:
             return
         if "does not cover" not in compare.stderr:
             failures.append(f"{label}: the violation did not explain the seal\n{compare.stderr}")
+            return
+    print(f"PASS {label}")
+
+
+def case_non_utf8_name_is_reported() -> None:
+    """A payload whose name is not UTF-8 must still be reported, not end the run in a traceback.
+
+    os.walk decodes names with surrogateescape, so a byte that is not UTF-8 arrives as a str
+    holding a lone surrogate.  Printing that to a UTF-8 stdout with strict errors raises
+    UnicodeEncodeError, which is what both tools did: the rewriter's verify died on its
+    "no system load paths" line, macho-code-signature.py survey died printing its row, and the
+    resigned line of compare died the same way.  The exit was 1 in each case either way, so the
+    gate could not tell a violation from a lost report, and STEP 6 reads that report.
+
+    Three checks, one per crash site: the rewriter's verify prints its line and exits 0, survey
+    prints a row and exits 0, and compare prints its resigned line and exits 0.  Each child is
+    captured as bytes so this case fails exactly as the tool did rather than through a decode in
+    the suite.  The escaped field has to read back as the original byte, not U+FFFD, which is
+    what tells escaping apart from replacing the name.
+
+    The fixture name is the input under test, and a filesystem that refuses it cannot hold the
+    file either, so the case reports a skip there instead of failing; see
+    skip_without_non_utf8_name.
+    """
+    label = "a name that is not UTF-8 is escaped in the report, not raised"
+    escaped = b"Lib\\xef.dylib"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        if skip_without_non_utf8_name(label, root):
+            return
+        tool = extract_tool(root / "macho-load-paths.py")
+
+        # The rewriter: one clean image, so verify has a reading to print for it.  rabin2 is off
+        # PATH because its own reading of the name is a separate question from this one.
+        tree = root / "verify"
+        tree.mkdir()
+        open(os.path.join(os.fsencode(tree), b"Lib\xef.dylib"), "wb").write(build_macho())
+        verify = subprocess.run([sys.executable, str(tool), "verify", str(tree), "/var/jb"],
+                                capture_output=True, env={**os.environ, "PATH": "/nonexistent"})
+        if b"Traceback" in verify.stderr:
+            failures.append(f"{label}: the rewriter raised\n{verify.stderr!r}")
+            return
+        if verify.returncode != 0 or b"no system load paths" not in verify.stdout:
+            failures.append(f"{label}: the rewriter printed no reading\n{verify!r}")
+            return
+        if escaped not in verify.stdout:
+            failures.append(f"{label}: the rewriter reported the name as something else\n{verify.stdout!r}")
+            return
+
+        # The signature tool.  survey prints the row, and compare prints the resigned line built
+        # from the same field, so both have to carry the escaped name.  A file whose name is not
+        # UTF-8 cannot be signed by sign_fixture (it encodes the name into the CodeDirectory
+        # identifier), so each version is signed at a plain name and then moved into place.
+        checker = Path(__file__).resolve().parent / "macho-code-signature.py"
+        signed = root / "signed"
+        signed.mkdir()
+        odd = os.path.join(os.fsencode(signed), b"Lib\xef.dylib")
+
+        def seal_named(identifier: str) -> bytes:
+            scratch = root / identifier
+            write_macho(scratch, build_macho())
+            sign_fixture(scratch)
+            return scratch.read_bytes()
+
+        open(odd, "wb").write(seal_named("A.dylib"))
+        survey = subprocess.run([sys.executable, str(checker), "survey", str(signed)],
+                                capture_output=True)
+        if b"Traceback" in survey.stderr:
+            failures.append(f"{label}: survey raised\n{survey.stderr!r}")
+            return
+        if survey.returncode != 0 or b"\tvalid\t" not in survey.stdout:
+            failures.append(f"{label}: survey printed no valid row\n{survey!r}")
+            return
+        if escaped not in survey.stdout:
+            failures.append(f"{label}: survey reported the name as something else\n{survey.stdout!r}")
+            return
+        before = root / "before.txt"
+        before.write_bytes(survey.stdout)
+        # The same seal shape under a different identifier is a new cdhash, which is the change
+        # compare reports on its resigned line.
+        open(odd, "wb").write(seal_named("B.dylib"))
+        compare = subprocess.run(
+            [sys.executable, str(checker), "compare", "--before", str(before), str(signed)],
+            capture_output=True,
+        )
+        if b"Traceback" in compare.stderr:
+            failures.append(f"{label}: compare raised on the resigned line\n{compare.stderr!r}")
+            return
+        if compare.returncode != 0 or b"resigned\t" + escaped not in compare.stdout:
+            failures.append(f"{label}: compare printed no resigned line for the name\n{compare!r}")
+            return
+        # The escaped name occupies one line, which is what keeps the tab-separated report parseable.
+        if len(compare.stdout.splitlines()) != 1:
+            failures.append(f"{label}: the report line was split\n{compare.stdout!r}")
             return
     print(f"PASS {label}")
 
@@ -2452,6 +2574,7 @@ exec {CP} "$@"''',
     case_rcodesign_writes_no_output()
     case_byte_identical_note()
     case_stale_seal_is_rejected()
+    case_non_utf8_name_is_reported()
     case_survey_follows_the_rewrite()
     case_step_banners_are_ordered()
     case_verify_deb_rejects_unrewritten()
