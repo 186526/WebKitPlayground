@@ -45,7 +45,7 @@ The cases, all against stub drivers because this host has no swiftc at all:
   `case_continuation_lines` splits the same assignment across physical lines with a trailing
   backslash, the form an xcconfig uses when a value is reflowed, and requires all four flags to reach
   the driver with no backslash among the arguments. Reading one physical line instead would test
-  `-strict-memory-safety`, hand the driver a literal `\`, and skip three flags; reverting the joined
+  `-strict-memory-safety`, hand the driver a literal backslash, and skip three flags; reverting the joined
   read makes this case fail with exactly that argv.
 
   `case_error_flags_only_skips` puts only the 626 file's WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS lines in
