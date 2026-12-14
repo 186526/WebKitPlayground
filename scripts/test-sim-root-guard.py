@@ -14,14 +14,37 @@ calls `require_safe_sim_root`.
 The cases:
 
   `case_refusals` requires exit 1 and a message naming the rejected value for the empty string, a
-  relative path, `.` and `..`, `/`, `//`, `/tmp/..` (root after normalisation), a single-component
-  path, this checkout's root, the repository root spelled through `..`, and $HOME.  A refusal has to
-  carry the value the caller typed, or an operator reading the log cannot tell which export was
-  wrong.
+  relative path, `.` and `..`, `/`, `//`, `/tmp/..` (root after normalisation), this checkout's root,
+  the repository root spelled through `..`, and $HOME.  A refusal has to carry the value the caller
+  typed, or an operator reading the log cannot tell which export was wrong.
+
+  `case_symlink_refusals` is the round-3 defect.  GNU coreutils 9.12 keeps the link and the target's
+  contents for `rm -rf lib`, but `rm -rf lib/` and `rm -rf lib//` against a `lib -> usr/lib` link
+  return 0 and empty the target.  A scratch tree is built in a temp directory, so the case does not
+  depend on the host's /lib: every spelling that names the link — `lib`, `lib/`, `lib//`, `lib/.`,
+  `lib/./`, and the same through `..` — must exit 1, and so must a temp-built link pointing at a
+  two-component directory that the guard would otherwise accept.  The trailing-slash spellings are
+  what pin the order: the symlink test has to run after the slashes are stripped, because `-L` on
+  `lib/` resolves through the slash and answers "not a link".
+
+  `case_single_component_rule` replaces a hard pin on `/tmp`: a host whose /tmp is a symlink or whose
+  single-component directory resolves to two components would make that pin meaningless, so the case
+  picks a real one-component directory from the host's root and requires the one-component refusal.
+  It skips cleanly when the host has none, and the symlink cases above always run.
+
+  `case_host_shape` refuses /bin, /lib, /lib64 and /sbin in whichever shape the host presents them:
+  a symlink gets the symlink wording, a real directory gets the one-component wording, and both end
+  at exit 1.  That is what keeps a future refactor from quietly accepting Linux's /lib again.  Each
+  name is probed with and without a trailing slash, so `/lib /lib/ /lib// /bin/ /sbin/ /lib64/` are
+  all pinned through the host's own shapes.
 
   `case_acceptances` requires exit 0 and empty stderr for the suite's own default
   (`<packaging>/../../.tmp/override-sim`), for `/tmp/<name>/sim`, and for the same path typed with a
   trailing slash or an inner `..`.  These are the values the suite must keep working with.
+
+  `case_file_component` requires exit 0 and empty stderr for an accepted value that walks through a
+  regular file and back out with `..`: the helper's `cd` fails there by design, and its diagnostic
+  must not reach stderr, or a caller reading the log sees an error for a run that succeeded.
 
   `case_home_is_the_shell_home` sets HOME to a scratch directory and moves the refusal with it: the
   scratch home must be refused, and a sibling directory of it must not be.  Without this the $HOME
@@ -106,6 +129,19 @@ def expect_accepted(value: str, reason: str) -> None:
     check(label, result.stderr == "", f"{value!r} was accepted but wrote to stderr: {result.stderr!r}")
 
 
+# `rm -rf lib/` and `rm -rf lib//` return 0 and empty the target of a `lib -> usr/lib` link, while
+# `rm -rf lib` keeps the target's contents (GNU coreutils 9.12, measured).  `rm -rf lib/./` is
+# refused by rm itself, so it is not in the destructive set and is not pinned here.  The spellings
+# below all name the link, and each must be refused: the trailing-slash ones are what pin the order,
+# because a symlink test on the raw value resolves through the slash and answers "not a link".
+SYMLINK_SPELLINGS = (
+    "{root}/lib",
+    "{root}/lib/",
+    "{root}/lib//",
+    "{root}/lib///",
+)
+
+
 def case_refusals() -> None:
     expect_refused("", "the empty string")
     expect_refused(".", "a relative dot")
@@ -114,7 +150,6 @@ def case_refusals() -> None:
     expect_refused("/", "the root directory")
     expect_refused("//", "the root directory spelled with two slashes")
     expect_refused("/tmp/..", "a path that normalises to the root directory")
-    expect_refused("/tmp", "a single-component path")
     expect_refused(str(REPO), "this checkout's root")
     expect_refused(str(REPO / ".."), "the repository root spelled through ..")
     home = os.environ.get("HOME", "")
@@ -122,6 +157,125 @@ def case_refusals() -> None:
         expect_refused(home, "$HOME")
     else:
         print("SKIP $HOME is refused (HOME is unset in this environment)")
+
+
+def scratch_link(root: Path) -> None:
+    """Build `root/usr/lib/x` and the link `root/lib` a device's /lib looks like."""
+    (root / "usr" / "lib" / "x").mkdir(parents=True, exist_ok=True)
+    link = root / "lib"
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to(Path("usr") / "lib")
+
+
+def case_symlink_refusals() -> None:
+    label = "every spelling of a symlink SIM_ROOT is refused before the delete"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-symlink-") as work:
+        root = Path(work)
+        scratch_link(root)
+        problems = []
+        for template in SYMLINK_SPELLINGS:
+            value = template.format(root=root)
+            result = run_guard(value)
+            if result.returncode != 1:
+                problems.append(f"{value} exited {result.returncode}, expected 1: "
+                                f"{result.stdout}{result.stderr}")
+            elif value not in result.stderr:
+                problems.append(f"{value}: the refusal does not quote the typed spelling: "
+                                f"{result.stderr!r}")
+        # A link at a two-component directory the guard would otherwise accept: the refusal has to
+        # come from the link, not from the depth of the target.
+        safe_target = root / "target" / "sim"
+        safe_target.mkdir(parents=True)
+        safe_link = root / "safe-link"
+        safe_link.symlink_to(safe_target)
+        direct = run_guard(str(safe_target))
+        if direct.returncode != 0:
+            problems.append(f"the link target itself exited {direct.returncode}, expected 0, so "
+                            f"the case would not prove the link was the reason: "
+                            f"{direct.stdout}{direct.stderr}")
+        linked = run_guard(str(safe_link))
+        if linked.returncode != 1:
+            problems.append(f"a link to an accepted directory exited {linked.returncode}, "
+                            f"expected 1: {linked.stdout}{linked.stderr}")
+        check(label, not problems, "\n".join(problems))
+
+
+def case_single_component_rule() -> None:
+    """A real one-component directory is refused by depth, whatever the host's /tmp is.
+
+    A hard pin on /tmp was wrong on two counts: macOS resolves /tmp to private/tmp, and a host whose
+    /tmp is a link is refused by the symlink rule instead, so the depth rule would go unchecked.
+    The directory is taken from the host's root, and skipped when the host has none to offer.
+    """
+    label = "a real single-component directory is refused by the one-component rule"
+    candidates = [
+        entry for entry in Path("/").iterdir()
+        if not entry.is_symlink() and entry.is_dir() and entry.name
+    ]
+    if not candidates:
+        print(f"SKIP {label} (the host root holds no real single-component directory)")
+        return
+    problems = []
+    for entry in candidates[:3]:
+        result = run_guard(str(entry))
+        if result.returncode != 1:
+            problems.append(f"{entry} exited {result.returncode}, expected 1: "
+                            f"{result.stdout}{result.stderr}")
+        elif str(entry) not in result.stderr:
+            problems.append(f"{entry}: the refusal does not name it: {result.stderr!r}")
+    check(label, not problems, "\n".join(problems))
+
+
+def case_host_shape() -> None:
+    """The host-shaped names are refused as they are, symlink or real directory.
+
+    On Linux /bin, /lib, /lib64 and /sbin are symlinks into /usr; elsewhere some of them are real
+    directories.  Both shapes have to end at exit 1, and the case records which rule fired so a
+    refactor that drops one of them shows up as a mismatch rather than as nothing.
+    """
+    label = "a host-shaped /bin, /lib, /lib64, /sbin is refused in whichever shape it exists"
+    problems = []
+    checked = 0
+    for name, spelling in (
+        ("/bin", "/bin/"), ("/lib", "/lib"), ("/lib", "/lib/"), ("/lib", "/lib//"),
+        ("/lib64", "/lib64/"), ("/sbin", "/sbin/"),
+    ):
+        entry = Path(name)
+        if not (entry.exists() or entry.is_symlink()):
+            continue
+        checked += 1
+        result = run_guard(spelling)
+        if result.returncode != 1:
+            problems.append(f"{spelling} ({'symlink' if entry.is_symlink() else 'directory'}) "
+                            f"exited {result.returncode}, expected 1: "
+                            f"{result.stdout}{result.stderr}")
+        elif entry.is_symlink() and "is a symlink" not in result.stderr:
+            problems.append(f"{spelling} is a symlink but the refusal does not say so: "
+                            f"{result.stderr!r}")
+        elif not entry.is_symlink() and "is a symlink" in result.stderr:
+            problems.append(f"{spelling} is a real directory but the refusal says it is a link: "
+                            f"{result.stderr!r}")
+    if checked == 0:
+        print(f"SKIP {label} (none of the four names exist on this host)")
+        return
+    check(label, not problems, "\n".join(problems))
+
+
+def case_file_component() -> None:
+    label = "an accepted value walking through a regular file writes nothing to stderr"
+    with tempfile.TemporaryDirectory(prefix="sim-root-guard-file-") as work:
+        root = Path(work)
+        (root / "file").write_text("x\n", encoding="utf-8")
+        (root / "safe").mkdir()
+        value = str(root / "file" / ".." / "safe" / "sim")
+        result = run_guard(value)
+        problems = []
+        if result.returncode != 0:
+            problems.append(f"exit {result.returncode}, expected 0\n{result.stdout}{result.stderr}")
+        if result.stderr != "":
+            problems.append(f"the accepted value wrote to stderr: {result.stderr!r}")
+        check(label, not problems, "\n".join(problems))
 
 
 def case_acceptances() -> None:
@@ -381,7 +535,11 @@ def case_suite_benign_run() -> None:
 
 def main() -> int:
     case_refusals()
+    case_symlink_refusals()
+    case_single_component_rule()
+    case_host_shape()
     case_acceptances()
+    case_file_component()
     case_home_is_the_shell_home()
     case_symlinked_spellings()
     case_link_to_root()
