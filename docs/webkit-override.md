@@ -94,7 +94,7 @@ sudo rm -rf $JB/Library/WebKitOverride
 
 ## 同一个源码树打出同一个包
 
-出包时间由 `SOURCE_DATE_EPOCH` 固定：脚本在 `dpkg-deb --build` 之前导出这个变量，值默认取 `git log -1 --format=%ct`，也就是检出 HEAD 的提交时间；调用方已经设了 `SOURCE_DATE_EPOCH` 时用调用方的值。仓库里取不到提交时间（导出的源码树、复制出来的 `packaging/` 目录）时退回 `0`，构建打印一行提示；`0` 同样是常量，两次构建仍然逐字节相同。
+出包时间由 `SOURCE_DATE_EPOCH` 固定：脚本在 `dpkg-deb --build` 之前导出这个变量，值默认取 `git log -1 --format=%ct`，也就是检出 HEAD 的提交时间；调用方已经设了 `SOURCE_DATE_EPOCH` 时用调用方的值。两次构建的包大小依赖这个时间，所以下文每个字节数都注明它是在哪个时间测的。`git -C` 会向上级目录查找仓库，因此复制出来的 `packaging/` 目录若落在另一个仓库的目录树里，取到的是那个仓库的提交时间；只有放在任何 git 仓库之外的那份副本才退回 `0`，此时构建打印一行提示。`0` 同样是常量，两次构建仍然逐字节相同。
 
 只导出这个变量不够。`dpkg-deb` 1.23.12 的手册说 `SOURCE_DATE_EPOCH` 用来「clamp the mtime in the tar file entries」，它对暂存条目的作用是单向的：比该时间更新的 mtime 被压到该时间，比它更旧的 mtime 原样写进 tar 头。所以脚本在 `chmod` 之后、`dpkg-deb` 之前多跑一行：
 
@@ -102,11 +102,19 @@ sudo rm -rf $JB/Library/WebKitOverride
 find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 ```
 
-这条命令把暂存树里每个条目（文件、目录、符号链接）的 mtime 都改成该时间。`-h` 必须有：载荷里有五条指向 `../Frameworks/` 的符号链接，不带 `-h` 的 `touch` 会跟到目标上去，链接自己的 mtime 留在原地，tar 头照样把它写进去。
+这条命令把暂存树里每个条目（文件、目录、符号链接）的 mtime 都改成该时间。`-h` 必须有：载荷里有五条指向 `../Frameworks/` 的符号链接，那些目标在构建机上不存在。不带 `-h` 的 `touch` 会去改链接的目标，五条各报一次 `No such file or directory`，`find -exec` 返回非零，`set -e` 在第 7 步中止，一个包也不会产出（实测退出码 1，输出目录为空）。
 
-省掉这一行的后果可以直接量出来：把 `override_merge.py` 的 mtime 改成 `2020-01-01` 再构建，包会从 40110 变成 40120 字节，`cmp -l` 差 5688 字节，通读两边的 tar 头能看见 `2020-01-01` 落在这一条的 mtime 字段；把同一个文件改成 2030 年则被压回该时间，包不变。差异只有更旧这一侧会漏出来。
+省掉这一行的后果可以直接量出来。在 `SOURCE_DATE_EPOCH=1600000000` 下，把 `override_merge.py` 的 mtime 改成 `2020-01-01` 再构建，包从 40090 变成 40100 字节，`cmp -l` 差 5684 字节，`data.tar` 里这一条的 mtime 就是 `2020-01-01`；把同一个文件改成 2030 年则被压回该时间，包仍是 40090 字节。差异只有更旧这一侧会漏出来。
 
-同一个检出连续两次构建因此给出同一个 40110 字节的包，sha256 相同；改动一个载荷文件的 mtime（向旧或向新）都不改变这个包。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
+目录权限也要固定。`mktemp -d` 与 `cp -a` 让暂存树继承构建时的 umask，而上面那几条 `chmod` 只处理 `-type f`，目录条目的权限因此跟着 umask 走。在 `SOURCE_DATE_EPOCH=1600000000` 下实测：加上下面这一行之前，umask 022、077、002、027 各给一个包，分别是 40104、40098、40098、40100 字节；逐条比对 022 与 002 这两个包，有 3 个目录条目的权限位不同——`./var`、`./var/jb/Library/PreferenceBundles/` 及其下的 `WebKitOverridePrefs.bundle/`，022 下都是 `drwxr-xr-x`，002 下都是 `drwxrwxr-x`。加上之后四种 umask 都是 40090 字节、同一个 sha256（`6f876be066ff4318…`），14 个目录条目全是 `drwxr-xr-x`。这一行与 `scripts/package-webkit-device-deb.sh` 对设备包做的处理相同：
+
+```bash
+find "$STAGE" -type d -exec chmod 0755 {} +
+```
+
+它同时把归档根条目 `./` 从 `mktemp -d` 的 `0700` 改成 `0755`。
+
+固定时间、目录权限与 mtime 三项都到位后，同一个检出连续两次构建给出同一个 40090 字节的包（`SOURCE_DATE_EPOCH=1600000000` 时，sha256 `6f876be066ff4318…`），改动一个载荷文件的 mtime（向旧或向新）或改变构建的 umask 都不改变它。按默认时间出包时 epoch 取提交时间，包大小随提交变化；在提交 `c95b920` 上测得 40108 字节（epoch `1797246600`）。包里的 mtime 是提交时间而不是构建时间，设备上 `ls -l` 看到的也是这个时间。用 `root` 与 `--root-owner-group` 打包，所以文件属主固定为 `root/root`。
 
 核对方法：
 
@@ -116,7 +124,7 @@ bash packaging/build-override-deb.sh --out /tmp/b
 sha256sum /tmp/a/*.deb /tmp/b/*.deb   # 两行相同
 ```
 
-要钉到别的时刻就显式给值：`SOURCE_DATE_EPOCH=1600000000 bash packaging/build-override-deb.sh --out /tmp/c`。这个值必须是秒数，其它内容会让构建在第 7 步报错退出。`scripts/test-build-override-deb-reproducible.py` 覆盖固定时间下的两次构建、更旧 mtime、更新 mtime、脚本结构（导出与 `touch -h` 都在 `dpkg-deb` 之前）以及默认时间取提交时间这五种情况。
+要钉到别的时刻就显式给值：`SOURCE_DATE_EPOCH=1600000000 bash packaging/build-override-deb.sh --out /tmp/c`。这个值必须是秒数，其它内容会让构建在第 7 步报错退出。`scripts/test-build-override-deb-reproducible.py` 覆盖固定时间下的两次构建、更旧 mtime、更新 mtime、三种 umask、脚本结构（目录权限、导出与 `touch -h` 都在 `dpkg-deb` 之前）以及默认时间取提交时间这六种情况。
 
 ## 排障
 

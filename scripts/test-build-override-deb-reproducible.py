@@ -1,35 +1,59 @@
 #!/usr/bin/env python3
-"""Regression tests for the two steps that make packaging/build-override-deb.sh reproducible.
+"""Regression tests for the three steps that make packaging/build-override-deb.sh reproducible.
 
 The defect these cases pin is that two runs of the build over one unchanged source tree produced
-different packages. Measured on eaf014a before the fix: 40128 and 40130 bytes, 34523 differing
-bytes under `cmp -l`, every difference inside a tar header mtime field. dpkg-deb 1.23.12's
-documentation says SOURCE_DATE_EPOCH is "used to clamp the mtime in the tar file entries", and
-clamping alone is not enough: an entry already older than the epoch keeps its own mtime and that
-value lands in the header verbatim. Staging a file touched to 2020-01-01 under a fixed epoch
-still changed the package here, which is why the script forces every staged entry to the epoch
-with `find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +` instead of relying on the
-clamp.
+different packages. On eaf014a, which exported no epoch at all, every staged entry carried the
+build-time mtime into the tar header: three consecutive builds of the same tree gave 40132, 40134
+and 40136 bytes, and reading the two archives back showed the entries differed in the mtime field
+and in nothing else (name, mode, owner, size and type all matched). Those sizes move with the
+second the build ran in, so they identify the defect's shape rather than a fixed number.
+dpkg-deb 1.23.12's documentation says
+SOURCE_DATE_EPOCH is "used to clamp the mtime in the tar file entries", and clamping alone is not
+enough: an entry already older than the epoch keeps its own mtime and that value lands in the
+header verbatim. Staging a file touched to 2020-01-01 under FIXED_EPOCH still changed the package
+(40090 to 40100 bytes), which is why the script forces every staged entry to the epoch with
+`find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +` instead of relying on the clamp.
+
+A second leak sat in the directory modes: `mktemp -d` and `cp -a` hand the staging tree whatever
+umask the build ran under, and the existing chmod block only normalised `-type f`. Measured at
+FIXED_EPOCH before `find "$STAGE" -type d -exec chmod 0755 {} +` existed: umask 022, 077, 002 and
+027 gave 40104, 40098, 40098 and 40100 bytes. Comparing the 022 and 002 packages entry by entry,
+three directory entries carried different modes — `./var`,
+`./var/jb/Library/PreferenceBundles/` and its `WebKitOverridePrefs.bundle/`, 755 under 022 against
+775 under 002. All four give one 40090-byte package with one sha256 after the line was added, and
+all 14 directory entries are 755.
+
+Every absolute size below is quoted with the epoch it was measured at. The default epoch is the
+checkout's HEAD commit time, so an absolute package size moves with every commit; only a size
+measured at a pinned epoch is comparable across tips.
 
 The cases:
 
   `case_fixed_epoch` builds twice with SOURCE_DATE_EPOCH fixed and requires the two packages to
   be byte-identical, so a second run of the same tree is the same artifact.
 
-  `case_older_mtime` touches a tracked payload source file to 2020-01-01 — older than the epoch —
-  and requires the package to be unchanged. This is the case clamping alone fails: the header
-  would carry 2020-01-01 and the package would grow by ten bytes. It also reads every tar header
-  back and requires the epoch in all of them, which a run that had dropped the find but kept the
-  export would not satisfy.
+  `case_older_mtime` touches a tracked payload source file to 2020-01-01 — older than
+  FIXED_EPOCH — and requires the package to be unchanged. This is the case clamping alone fails:
+  at FIXED_EPOCH the header would carry 2020-01-01 and the package would grow by ten bytes
+  (40090 to 40100 at FIXED_EPOCH). It also reads every tar header back and requires the
+  epoch in all of them, which a run that had dropped the find but kept the export would not
+  satisfy.
 
   `case_newer_mtime` touches the same file to 2030 and requires the package to be unchanged as
   well, which is what the clamp already guaranteed; it stays here so the fix cannot regress into
   "normalise only the older entries".
 
+  `case_umask` builds the same prepared tree under umask 022, 077 and 002 and requires one sha256
+  and one size. This is the only case that would notice a directory mode the staging tree
+  inherited from the caller's umask, because every other case runs under whichever umask the
+  suite was started with.
+
   `case_structure` reads the script and requires the export before the dpkg-deb call, the
-  `touch -h` normalisation after the chmod block and before dpkg-deb, and the default epoch taken
-  from `git log -1 --format=%ct`. `-h` is asserted because the payload holds five symlinks and a
-  touch without it follows them instead of stamping the link itself.
+  `chmod 0755` over the staged directories and the `touch -h` normalisation after the chmod block
+  and before dpkg-deb, and the default epoch taken from `git log -1 --format=%ct`. The `-h` is
+  asserted because five payload entries are symlinks to files that do not exist on the build
+  host: a touch without `-h` fails on each of them, `find -exec` returns non-zero, `set -e`
+  aborts step 7 and no package is produced.
 
   `case_default_epoch` runs the build with SOURCE_DATE_EPOCH unset and requires every tar header
   in the package to carry the checkout's commit time, so "stable per commit" is measured rather
@@ -62,6 +86,10 @@ FIXED_EPOCH = 1600000000
 OLDER_MTIME = 1577836800  # 2020-01-01T00:00:00Z
 # Newer than FIXED_EPOCH and than any checkout, so the clamp is what applies to it.
 NEWER_MTIME = 1893456000  # 2030-01-01T00:00:00Z
+# The umasks the umask case builds under. 022 is the common default, 077 leaves the staging tree
+# with group and other write bits cleared entirely, and 002 leaves group write in place, which is
+# what turned the directory entries 775 in the measurement that motivated the directory chmod.
+UMASKS = (0o022, 0o077, 0o002)
 
 # A tracked payload source file: the build copies it with `cp -a`, so its mtime reaches the
 # staging tree unchanged and then lands in the tar header.
@@ -106,8 +134,12 @@ def deb_mtimes(deb: Path) -> list[int]:
         return [member.mtime for member in archive.getmembers()]
 
 
-def run_build(out: Path, epoch: int | None) -> subprocess.CompletedProcess[str]:
+def run_build(out: Path, epoch: int | None, umask: int | None = None) -> subprocess.CompletedProcess[str]:
     """Run the real build into out, with SOURCE_DATE_EPOCH set to epoch or dropped entirely.
+
+    umask, when given, is applied to the build process before it starts. The staging tree inherits
+    the caller's umask through `mktemp -d` and `cp -a`, so this is how the umask case reproduces a
+    build run under a different umask without changing the shell the suite runs in.
 
     The script copies the preference bundle into the payload tree it reads from, and that
     directory is ignored by git. A run of the real script in place would therefore leave it in
@@ -120,31 +152,34 @@ def run_build(out: Path, epoch: int | None) -> subprocess.CompletedProcess[str]:
         environment.pop("SOURCE_DATE_EPOCH", None)
     else:
         environment["SOURCE_DATE_EPOCH"] = str(epoch)
+    if umask is None:
+        argv = ["bash", str(SCRIPT), "--out", str(out)]
+    else:
+        # The umask is a shell builtin with no environment form, so it has to be set by the shell
+        # that launches the build. `exec` keeps the build's pid and exit status the same.
+        argv = ["bash", "-c", f'umask {umask:03o}; exec bash "$@"', "bash",
+                str(SCRIPT), "--out", str(out)]
     try:
         return subprocess.run(
-            ["bash", str(SCRIPT), "--out", str(out)],
-            capture_output=True, text=True, env=environment, timeout=180,
+            argv, capture_output=True, text=True, env=environment, timeout=180,
         )
     finally:
         if not preexisting and bundle.exists():
             shutil.rmtree(bundle)
 
 
-def build_once(work: Path, name: str, epoch: int | None) -> tuple[Path, str] | None:
+def build_once(work: Path, name: str, epoch: int | None,
+               umask: int | None = None) -> tuple[Path, str] | None:
     """Build into work/name and return the package path and combined output, or None on failure."""
     out = work / name
     out.mkdir()
-    result = run_build(out, epoch)
+    result = run_build(out, epoch, umask)
     if result.returncode != 0:
         return None
     packages = sorted(out.glob("*.deb"))
     if len(packages) != 1:
         return None
     return packages[0], result.stdout + result.stderr
-
-
-def failed_build(detail: str) -> None:
-    print(detail, file=sys.stderr)
 
 
 def with_mtime(path: Path, seconds: int, action):
@@ -227,8 +262,35 @@ def case_newer_mtime() -> None:
               f"sha256 changed from {sha256(before)} to {sha256(newer)}")
 
 
+def case_umask() -> None:
+    label = "builds under different umasks give one sha256 and one size"
+    with tempfile.TemporaryDirectory(prefix="override-deb-umask-") as work:
+        root = Path(work)
+        built = {}
+        for umask in UMASKS:
+            result = build_once(root, f"umask-{umask:03o}", FIXED_EPOCH, umask)
+            if result is None:
+                check(f"{label} (umask {umask:03o})", False,
+                      "the build exited non-zero")
+                return
+            built[umask] = result[0]
+
+        reference = built[UMASKS[0]]
+        problems = []
+        for umask, package in built.items():
+            if package.stat().st_size != reference.stat().st_size:
+                problems.append(
+                    f"umask {umask:03o} gives {package.stat().st_size} bytes, "
+                    f"umask {UMASKS[0]:03o} gives {reference.stat().st_size}")
+            if sha256(package) != sha256(reference):
+                problems.append(
+                    f"umask {umask:03o} gives sha256 {sha256(package)}, "
+                    f"umask {UMASKS[0]:03o} gives {sha256(reference)}")
+        check(label, not problems, "\n".join(problems))
+
+
 def case_structure() -> None:
-    label = "the script exports the epoch and normalises the staged tree before dpkg-deb"
+    label = "the script fixes the epoch and the directory modes, then normalises mtimes, before dpkg-deb"
     text = SCRIPT.read_text(encoding="utf-8")
     lines = text.splitlines()
     problems = []
@@ -239,6 +301,10 @@ def case_structure() -> None:
                  if re.match(r"^\s*export\s+SOURCE_DATE_EPOCH\s*$", line)]
     find_at = [index for index, line in enumerate(lines)
                if re.match(r'^\s*find\s+"\$STAGE"[^\n]*\btouch\b', line)]
+    # The directory-mode fix has to be its own statement over $STAGE: normalising `-type f` is
+    # what left the directory entries to the caller's umask in the first place.
+    dir_at = [index for index, line in enumerate(lines)
+              if re.match(r'^\s*find\s+"\$STAGE"\s+-type\s+d\s+-exec\s+chmod\s+0?755\s', line)]
 
     if len(build_at) != 1:
         problems.append(f"expected one dpkg-deb --build line, found {len(build_at)}")
@@ -246,17 +312,23 @@ def case_structure() -> None:
         problems.append(f"expected one `export SOURCE_DATE_EPOCH`, found {len(export_at)}")
     if len(find_at) != 1:
         problems.append(f"expected one normalisation find over $STAGE, found {len(find_at)}")
+    if len(dir_at) != 1:
+        problems.append(f"expected one `find \"$STAGE\" -type d -exec chmod 0755`, found {len(dir_at)}")
     if problems:
         check(label, False, "; ".join(problems))
         return
 
-    build, export, find = build_at[0], export_at[0], find_at[0]
+    build, export, find, directory = build_at[0], export_at[0], find_at[0], dir_at[0]
     if export > build:
         problems.append("the export sits after the dpkg-deb call")
     if find > build:
         problems.append("the normalisation find sits after the dpkg-deb call")
     if find < export:
         problems.append("the normalisation find sits before the epoch is resolved")
+    if directory > build:
+        problems.append("the directory-mode find sits after the dpkg-deb call")
+    if directory > find:
+        problems.append("the directory-mode find sits after the mtime normalisation")
 
     normalise = lines[find]
     if "-h" not in normalise.split():
@@ -266,13 +338,15 @@ def case_structure() -> None:
             f"the normalisation find does not stamp @$SOURCE_DATE_EPOCH: {normalise.strip()}")
 
     # The stamp has to come after the chmod block: a chmod does not change mtime, but the later
-    # `chmod 644` on the bundle binary is the last statement that touches the hatched tree, and a
+    # `chmod 644` on the bundle binary is the last statement that touches the staged tree, and a
     # find placed above the copies would leave the copied files' mtimes in place.
     copies = [index for index, line in enumerate(lines) if line.startswith("cp -a ")]
     if not copies:
         problems.append("no `cp -a` into the staging tree was found to anchor the copy order")
     elif find < max(copies):
         problems.append("the normalisation find sits before the last copy into $STAGE")
+    elif directory < max(copies):
+        problems.append("the directory-mode find sits before the last copy into $STAGE")
 
     if "git -C \"$REPO\" log -1 --format=%ct" not in text:
         problems.append("the default epoch is not taken from `git log -1 --format=%ct`")
@@ -316,6 +390,7 @@ def main() -> int:
     case_fixed_epoch()
     case_older_mtime()
     case_newer_mtime()
+    case_umask()
     case_default_epoch()
 
     if failures:

@@ -201,17 +201,18 @@ PY
 
 say "== 7. 出包 =="
 rm -f "$DEB"
-# 同一个源码树要打出逐字节相同的包，靠两步：给 dpkg-deb 一个固定的
-# SOURCE_DATE_EPOCH，再把暂存树里每个条目的 mtime 都改成这个值。只做第一步不够：
-# dpkg-deb 1.23.12 的手册说这个变量「used to clamp the mtime in the tar file entries」，
-# 也就是只把更新的时间压到该值，本来就更旧的 mtime 会原样落进 tar 头。实测把
-# override_merge.py 改成 2020-01-01 后，两次构建的包从 40110 变成 40120 字节
-# （cmp -l 差 5688 字节），tar 头里就是 2020-01-01；改成 2030 年则被压下、包不变。
+# 同一个源码树要打出逐字节相同的包，靠三步：给 dpkg-deb 一个固定的
+# SOURCE_DATE_EPOCH，把暂存树的目录权限固定下来，再把每个条目的 mtime 都改成这个值。
+# 只做第一步不够：dpkg-deb 1.23.12 的手册说这个变量「used to clamp the mtime in the tar
+# file entries」，也就是只把更新的时间压到该值，本来就更旧的 mtime 会原样落进 tar 头。在
+# SOURCE_DATE_EPOCH=1600000000 下实测：把 override_merge.py 改成 2020-01-01 后，包从
+# 40090 变成 40100 字节（cmp -l 差 5684 字节），data.tar 里这一条的 mtime 就是
+# 2020-01-01；改成 2030 年则被压下、包不变。绝对大小随 epoch 变，这里只是同一时间下的对比。
 #
 # 默认取检出 HEAD 的提交时间：同一个提交在哪台机器上打包都是同一个包。调用方若已
-# 设了 SOURCE_DATE_EPOCH 就用它的，发版时可以据此把包钉到某个时间点。仓库里没有提交
-# （导出的源码树、复制出来的 packaging/ 目录）时退回 0 并说明，因为这时没有提交时间
-# 可推；它仍然是个常量，两次构建照样逐字节相同。
+# 设了 SOURCE_DATE_EPOCH 就用它的，发版时可以据此把包钉到某个时间点。git -C 向上级
+# 目录找仓库，所以复制出来的 packaging/ 若落在另一个仓库里，取到的是那个仓库的提交
+# 时间；只有放在任何 git 仓库之外才退回 0 并说明。0 仍然是常量，两次构建照样逐字节相同。
 SOURCE_DATE_EPOCH_FALLBACK=0
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
   if epoch_from_git=$(git -C "$REPO" log -1 --format=%ct 2>/dev/null) && [ -n "$epoch_from_git" ]; then
@@ -251,9 +252,18 @@ find "$STAGE/var/jb" -type f -exec chmod 644 {} +
 find "$STAGE/var/jb" -type f \( -name 'webkit-override-*' -o -name '*.py' \) -exec chmod 755 {} +
 find "$STAGE/var/jb" -type f -perm -u+x -exec chmod 755 {} +
 chmod 644 "$STAGE/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs"
+# 目录权限也要固定：上面的 mktemp -d 与 cp -a 让暂存树继承构建时的 umask，`-type d` 不在
+# 上面那几条 chmod 的范围内，于是同一棵树在不同 umask 下打出不同的包。在
+# SOURCE_DATE_EPOCH=1600000000 下实测：022 与 002 之间有 3 个目录条目的权限位不同（./var、
+# ./var/jb/Library/PreferenceBundles/ 及其下的 WebKitOverridePrefs.bundle/，755 对 775）；
+# 022、077、002、027 四种 umask 各给一个包（40104、40098、40098、40100 字节），加上这一行
+# 后都是 40090 字节。归档根条目也从 mktemp -d 的 700 变成 755。
+# scripts/package-webkit-device-deb.sh 对设备包做同样的事。
+find "$STAGE" -type d -exec chmod 0755 {} +
 # 上面两条 cp 把源码树的 mtime 一起带进暂存树，这一行把它们全部改成同一个时间。
-# -h 必须带上：载荷里有五条指向 Frameworks 的符号链接，不带 -h 的 touch 会跟过去
-# 改目标（那里在构建机上并不存在），链接自己的 mtime 留在原处，tar 头就把它写进去。
+# -h 必须带上：载荷里有五条指向 Frameworks 的符号链接，不带 -h 的 touch 会去改链接的
+# 目标，而那个目标在构建机上不存在，touch 报 No such file or directory，find -exec
+# 返回非零，set -e 在第 7 步中止，一个包也不会产出。
 find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 dpkg-deb --build --root-owner-group -Zgzip "$STAGE" "$DEB" >/dev/null
 say "$(basename "$DEB") $(stat -c %s "$DEB") 字节"
