@@ -79,7 +79,7 @@ SKIP_INSTALL[sdk=iphone*17.3*] = NO;
 
 16.1 的同一份文件里**没有 `SKIP_INSTALL` 这一组行**（`curl ... | grep -c SKIP_INSTALL` 返回 0）。（已确证，可复现。）
 
-所以 18.3 在 iOS 上默认**不把这些 `.xpc` 装进 `WebKit.framework/XPCServices`**。本工程用 `package-webkit-device-deb.sh:1284-1297` 把顶层 `.xpc` 搬进 `WebKit.framework/XPCServices`，再整体复制到 `/var/jb/Library/WebKitOverride`。也就是说：18.3 的 `.xpc` 本来就没打算被 launchd 索引，是被本工程的打包步骤强行放进一个索引外目录的。**这是「索引外路径」这个现象的来源，可复现。**
+所以 18.3 在 iOS 上默认**不把这些 `.xpc` 装进 `WebKit.framework/XPCServices`**。本工程用 `package-webkit-device-deb.sh` 的 `Move top-level .xpc bundles into WebKit.framework/XPCServices` 段落把顶层 `.xpc` 搬进 `WebKit.framework/XPCServices`，再整体复制到 `/var/jb/Library/WebKitOverride`。也就是说：18.3 的 `.xpc` 本来就没打算被 launchd 索引，是被本工程的打包步骤强行放进一个索引外目录的。**这是「索引外路径」这个现象的来源，可复现。**
 
 ---
 
@@ -123,7 +123,7 @@ M63 第八节第 5 条把这一项列为「未实测排除」。本节把它拆�
 关于「若校验失败会不会表现为服务名查不到」，可以给出的结构性判断（**假设**）：
 
 - 若 launchd 在**建映射时**校验签名，失败的表现会是该 bundle 不进映射，也就是「查不到服务名」而不是「签名无效」。这与观察到的 `failed lookup` 形态一致，所以这个机制不能排除。
-- 但有一条反向证据：`build-state.md:513` 记录「系统 16.1 的壳与自建的壳给出同样结果」。系统壳带 `_CodeSignature` 且签名有效，自建壳由 `ldid -S` 临时签名（`package-webkit-device-artifacts.sh:293-360`（`ldid` 调用在 `:358` 与 `:360`）；`package-webkit-device-deb.sh:1421-1473`）。两者结果相同，说明**签名差异不是这两个用例之间的变量**。这条证据强度受限于该读数与第五节讨论的争议读数同源。
+- 但有一条反向证据：`build-state.md:513` 记录「系统 16.1 的壳与自建的壳给出同样结果」。系统壳带 `_CodeSignature` 且签名有效，自建壳由 `ldid -S` 临时签名（`package-webkit-device-artifacts.sh:293-360`（`ldid` 调用在 `:358` 与 `:360`）；`package-webkit-device-deb.sh` 的 STEP 6 签章段落，`ldid` 调用是 `ldid "-S${entitlements_path}"` 与 `ldid -S` 两行）。两者结果相同，说明**签名差异不是这两个用例之间的变量**。这条证据强度受限于该读数与第五节讨论的争议读数同源。
 
 `ldid` 是 ad-hoc 签名，生成的是 `LC_CODE_SIGNATURE`，不产生 `_CodeSignature` 目录，该目录是 `codesign` 的产物。本工程的打包流程只用 `ldid`，所以 `/var/jb` 那份**结构上不可能有** `_CodeSignature` 目录（**有源码支撑**：`package-webkit-device-deb.sh` 全文 `grep codesign` 无命中）。这意味着这一项无法靠改打包脚本「补上」，只能换签名工具，或证明它无关。
 

@@ -103,7 +103,7 @@ M64 的审计（`.tower/comms/inbox/20261125-survey-protocol-divergence-tower-su
 
 | # | 必要条件 | 仓库侧状态 | 设备侧状态 |
 | --- | --- | --- | --- |
-| 一 | 三个 framework 同代，且 UI 进程与每一个 helper 同代 | 已满足一半。`scripts/package-webkit-device-deb.sh:1145-1151` 的 `required_items` 把 `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework` 列为必需，缺一个就 `exit 1`；但「UI 与 helper 同时换」不由任何脚本保证 | 已满足一半。`/var/jb/Library/Frameworks` 下五个 framework 来自同一次构建（`WebKit` 50758784 字节、2026-11-24 18:06、`LC_BUILD_VERSION` 为 `platform=2 minos=16.1.0 sdk=18.5.0`；外层仓库 `build-state.md` 的「设备上没有 `strings`，也没有这一组诊断与启动工具」一节早前记的 50758752 是 07:39 的上一版，原文「两处二进制 `WebCore` 93318960 字节、`WebKit` 50758752 字节」）；但 UI 与 helper 从未同时换成 18.3，这正是 PAC 崩溃的成因；方向只能从 22:39 那批推定，且那批的覆盖目录内容与 helper 的 `WebKit` 路径都没有记录（见 1.1 节） |
+| 一 | 三个 framework 同代，且 UI 进程与每一个 helper 同代 | 已满足一半。`scripts/package-webkit-device-deb.sh` 的 `required_items` 数组把 `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework` 列为必需，缺一个就 `exit 1`；但「UI 与 helper 同时换」不由任何脚本保证 | 已满足一半。`/var/jb/Library/Frameworks` 下五个 framework 来自同一次构建（`WebKit` 50758784 字节、2026-11-24 18:06、`LC_BUILD_VERSION` 为 `platform=2 minos=16.1.0 sdk=18.5.0`；外层仓库 `build-state.md` 的「设备上没有 `strings`，也没有这一组诊断与启动工具」一节早前记的 50758752 是 07:39 的上一版，原文「两处二进制 `WebCore` 93318960 字节、`WebKit` 50758752 字节」）；但 UI 与 helper 从未同时换成 18.3，这正是 PAC 崩溃的成因；方向只能从 22:39 那批推定，且那批的覆盖目录内容与 helper 的 `WebKit` 路径都没有记录（见 1.1 节） |
 | 二 | 三个 framework 的路径唯一，不同时存在系统副本与 `/var/jb` 副本 | **未满足**。`install-webkit-override.sh` 的 `OVERRIDE_ROOT` 把第二份复制到 `/var/jb/Library/WebKitOverride`，与 `/var/jb/Library/Frameworks` 同时可被 dyld 选中 | **未满足**。系统的 `/System/Library/Frameworks` 与 `/var/jb/Library/Frameworks` 两份都在；`/var/jb/Library/WebKitOverride` 当前不存在 |
 | 三 | helper 拿到覆盖路径。途径只有两条：它自己的 `LC_DYLD_ENVIRONMENT`，或 `__XPC_DYLD_FRAMEWORK_PATH` 的转交 | `patches/ios18-public-sdk-xpc-main.patch` 的 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES` 给那五个 `.xpc` 写入了内嵌路径，第一项是 `WK_ROOTLESS_FRAMEWORKS_ROOT`（= `/var/jb/Library/WebKitOverride`），后备项是 `/var/jb/Library/Frameworks`；系统桩零条。basebin 的补丁里有四个变量（`0001-systemhook-set-search-paths.patch:100-103`），但设备上那份 `systemhook.dylib` 是 233520 字节的原版、里面 `DYLD_FRAMEWORK_PATH` 出现 0 次，所以**变量没有设上**；`__XPC_` 版本的转交行为无实现可查 | **不成立**（2026-11-25 实测）。两件事依次卡住：先是 `systemhook` 没设变量，再是 dyld 没被放行用磁盘副本（`gen/dyld` 974016，两个 override hook 为 0）。本轮 UI 进程的 `environment` 段落只有 `PATH`/`CFFIXED_USER_HOME`/`HOME`/`TMPDIR`，`lldb image list` 里三份 framework 全在 `/System`。读数见附录 B 的 B.1 与 B.7。「转交与内嵌谁优先」在变量设上之前无从谈起 |
 | 四 | launchd 能从该目录为 UI 进程解析出四个服务名 | 无代码可改，这是 launchd 的行为 | **未测**。它排在第三条之后：第三条今天不成立，所以即使取到端点读数也不能归因。另外这一行原先写的「`gui/501` 图形域未恢复，任何新读数都取不到」不成立——同日设备健康运行时 `gui/501` 也是 0 行（附录 B 的 B.5） |
@@ -627,21 +627,21 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 | 组 | 行号 | 内容 | 缺件时 |
 | --- | --- | --- | --- |
-| `required_items` | `:1145-1151` | `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework`、`libwebrtc.dylib` | `log_error` 后 `exit 1`（循环在 `:1189-1195`） |
-| `recommended_items` | `:1156-1166` | `libANGLE-shared.dylib`、`WebGPU.framework`、四个 `.xpc`（`WebContent`、`Networking`、`GPU`、`WebContent.CaptivePortal`），另有两个 `.xpc`（`WebContent.Crashy`、`WebContent.Development`） | `log_warn` 后继续（循环在 `:1238-1246`） |
-| `ondemand_items` | `:1168-1172` | `webpushd`、`adattributiond`、`com.apple.WebKit.WebAuthn.xpc` | `log_note` 后继续（循环在 `:1248-1256`） |
+| `required_items` | `:1230-1236` | `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework`、`libwebrtc.dylib` | `log_error` 后 `exit 1`（循环在 `:1274-1282`） |
+| `recommended_items` | `:1241-1251` | `libANGLE-shared.dylib`、`WebGPU.framework`、四个 `.xpc`（`WebContent`、`Networking`、`GPU`、`WebContent.CaptivePortal`），另有两个 `.xpc`（`WebContent.Crashy`、`WebContent.Development`） | `log_warn` 后继续（循环在 `:1323-1331`） |
+| `ondemand_items` | `:1253-1257` | `webpushd`、`adattributiond`、`com.apple.WebKit.WebAuthn.xpc` | `log_note` 后继续（循环在 `:1333-1341`） |
 
 **注意分组：五个 framework 不在同一个列表里。** `WebKit`、`WebCore`、`WebKitLegacy`、`JavaScriptCore` 是必需项，`WebGPU` 是推荐项。所以「五个 framework 都会被打进包」这句话只在 `WebGPU.framework` 确实存在于构建产物时成立；它缺失时脚本只警告，不中止。
 
 ### 5.3 顶层 `.xpc` 被搬进 `WebKit.framework/XPCServices`
 
-`:1284-1297` 做这件事。三种情况：
+`:1369-1381` 做这件事。三种情况：
 
-- `WebKit.framework/XPCServices/<name>` 已存在且是符号链接：删掉链接，把顶层那份移进去（`:1290-1291`）；
-- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`:1293-1294`）；
-- 该位置不存在：直接移入（`:1296`）。
+- `WebKit.framework/XPCServices/<name>` 已存在且是符号链接：删掉链接，把顶层那份移进去（`:1375-1376`）；
+- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`:1378-1379`）；
+- 该位置不存在：直接移入（`:1381`）。
 
-`:1284` 的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 `:296` 的 `PREFIX="/var/jb"` 与 `:309` 的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
+`:1369` 的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 `:351` 的 `PREFIX="/var/jb"` 与 `:364` 的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
 
 ### 5.4 这个 deb 装上之后能避开哪一条
 
