@@ -3453,6 +3453,32 @@ jobs:
           fi
           python3 scripts/check-workflow-anchors.py
 
+      - name: Refuse a workflow expression that names a context its key does not allow
+        run: |
+          set -euo pipefail
+          # scripts/check-workflow-context-availability.py reads every .github/workflows/*.yml and
+          # compares each context an expression names against the Context availability table. A job
+          # env value that names runner.temp inside an expression is the shape that got through:
+          # GitHub rejects the file at load time, so .github/workflows/override-deb-test.yml never
+          # ran a step and nothing here said so. The same expression under jobs.<job_id>.steps.env
+          # is correct, and the checker passes it.
+          #
+          # It reads no WebKit/ file, so it runs with the other repository-only checks and costs
+          # seconds before the Build step instead of surfacing after it. The step sits above nothing
+          # it reads, so it cannot move a cited line.
+          #
+          # It imports yaml at module level, so this step carries the same probe-then-venv idiom as
+          # the suite loop at the top of the job and the workflow-anchors step above: the module is
+          # missing on a bare runner, and the install goes into a throwaway venv so no sudo is
+          # needed and the image's python3 is untouched.
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            context_venv="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/context-availability-venv"
+            python3 -m venv "${context_venv}"
+            "${context_venv}/bin/python3" -m pip install --quiet --disable-pip-version-check PyYAML
+            export PATH="${context_venv}/bin:${PATH}"
+          fi
+          python3 scripts/check-workflow-context-availability.py
+
       # pages/ publishes detectors.js and matcher.js, and the three suites below are the only thing
       # that runs them. None ran anywhere before this step: a change that broke the probe contract
       # or the version matcher reached gh-pages with no gate. Node is pinned because the image
@@ -3757,6 +3783,25 @@ jobs:
           zsh scripts/check-ios-deployment-gates.sh \
             --build-dir "$GITHUB_WORKSPACE/WebKit/WebKitBuild/Release-iphoneos" \
             --arch "$WK_BUILD_ARCH" --max-minos "$WK_BUILD_DEPLOYMENT_TARGET"
+
+      - name: Recheck every workflow expression against the context availability table
+        if: success()
+        run: |
+          set -euo pipefail
+          # The same check the pre-build step runs, repeated over the tree this job actually read.
+          # Nothing in this job writes .github/workflows/, so a failure here means the checkout a
+          # step ran against differs from the one the pre-build step read, which is worth failing
+          # rather than assuming. The check is a few seconds on four files.
+          #
+          # A step's `export` does not reach the next step, so this one probes for yaml again and
+          # builds its own venv if needed, exactly as the pre-build step does.
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            context_venv="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/context-availability-venv"
+            python3 -m venv "${context_venv}"
+            "${context_venv}/bin/python3" -m pip install --quiet --disable-pip-version-check PyYAML
+            export PATH="${context_venv}/bin:${PATH}"
+          fi
+          python3 scripts/check-workflow-context-availability.py
 
       - name: Report ccache compression
         id: ccache-compression

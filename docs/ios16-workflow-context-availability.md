@@ -1,0 +1,123 @@
+# 用到的上下文必须在对应 workflow 键下可用
+
+`scripts/check-workflow-context-availability.py` 读 `.github/workflows/` 下的每个 YAML 文件，把每个表达式里点名的上下文与 GitHub 的 Context availability 表逐行比对，遇到该键不允许的上下文就报出文件名、行号、键名与上下文名并以 1 退出。这条门禁来自一个真实的缺陷：`.github/workflows/override-deb-test.yml` 在 job 级 `env:` 里写了 `${{ runner.temp }}`，GitHub 在加载工作流时就拒绝整份文件，一个步骤都不会执行；当时仓库里没有任何检查器发现这件事。
+
+本文记录表里被执行的每一行、M147 那个缺陷的形状、检查器如何定位到表达式的真实行号，以及为什么要用 Python 读 YAML 而不是把 actionlint 变成 CI 依赖。
+
+## 1. 缺陷的形状
+
+M147 新增 `.github/workflows/override-deb-test.yml`，第 36、37 行在 `jobs.<job_id>.env` 下写了：
+
+```yaml
+    env:
+      LOGS: ${{ github.workspace }}/diagnostics
+      DEB_DIR: ${{ runner.temp }}/override-deb
+      SIM_ROOT: ${{ runner.temp }}/override-sim
+```
+
+`jobs.<job_id>.env` 允许的上下文是 github、needs、strategy、matrix、vars、secrets、inputs，`runner` 不在其中。GitHub 在加载阶段就拒绝这份工作流，所以这个 job 从未运行过任何一个步骤，一次都没跑过那套 `packaging/test-override-deb.sh`。该分支后来把这两行改到步骤级 `env:` 上，那里允许 `runner`。
+
+同一张表对顶层 `env:` 与 `jobs.<job_id>.env` 给出不同的集合：顶层 `env:` 允许 github、secrets、inputs、vars，不含 needs 与 matrix；`jobs.<job_id>.env` 允许 needs 与 matrix，不含 runner。这条不对称正是 M147 撞上的地方，检查器对两个键分别按各自的集合判定。
+
+## 2. 被执行的表行
+
+下表的每一行都由检查器的 `ROWS` 逐字执行，并由 `scripts/test-check-workflow-context-availability.py` 与本文件逐行比对，所以文档与代码不会各自漂移。键里的 `<job_id>`、`<secret_id>`、`<service_id>`、`<inputs_id>`、`<output_id>` 是占位段，可以匹配任意一个键名。
+
+| Workflow key | Context |
+| --- | --- |
+| `run-name` | `github`, `inputs`, `vars` |
+| `concurrency` | `github`, `inputs`, `vars` |
+| `env` | `github`, `secrets`, `inputs`, `vars` |
+| `jobs.<job_id>.concurrency` | `github`, `needs`, `strategy`, `matrix`, `inputs`, `vars` |
+| `jobs.<job_id>.container` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` |
+| `jobs.<job_id>.container.credentials` | `github`, `needs`, `strategy`, `matrix`, `env`, `vars`, `secrets`, `inputs` |
+| `jobs.<job_id>.container.env` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `inputs` |
+| `jobs.<job_id>.container.image` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` |
+| `jobs.<job_id>.continue-on-error` | `github`, `needs`, `strategy`, `vars`, `matrix`, `inputs` |
+| `jobs.<job_id>.defaults.run` | `github`, `needs`, `strategy`, `matrix`, `env`, `vars`, `inputs` |
+| `jobs.<job_id>.env` | `github`, `needs`, `strategy`, `matrix`, `vars`, `secrets`, `inputs` |
+| `jobs.<job_id>.environment` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` |
+| `jobs.<job_id>.environment.url` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `steps`, `inputs` |
+| `jobs.<job_id>.if` | `github`, `needs`, `vars`, `inputs` |
+| `jobs.<job_id>.name` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` |
+| `jobs.<job_id>.outputs` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.runs-on` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` |
+| `jobs.<job_id>.secrets.<secret_id>` | `github`, `needs`, `strategy`, `matrix`, `secrets`, `inputs`, `vars` |
+| `jobs.<job_id>.services` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` |
+| `jobs.<job_id>.services.<service_id>.credentials` | `github`, `needs`, `strategy`, `matrix`, `env`, `vars`, `secrets`, `inputs` |
+| `jobs.<job_id>.services.<service_id>.env` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `inputs` |
+| `jobs.<job_id>.steps.continue-on-error` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.steps.env` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.steps.if` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `steps`, `inputs` |
+| `jobs.<job_id>.steps.name` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.steps.run` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.steps.timeout-minutes` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.steps.with` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.steps.working-directory` | `github`, `needs`, `strategy`, `matrix`, `job`, `runner`, `env`, `vars`, `secrets`, `steps`, `inputs` |
+| `jobs.<job_id>.strategy` | `github`, `needs`, `vars`, `inputs` |
+| `jobs.<job_id>.timeout-minutes` | `github`, `needs`, `strategy`, `matrix`, `vars`, `inputs` |
+| `jobs.<job_id>.with` | `github`, `needs`, `strategy`, `matrix`, `inputs`, `vars` |
+| `on.workflow_call.inputs.<inputs_id>.default` | `github`, `inputs`, `vars` |
+| `on.workflow_call.outputs.<output_id>.value` | `github`, `jobs`, `vars`, `inputs` |
+
+`jobs.<job_id>.steps.if` 是 steps 各行里唯一不含 `secrets` 的一行，表就是这么写的，检查器也按此判定；`steps.name`、`steps.timeout-minutes`、`steps.working-directory` 的上下文集合与 `steps.run` 相同，差别只在于它们的特殊函数一栏不同，而本检查器不检查特殊函数。
+
+表里的特殊函数一栏（`hashFiles`、`always`、`cancelled`、`success`、`failure`）不在本检查器的范围内：它判定的是上下文，特殊函数用错不会让工作流加载失败。容器、服务与 `workflow_call` 这几行在当前仓库里还没有工作流写过，检查器照样执行它们，因为表是规格，而不是这几个文件当下用到的键的清单。
+
+## 3. 表达式在哪里被读
+
+GitHub 只在两种位置替换表达式：字面量里的 `${{ ... }}`，以及 `if:` 与 `continue-on-error:` 接受的不带标记形式。检查器按这两条读取。YAML 自身的 `#` 注释不是标量，从不读取，所以注释掉的一行不会让运行失败；`run: |` 块里的 `#` 是 shell 注释，但它属于字符串值的一部分，GitHub 在 shell 看到那一行之前就先替换了表达式，所以检查器照常读取它。
+
+判定上下文名时要求名字后面紧跟属性访问（`.name`、`[`），所以 `secrets.X`、`matrix.os` 会被认出，裸写一个 `env` 或函数名 `startsWith(` 不会。`my_secrets.x` 这种更长的标识符也不算，前面的前瞻排除了它。
+
+行号来自 `yaml.compose` 保留的源码位置，而不是 `safe_load` 之后的值。块标量的值从 `|` 或 `>` 的下一行开始，检查器按值内换行数换算成真实行号；于是在 `run: |` 里第三行的表达式报第三行，而不是报 `run:` 那一行。合成用例里检查器对 9 处违规报出的行号与 `actionlint` 报出的行号逐条相同。
+
+## 4. 为什么用 Python 读 YAML，而不是调用 actionlint
+
+本机用 Go 源码编译的 `actionlint`（`v1.7.12`）确实能报出 M147 那个缺陷，报的是 `[expression]`。它同时会报 `build-jsc-27-probe.yml:34` 的 `runs-on: xcode-27` 为 `[runner-label]`：那是自托管 runner 的标签，仓库有意这么写，属于必须保持绿色的唯一一条既有告警。
+
+把 actionlint 接进 CI 有两个代价：要么把二进制变成 CI 依赖，要么配一份 `actionlint.yaml` 把 `xcode-27` 列进自托管标签来消掉那条告警，两种做法都改动了本仓库之外的东西。检查器因此直接在 Python 里解析 YAML，只执行上下文可用性这一条规则，`xcode-27` 这类标签不在它的判定范围内，所以唯一那条既有告警保持不动。
+
+代价是这份表成了仓库里的一份副本。`scripts/test-check-workflow-context-availability.py` 用两个办法守住它：一是逐个键在两个方向各建一个合成工作流，表说允许的必须通过、说不允许的必须失败；二是把检查器的 `ROWS` 与本文第 2 节的表格逐行比对，键的顺序与每行的上下文集合必须完全一致，任何一侧改了另一侧没改都会失败。
+
+## 5. 两种计数都必须非零
+
+脚本打印读到的文件数与受表管辖的表达式数，两个数都必须大于零才算通过。一个丢掉了工作流的目录、一份全部表达式都落在表之外的树，原本会打印「通过」而实际什么都没检查。空目录、不存在的目录、没有一份工作流能解析、以及没有一处表达式受表管辖，四种情况各自以 1 退出并说明原因；一份解析不了的 YAML 本身也是一条 finding，因为 GitHub 同样会在加载阶段拒绝它。
+
+## 6. 工作流里的两个注册点
+
+构建前的那个步骤只读 `.github/workflows/`，不碰 WebKit 检出，因此排在其他仓库级检查里、`Build` 之前；构建后那个步骤排在 `Build` 与 `Assert iOS 16.1 deployment gates` 之后，用同一份判定复核这个 job 实际读到的树。`scripts/test-check-workflow-context-availability.py` 由 `Run every checker test suite before the build starts` 的 `scripts/test-*.py` 通配符发现，不需要单独登记。
+
+构建前：
+
+```yaml
+      - name: Refuse a workflow expression that names a context its key does not allow
+        run: |
+          set -euo pipefail
+          python3 scripts/check-workflow-context-availability.py
+```
+
+构建后：
+
+```yaml
+      - name: Recheck every workflow expression against the context availability table
+        if: success()
+        run: |
+          set -euo pipefail
+          python3 scripts/check-workflow-context-availability.py
+```
+
+两个步骤都不带 `apply_patch` 条件：它们检查的是本仓库的 `.github/workflows/`，与是否给 WebKit 打补丁无关。检查器需要 PyYAML，两个步骤沿用 `scripts/check-workflow-anchors.py` 那一处的做法，先探测 `import yaml`，缺了就装进一个临时 venv，不碰镜像自带的 `python3`。
+
+## 7. 复跑
+
+```bash
+python3 scripts/check-workflow-context-availability.py
+python3 scripts/test-check-workflow-context-availability.py
+```
+
+本 tip 上运行读到 5 个工作流、76 处受表管辖的表达式，`Result: PASS`、退出 0。M147 在门禁加入前已经修好 `override-deb-test.yml`（把两行移到步骤级），所以那份文件现在是 5 处受表管辖、全部通过。把 M147 提交 `f20ae9f` 里的 `override-deb-test.yml` 单独取出运行，得到 2 条 finding，分别点名第 36、37 行的 `jobs.<job_id>.env`，退出 1；这是门禁在缺陷仍存在时会给出的答案，而不是本 tip 的读数。
+
+行号是否落在表达式所在的那一行，用本机 `~/go/bin/actionlint`（`v1.7.12`，Go 源码编译）对照过一次：一份写了 run-name、顶层 concurrency、顶层 env、runs-on、`jobs.<job_id>.if`、timeout-minutes、name、`steps.if` 八处违规的合成工作流，actionlint 报 9 条 `[expression]`，检查器报出同样的 9 条，行号与上下文名逐条相同。这次对照是手工执行的一次核对，不是 CI 的一环；检查器本身不调用 actionlint，见第 4 节。
+
+`scripts/test-check-workflow-context-availability.py` 在本机跑完 70 项检查用时不到 2 秒，最后一行 `all cases pass`。
