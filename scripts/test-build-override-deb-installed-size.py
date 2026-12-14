@@ -73,6 +73,36 @@ The cases:
   byte size, which is the shape this diagnostic names on the next run; on Linux the case passes
   and the diagnostic never prints.
 
+  `case_symlink_modes` covers the five `Library/WebKitOverride/*.framework` symlinks, the entry
+  macos-15 run 49369162718 named first. `find "$STAGE" -type d -exec chmod 0755` cannot match a
+  symlink and `-type f` cannot either, so the link's own mode reached the tar header: 0755 under
+  umask 022, 0700 under 077, 0775 under 002 — three sha256 values for one Installed-Size and one byte
+  size. Linux's lstat reports 0777 for every symlink, which is why the same tree never drifted on
+  this host; APFS stores the link's own bits, and `cp -a` creates each link at the destination under
+  the build's umask, since `-p` does not restore a symlink's mode. The script now runs
+  `find "$STAGE" -type l -exec chmod -h 0777 {} +`, so both platforms write the 0777 the Linux
+  archive already carried. `-h` is required: without it chmod resolves the link, the target
+  `../Frameworks/<name>.framework` does not exist on the build host, each of the five fails, `find
+  -exec` returns non-zero and `set -e` aborts step 7.
+
+  The mode equality itself is only observable on macOS, and the case says so rather than implying
+  otherwise. `os.chmod(path, mode, follow_symlinks=False)` raises NotImplementedError on Linux, and
+  lstat there always reports 0777, so any tar header written on this host carries 0777 for the link
+  whatever the build did: an assertion on the mode, or on the three umask builds agreeing, passes
+  here with or without the fix. What the case does prove on this host is the invocation, through a
+  `chmod` shim first on PATH that records its arguments and refuses a spelling that would
+  dereference a link. The build has to succeed through the shim, and the marker has to hold a call
+  whose targets include one of the five links and that spells `-h 0777` in front of them, so both
+  ways this line can be wrong fail here: deleting it records no such call, and dropping `-h` makes
+  the shim refuse and the build stop. The modes are read back too, as a report rather than a claim.
+  case_umask stays the authority for the drift, because only macOS can produce three different modes.
+
+  Two structural cases pin the text as well: `case_symlink_structure` requires exactly one
+  `find "$STAGE" -type l -exec chmod -h 0777` line, after the directory-mode line and before
+  `dpkg-deb --build`, and `case_symlink_without_h` rewrites a copy of the packaging tree with that
+  line minus `-h` and requires the build to fail without reporting a package, which is the
+  dangling-target failure the comment claims rather than a reading of the text.
+
   `case_macos_surface` puts two shims first on PATH and builds through them: a `find` that rejects
   `-printf` the way BSD find does, and a `sed` that rejects a bare `-i` the way BSD sed does. The
   shim build has to succeed and produce the same bytes as a build without the shims in the same run
@@ -610,6 +640,187 @@ def case_umask() -> None:
         check(label, not problems, "\n".join(problems))
 
 
+def symlink_entries(deb: Path) -> list[tuple[str, int, bytes]]:
+    """(name, mode, type) for every symlink entry in a package's data.tar.gz, in tar order."""
+    body = ar_members(deb.read_bytes())["data.tar.gz"]
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as archive:
+        return [(info.name, info.mode, info.type) for info in archive.getmembers()
+                if info.type == tarfile.SYMTYPE]
+
+
+# The chmod shim case_symlink_modes puts first on PATH. It records every call it forwards, so the
+# case can witness that a chmod reached the staged symlinks, and it refuses to dereference one:
+# chmod without -h follows the link to ../Frameworks/<name>.framework, which does not exist on the
+# build host, so the real chmod fails there with "No such file or directory". Failing the same way
+# here means a build that dropped -h stops in this case instead of quietly succeeding because Linux
+# cannot show the difference in a link's mode.
+# The five payload symlinks. The bare names are what the shim case matches a recorded target against;
+# the prefixed paths are how the entries appear inside the package after the var/jb prefix is added.
+FRAMEWORK_LINK_NAMES = ("JavaScriptCore.framework", "WebCore.framework", "WebGPU.framework",
+                        "WebKit.framework", "WebKitLegacy.framework")
+FRAMEWORK_LINKS = [f"./var/jb/Library/WebKitOverride/{name}" for name in FRAMEWORK_LINK_NAMES]
+
+# The one staged-symlink chmod the script has to carry: `-type l` over $STAGE, `chmod -h 0777`.
+SYMLINK_CHMOD = r'^\s*find\s+"\$STAGE"\s+-type\s+l\s+-exec\s+chmod\s+-h\s+0?777\s'
+
+CHMOD_SHIM = r'''#!/bin/sh
+if [ -n "${M166_CHMOD_SEEN:-}" ]; then
+  printf '%s\n' "$*" >> "$M166_CHMOD_SEEN"
+fi
+dereference=yes
+for argument in "$@"; do
+  case $argument in
+    -h|--no-dereference|-hR|-Rh) dereference=no ;;
+  esac
+done
+if [ "$dereference" = yes ]; then
+  for argument in "$@"; do
+    if [ -L "$argument" ]; then
+      printf 'chmod: cannot operate on dangling symlink %s\n' "$argument" >&2
+      exit 1
+    fi
+  done
+fi
+exec {{REAL_CHMOD}} "$@"
+'''
+
+
+def case_symlink_modes() -> None:
+    """The build must invoke a chmod that reaches symlinks; the mode itself is macOS-only evidence.
+
+    Linux cannot put this case's subject on trial. os.chmod(follow_symlinks=False) raises
+    NotImplementedError here, and lstat on a symlink always reports 0777, so every tar header this
+    host writes carries mode=0777 for the link whatever the build did. An assertion on the link's
+    mode after a build therefore passes here with or without the fix, and the equality between the
+    three umask builds is equally vacuous: it is the host, not the script, that makes them agree.
+    The macOS-only fact this cannot show is the one macos-15 run 49369162718 measured: 0755 under
+    umask 022, 0700 under 077, 0775 under 002 for the five
+    Library/WebKitOverride/<name>.framework links.
+
+    What this host can prove is the invocation. A `chmod` shim goes first on PATH, appends its
+    arguments to a marker, and refuses a call that names a symlink without carrying -h or
+    --no-dereference anywhere in the arguments — the failure the dangling target produces on macOS.
+    The build has to succeed through the shim, and the marker has to hold a call whose targets
+    include one of the five links and that spells `-h 0777` in front of them. That catches the two
+    ways this line can be wrong on this host: the line disappearing (no such call is recorded) and
+    the line losing `-h` (the shim refuses, the build stops). The link modes are read back and
+    required to be 0777 as well; that assertion is trivially true here, so it guards against a header
+    from some other source rather than against the drift. case_umask remains the authority for the
+    drift itself, since only macOS can produce three different modes.
+    """
+    label = "the build runs a chmod that reaches the five staged symlinks and dereferences none"
+    host_chmod = shutil.which("chmod")
+    if host_chmod is None:
+        print(f"SKIP {label} (no chmod on PATH to forward the shim to)")
+        return
+    with tempfile.TemporaryDirectory(prefix="override-size-linkchmod-") as work:
+        root = Path(work)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        shim = bin_dir / "chmod"
+        shim.write_text(CHMOD_SHIM.replace("{{REAL_CHMOD}}", host_chmod), encoding="utf-8")
+        shim.chmod(0o755)
+        marker = root / "chmod-seen"
+        out = root / "out"
+        out.mkdir()
+        environment = dict(os.environ)
+        environment["PATH"] = f"{bin_dir}:{environment.get('PATH', '')}"
+        environment["M166_CHMOD_SEEN"] = str(marker)
+        result = run_build(SCRIPT, out, tmpdir=None, environment=environment)
+        combined = result.detail()
+        problems = []
+        if result.returncode != 0:
+            check(label, False, combined)
+            return
+        if one_package(out) is None:
+            check(label, False, f"expected one package in {out}\n{combined}")
+            return
+
+        calls = marker.read_text(encoding="utf-8").splitlines() if marker.exists() else []
+
+        def names_a_link(call: str) -> bool:
+            # A target, not a substring: the chmod on the regular file inside
+            # BrowserEngineCore.framework/ also mentions a .framework path, and it must not count as
+            # having reached a link. Only a target whose last component is one of the five does.
+            return any(token.endswith("/" + name) for token in call.split()
+                       for name in FRAMEWORK_LINK_NAMES)
+
+        reached = [call for call in calls if names_a_link(call)]
+        if not reached:
+            problems.append(f"the marker {marker} records no chmod naming one of the five framework "
+                            f"links, so no chmod reached the staged symlinks; recorded calls: {calls}")
+        elif not any(re.match(r"-h\s+0?777\s", call) for call in reached):
+            problems.append(f"a chmod reached the links but none spells `-h 0777` in front of them, "
+                            f"which is the only form that leaves the target alone: {reached}")
+        # The modes are read back as well. On this host they are 0777 whatever happened upstream, so
+        # this passes with or without the fix — it is stated here to catch a header from elsewhere,
+        # not to claim the drift is covered. The invocation checks above are what carry the case here.
+        package = one_package(out)
+        modes = {name: f"{mode:04o}" for name, mode, _kind in symlink_entries(package)}
+        unexpected = {name: mode for name, mode in modes.items() if mode != "0777"}
+        if unexpected:
+            problems.append(f"the package carries {unexpected}; on this host every symlink reads "
+                            f"0777, so a different mode would mean the header came from elsewhere")
+        check(label, not problems, "\n".join(problems))
+
+
+def case_symlink_structure() -> None:
+    label = "the script pins the staged symlinks to 0777 with -h, before dpkg-deb"
+    lines = SCRIPT.read_text(encoding="utf-8").splitlines()
+    problems = []
+
+    link_at = [index for index, line in enumerate(lines) if re.match(SYMLINK_CHMOD, line)]
+    dir_at = [index for index, line in enumerate(lines)
+              if re.match(r'^\s*find\s+"\$STAGE"\s+-type\s+d\s+-exec\s+chmod\s+0?755\s', line)]
+    build_at = [index for index, line in enumerate(lines)
+                if re.match(r"^\s*dpkg-deb\s+--build\b", line)]
+    if len(link_at) != 1:
+        problems.append(f"expected one `find \"$STAGE\" -type l -exec chmod -h 0777`, "
+                        f"found {len(link_at)}; the five framework symlinks keep the mode cp -a "
+                        f"copied on macOS without it")
+    if len(dir_at) != 1:
+        problems.append(f"expected one directory-mode find, found {len(dir_at)}")
+    if len(build_at) != 1:
+        problems.append(f"expected one dpkg-deb --build line, found {len(build_at)}")
+    if problems:
+        check(label, False, "; ".join(problems))
+        return
+
+    link, directory, build = link_at[0], dir_at[0], build_at[0]
+    if link > build:
+        problems.append("the symlink-mode find sits after the dpkg-deb call")
+    if link < directory:
+        problems.append("the symlink-mode find sits before the directory-mode find")
+    check(label, not problems, "\n".join(problems))
+
+
+def case_symlink_without_h() -> None:
+    label = "a symlink chmod without -h fails the build instead of reporting a package"
+    with tempfile.TemporaryDirectory(prefix="override-size-noh-") as work:
+        root = Path(work)
+        script, tmp = probe_tree(root, CONTROL.read_text(encoding="utf-8"))
+        text = script.read_text(encoding="utf-8")
+        stripped, removed = re.subn(r"chmod -h 0777", "chmod 0777", text, count=1)
+        if removed != 1:
+            check(label, False, "the suite could not find the `chmod -h 0777` line to strip")
+            return
+        script.write_text(stripped, encoding="utf-8")
+        out = root / "out"
+        out.mkdir()
+        result = run_build(script, out, tmpdir=tmp)
+        combined = result.detail()
+        problems = []
+        if result.returncode == 0:
+            problems.append("the build exited 0 with a chmod that resolves the dangling targets")
+        if one_package(out) is not None:
+            problems.append(f"the build still wrote a package: {[p.name for p in out.glob('*.deb')]}")
+        # The failure has to come from the five missing targets, not from the recipe going missing:
+        # anchoring on the path keeps a copy that never ran the chmod from passing this case.
+        if "JavaScriptCore.framework" not in combined and "No such file" not in combined:
+            problems.append(f"the failure does not name a dangling symlink target:\n{combined}")
+        check(label, not problems, "\n".join(problems))
+
+
 BSD_FIND_SHIM = r'''#!/bin/sh
 # BSD find has no -printf primary. Reject it the way it does, and pass everything else through to
 # the host find so the rest of the script keeps working. Before either, record that the build
@@ -813,6 +1024,9 @@ def main() -> int:
             return 2
 
     case_structure()
+    case_symlink_modes()
+    case_symlink_structure()
+    case_symlink_without_h()
     case_non_utf8_stderr()
     case_real_package()
     case_stale_declaration()
