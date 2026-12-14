@@ -793,3 +793,16 @@ defaults write com.apple.Xcode PBXNumberOfParallelBuildSubtasks 48
 ```
 
   Restart Xcode afterwards, and restore with `defaults delete` on the same two keys.
+- `Inspect build output` reads the link command lines in `diagnostics/build.log`, not the build tree:
+  a line carrying `-Xlinker -dyld_env` is printed as
+  `DYLD_ENV LINK: <product path taken from -o> <- <the value after the flag>`, and a log with no such
+  line prints `no Ld command line carries -Xlinker -dyld_env`. The value is printed because the tree
+  sets one of these flags itself on `jsc` and `mya` (`DYLD_FRAMEWORK_PATH=@executable_path/../../../..`),
+  so a row showing only a product cannot tell that flag from one a patch put into `OTHER_LDFLAGS`,
+  which is `/var/jb/Library/WebKitOverride/...` in `patches/ios18-public-sdk-xpc-main.patch`. What
+  the check proves is therefore narrow: which products had the flag on their link command line, and
+  with which value. It does not prove the flag reached any `.xpc`, because a log from a run that
+  stopped before the `.xpc` link carries no such command line, and it does not prove the runtime
+  effect, which only the `otool -l` pass over the produced `.xpc` binaries reads back. A
+  `.LinkFileList` cannot answer either question, because it lists object file paths and never the
+  linker arguments. The whole step is `continue-on-error`, so a negative line never fails the job.

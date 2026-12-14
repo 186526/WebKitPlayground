@@ -3887,16 +3887,31 @@ jobs:
           df -h /
           du -sh WebKit/WebKitBuild 2>/dev/null || true
           ls -la WebKit/WebKitBuild/Release-iphoneos 2>/dev/null | head -40 || echo "no Release-iphoneos"
-          echo "=== link commands carrying -dyld_env"
-          found=0
-          while IFS= read -r f; do
-            if grep -q 'dyld_env' "$f"; then
-              echo "LINKFLAG: $f"
-              found=1
+          echo "=== link commands carrying -Xlinker -dyld_env"
+          build_log="$GITHUB_WORKSPACE/diagnostics/build.log"
+          # A -dyld_env value reaches the binary only through a link, and the link command line is the
+          # one place it is visible: it carries `-Xlinker -dyld_env -Xlinker <value>` and names its
+          # product after `-o`. A .LinkFileList lists object file paths and never a linker argument, so
+          # no LinkFileList can answer this. The value is printed with the product because the tree
+          # sets one of these flags itself on jsc and mya, and only the value separates that from a
+          # flag a patch put into OTHER_LDFLAGS.
+          if [ -s "$build_log" ]; then
+            links=$(awk '/-Xlinker -dyld_env/ {
+                           product = ""; values = ""
+                           for (i = 1; i < NF; i++) {
+                             if ($i == "-o") product = $(i + 1)
+                             if ($i == "-dyld_env" && $(i + 1) == "-Xlinker")
+                               values = values (values == "" ? "" : " ") $(i + 2)
+                           }
+                           if (product != "") print product " <- " values
+                         }' "$build_log" | sed -e 's/\\ / /g' -e 's/\\=/=/g' | sort -u)
+            if [ -n "$links" ]; then
+              printf '%s\n' "$links" | sed 's/^/DYLD_ENV LINK: /'
+            else
+              echo "no Ld command line carries -Xlinker -dyld_env"
             fi
-          done < <(find WebKit/WebKitBuild/Release-iphoneos -name '*.LinkFileList' 2>/dev/null)
-          if [ "$found" = 0 ]; then
-            echo "no LinkFileList mentions dyld_env"
+          else
+            echo "no diagnostics/build.log to read; the link command lines were not captured"
           fi
           echo "=== XPC services carrying an LC_DYLD_ENVIRONMENT load command"
           for b in WebKit/WebKitBuild/Release-iphoneos/*.xpc/* WebKit/WebKitBuild/Release-iphoneos/WebKit.framework/XPCServices/*.xpc/*; do
@@ -3926,10 +3941,12 @@ jobs:
           # 9.4 GiB for the archive, a 6.0 GiB shortfall. actions/cache only warns when tar
           # fails, so the step would stay green and the whole generation would be lost. After
           # this rm the same run had 30 GiB free, which is 26.3 GiB once the larger cache is
-          # counted, leaving 16.9 GiB of headroom. Nothing Inspect scans lives here: its
-          # LinkFileList search is rooted at WebKitBuild/Release-iphoneos, while every
-          # LinkFileList xcodebuild writes sits under *.build/Release-iphoneos/*.build
-          # (build.log has 68 distinct paths, all under *.build).
+          # counted, leaving 16.9 GiB of headroom. Inspect does read the build log, which sits in
+          # diagnostics/ outside WebKitBuild, so this rm removes nothing it reads. The LinkFileLists
+          # it no longer reads all live here: unescaping xcodebuild's `\ ` and de-duplicating by full
+          # absolute path gives 97 distinct paths in run 49226264239's build.log, 97 in run
+          # 49144090972's, and 93 in run 49386428831's (the Xcode_16.4 run), every one under
+          # *.build/Release-iphoneos/*.build and none directly under Release-iphoneos.
           rm -rf WebKit/WebKitBuild/*.build 2>/dev/null || true
           # Kept so the next run's log shows the headroom Save had, which is the number that
           # decides whether a larger max_size is affordable.
