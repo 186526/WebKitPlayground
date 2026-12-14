@@ -125,7 +125,7 @@ Swift 侧读法：`Source/WebKit/WebKit.xcodeproj/project.pbxproj` 里的 shell 
 
 **构建命令侧。** 只在 `Tools/Scripts/build-webkit` 且带 `--ios-device` 的那条调用上找 `GCC_PREPROCESSOR_DEFINITIONS=`，沿反斜杠续行拼成一条后取值。要求值里同时有 `$(inherited)`、`ENABLE_SWIFTUI=0` 与 `ENABLE_BACK_FORWARD_LIST_SWIFT=0`。少任一项、`$(inherited)` 被丢掉、或把 `ENABLE_SWIFTUI=0` 写成 `ENABLE_SWIFTUI`，都各自报一条，报错文案点名缺的是哪一项。工作流里没有这条调用时也报错，不会当成「无需检查」。
 
-**文件侧。** 对三个文件逐个读守卫：找第一个条件里出现该宏的 `#if`，再要求所有非指令行都落在名字含该宏的某个分支下。删掉守卫、把守卫换成别的宏、或者把代码挪到守卫之前，分别报三种错。这一方向对应「排除还在、文件却已经不需要它」：如果文件不再由该宏控制，清零宏就是空操作，构建命令的说法与代码不符。
+**文件侧。** 对三个文件逐个读守卫：找第一条点名该宏的条件指令，要求它是一条正向的 `#if`——`#if 宏`、`#if defined(宏)`、`#if (宏)` 以及用 `||`/`&&` 拼起来的这几种写法都算；`#ifdef`、`#ifndef`、`#if !宏`、`#if !(宏)`、`#if !defined(宏)` 与所有 `#else`/`#elif` 臂一律判失败，因为它们正是宏清零之后仍然参与编译的那一支。极性正确之后，还要求所有非指令行都落在这条 `#if` 的臂里：守卫之上或 `#else` 臂里的代码同样判失败。删掉守卫、把守卫换成别的宏、把守卫取反、把代码移出正向臂，各有各的报错。
 
 **头文件侧。** 传 `--platform-enable` 时，要求每个宏仍然只在 `#if !defined(宏)` 里赋值。头文件改成无条件赋值时，命令行的 `-D` 会被头文件覆盖，报错指出来。脚本接受多个头文件，只判定真正定义该宏的那一个。
 
@@ -141,7 +141,7 @@ Swift 侧读法：`Source/WebKit/WebKit.xcodeproj/project.pbxproj` 里的 shell 
 
 构建后一处，在 `Verify the packaged deb and its source` 里，与其它几个 checker 的复核并列：再跑一次同一个 checker，并跑 `scripts/test-check-ios16-swift-feature-exclusions.py`。前者钉住产出 deb 的那棵树，后者钉住 checker 本身。
 
-测试套件由 `Run every checker test suite before the build starts` 的 `scripts/test-*.py` 通配自动发现，不需要单独登记。用例 14 个，本地约 1.6 秒，覆盖两侧：两个宏逐个缺失、丢 `$(inherited)`、`=0` 写成裸宏、守卫删除、守卫改名、代码移出守卫、头文件无条件赋值、树里没有文件时跳过、缺参数、工作流里没有 `--ios-device` 调用。三个 Swift 夹具是 626 树（提交 `2c78fb2b073dfc40602c0080f4707063b543b8d0`）中这三个文件的原文，套件启动时按 sha256 校验，防止夹具漂移后失去证明力。
+测试套件由 `Run every checker test suite before the build starts` 的 `scripts/test-*.py` 通配自动发现，不需要单独登记。用例 17 个，本地约 0.7 秒，覆盖两侧：两个宏逐个缺失、丢 `$(inherited)`、`=0` 写成裸宏、守卫删除、守卫改名、代码移出守卫、守卫取反（`#if !宏`）、`#ifndef` 形式的守卫、代码放进 `#else` 臂、头文件无条件赋值、树里没有文件时跳过、缺参数、工作流里没有 `--ios-device` 调用。三个 Swift 夹具是 626 树（提交 `2c78fb2b073dfc40602c0080f4707063b543b8d0`）中这三个文件的原文，套件启动时按 sha256 校验，防止夹具漂移后失去证明力。
 
 ---
 
