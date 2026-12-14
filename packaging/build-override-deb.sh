@@ -64,7 +64,7 @@ for name in WebKit WebCore JavaScriptCore WebGPU WebKitLegacy; do
   [ -L "$link" ] || die "$link 不是符号链接"
   [ "$(readlink "$link")" = "../Frameworks/$name.framework" ] || die "$link 指向 $(readlink "$link")"
 done
-[ -e "$PAYLOAD/Library/WebKitOverride/usr/lib" ] && die "payload 里不应出现 usr/lib，内层 .gitignore 会吞掉它"
+[ -e "$PAYLOAD/Library/WebKitOverride/usr/lib" ] && die "payload 里不应出现 usr/lib，设备上的库由 Frameworks 下的五个 .framework 提供"
 
 say "== 3. 语法检查 =="
 for script in "$HERE/override/DEBIAN/postinst" "$HERE/override/DEBIAN/prerm" "$HERE/override/DEBIAN/postrm"; do
@@ -215,8 +215,8 @@ cleanup() {
 trap cleanup EXIT
 STAGE=$(mktemp -d)
 cp -a "$HERE/override/DEBIAN" "$STAGE/DEBIAN"
-# 设备是 rootless 布局：包内路径带 var/jb 前缀。payload 里不写 var/，因为内层
-# .gitignore 的 var/ 会吞掉它，所以在这里组装。
+# 设备是 rootless 布局：包内路径带 var/jb 前缀。payload 里不写 var/，因为设备上
+# 的安装位置就是 /var/jb/var/...，这段前缀由打包这一步统一拼上。
 mkdir -p "$STAGE/var/jb"
 cp -a "$PAYLOAD/." "$STAGE/var/jb/"
 # 维护脚本必须可执行；plist 与普通文件被 launchd 要求不能有组写位，
