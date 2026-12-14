@@ -98,7 +98,7 @@ SOFT_LINK_CLASS_FOR_SOURCE_WITH_EXPORT(PAL, PassKitCore, PKDeferredPaymentReques
 ## 5. 为什么门禁宏，而不是逐个目标降级 WARNING_CFLAGS
 
 给另外三个工程各追加一次 `-Wno-error=unguarded-availability` 技术上可行，但要改三份工程配置，并且从此
-把这四个目标下所有 iOS 16.4 之后的可用性错误都变成警告，不只是 `PKDeferredPaymentRequest` 这一条。
+把这三个目标下所有 iOS 16.4 之后的可用性错误都变成警告，不只是 `PKDeferredPaymentRequest` 这一条。
 那会把后面每一个同类错误都推到设备上去暴露。
 
 门禁宏的选择把范围收在一个声明上：`HAVE_PASSKIT_DEFERRED_PAYMENTS` 是纯预处理开关，工作流不给它传
