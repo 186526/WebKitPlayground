@@ -39,6 +39,11 @@
 # start with `-` is that flag's argument, which is what keeps
 # `-enable-experimental-feature Lifetimes` together.
 #
+# The value is read from the assignment's own line, joined across trailing backslashes
+# first, so a tree that reflows the flags onto several physical lines still has every one
+# of them tested. The 626 file spells them on one line; the suite's
+# case_continuation_lines pins the joined read.
+#
 # WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS is not read. It is a different setting, the tree
 # pastes both into OTHER_SWIFT_FLAGS, and only the tracked assignment decides what this
 # script proves.
@@ -123,8 +128,21 @@ if [ ! -f "$xcconfig" ]; then
 fi
 
 # The unconditional assignment only; a `WK_SWIFT_MEMORY_SAFETY_FLAGS[...]` line opens a
-# bracket after the name and is not matched here.
-assignment="$(grep -E '^WK_SWIFT_MEMORY_SAFETY_FLAGS[[:space:]]*=' "$xcconfig" | head -1 || true)"
+# bracket after the name and is not matched here. A value continued with a trailing
+# backslash is joined first, because reading one physical line would test the flags above
+# the break and silently skip the rest.
+assignment="$(awk '
+    /^WK_SWIFT_MEMORY_SAFETY_FLAGS[[:space:]]*=/ {
+        line = $0
+        while (line ~ /\\[[:space:]]*$/) {
+            sub(/\\[[:space:]]*$/, "", line)
+            if ((getline continued) <= 0) break
+            line = line " " continued
+        }
+        print line
+        exit
+    }
+' "$xcconfig")"
 if [ -z "$assignment" ]; then
     echo "SKIP: ${xcconfig} assigns no WK_SWIFT_MEMORY_SAFETY_FLAGS, so this tree sets no flag to test"
     exit 0

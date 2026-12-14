@@ -42,6 +42,16 @@ The cases, all against stub drivers because this host has no swiftc at all:
   setting stay green, and require no driver invocation at all — a SKIP that had already handed the
   flags to a driver would report a failure on those tags wherever the driver lacked a flag.
 
+  `case_continuation_lines` splits the same assignment across physical lines with a trailing
+  backslash, the form an xcconfig uses when a value is reflowed, and requires all four flags to reach
+  the driver with no backslash among the arguments. Reading one physical line instead would test
+  `-strict-memory-safety`, hand the driver a literal `\`, and skip three flags; reverting the joined
+  read makes this case fail with exactly that argv.
+
+  `case_error_flags_only_skips` puts only the 626 file's WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS lines in
+  a tree and requires SKIP, because that name begins with the same bytes; a parser anchored on the
+  prefix would read `-Werror` and test it.
+
   `case_183_tree_skips` is the load-bearing one of that group: a fixture shaped like tag 1b670a0c03
   (Safari-18.3.1-iOS-18.3.2), whose CommonBase.xcconfig has no WK_SWIFT_MEMORY_SAFETY_FLAGS and one
   `OTHER_SWIFT_FLAGS = $(WK_COMMON_OTHER_SWIFT_FLAGS);` line, run against a driver that would reject
@@ -100,6 +110,16 @@ WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS = -Werror StrictMemorySafety -Werror ForeignR
 WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS[sdk=*26.3*] = ;
 
 OTHER_SWIFT_FLAGS = $(inherited) $(WK_SWIFT_MEMORY_SAFETY_ERROR_FLAGS);
+"""
+
+# The same flags split across physical lines with xcconfig backslash continuation. The 626 file
+# spells them on one line, but a tree that reflows the assignment must still have every flag
+# tested; reading one physical line would test -strict-memory-safety and skip the other three.
+COMMON_BASE_CONTINUED = """\
+WK_SWIFT_MEMORY_SAFETY_FLAGS = -strict-memory-safety \\
+    -enable-experimental-feature Lifetimes \\
+    -enable-experimental-feature LifetimeDependence \\
+    -enable-experimental-feature ImportNonPublicCxxMembers;
 """
 
 # A tree whose flags are spelled through a variable, beside one flag it spells outright.
@@ -362,6 +382,38 @@ def case_rejects_experimental_feature() -> None:
            "rejects -enable-experimental-feature Lifetimes"))
 
 
+def case_continuation_lines() -> None:
+    """A backslash-continued assignment must reach the driver with every flag, not just the first."""
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_CONTINUED)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded)
+        groups = recorded_groups(recorded)
+    combined = result.stdout + result.stderr
+    label = "an assignment split by backslash continuation tests every flag"
+    if result.returncode != 0 or "accepts every flag" not in combined:
+        failures.append(f"{label}: exit {result.returncode}\n{combined}")
+        return
+    counted = [
+        [member for member in group if member != "-typecheck" and not member.endswith(".swift")]
+        for group in groups
+    ]
+    wanted = [
+        ["-strict-memory-safety"],
+        ["-enable-experimental-feature", "Lifetimes"],
+        ["-enable-experimental-feature", "LifetimeDependence"],
+        ["-enable-experimental-feature", "ImportNonPublicCxxMembers"],
+    ]
+    if counted != wanted:
+        failures.append(f"{label}: recorded argv groups {counted} are not {wanted}")
+        return
+    if any("\\" in member for group in groups for member in group):
+        failures.append(f"{label}: a continuation backslash reached the driver: {groups}")
+        return
+    print(f"PASS {label}")
+
+
 def case_error_flags_only_skips() -> None:
     """The 626 file minus line 130: a prefix-matching parser would read -Werror and test it."""
     with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
@@ -538,6 +590,7 @@ def main() -> int:
     case_accepts()
     case_rejects()
     case_rejects_experimental_feature()
+    case_continuation_lines()
     case_error_flags_only_skips()
     case_183_tree_skips()
     case_no_assignment()
