@@ -2388,7 +2388,11 @@ def load_commands_bytes(data: bytes) -> list[tuple[int, str | None]]:
 
 def case_override_lifecycle() -> None:
     with tempfile.TemporaryDirectory() as work:
-        root = Path(work)
+        # The same physical path this case's sibling takes: the generated init_owner writes
+        # os.path.realpath, and on macOS TMPDIR lives under /var/folders behind a link to
+        # private/var, so a spelling built from TemporaryDirectory's own string would compare the
+        # hook's canonical output against a path with a link in it.
+        root = Path(os.path.realpath(work))
         bin_dir = root / "bin"
         bin_dir.mkdir()
         write_shims(bin_dir)
@@ -2526,11 +2530,19 @@ def case_maintainer_scripts_survive_a_device_path() -> None:
 
     This case puts realpath, stat, ln, mv and mktemp in front of the host's PATH, each rejecting the
     exact flags the header used to pass the way BSD does, and runs the generated postinst with that
-    PATH.  Nothing here adds a jailbreak PATH: the header has to export one itself.
+    PATH.  That run proves the GNU-only flags are gone but cannot prove the export exists: the shims
+    resolve through shutil.which to the real tools, and bin_dir is on PATH, so deleting the export
+    whole would still pass it.  The shipped postinst and prerm are therefore also read for the
+    export line, which is the separate regression a device hits first.
     """
     label = "configure and prerm succeed under dpkg's PATH"
     with tempfile.TemporaryDirectory() as work:
-        root = Path(work)
+        # macOS's TMPDIR is /var/folders/... and /var is a symlink to private/var, so the path
+        # TemporaryDirectory hands back is spelled through a link while the generated init_owner
+        # writes os.path.realpath of it. Taking the physical path here keeps every derived value
+        # spelled the way the ownership record spells it, so the comparison below measures the
+        # script rather than this host's temp layout.
+        root = Path(os.path.realpath(work))
         bin_dir = root / "bin"
         bin_dir.mkdir()
         write_shims(bin_dir)
@@ -2565,6 +2577,19 @@ exec {shutil.which(command)} "$@"''')
             return
         control = root / "control"
         subprocess.run(["dpkg-deb", "-e", deb, control], check=True, timeout=10)
+        # The run below cannot observe the export on its own: the shims resolve through
+        # shutil.which to the real tools, and bin_dir is on PATH, so the hook would succeed even
+        # with no export at all.  Reading the shipped control scripts is what pins it, and it is a
+        # different regression from the GNU-only flags: this one is "the jailbreak PATH is never
+        # named", which is what a device hits first.
+        expected_export = ('export PATH="/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:'
+                           '/var/jb/sbin:${PATH:-}"')
+        for name in ("postinst", "prerm"):
+            shipped = (control / name).read_text().splitlines()
+            if expected_export not in shipped:
+                failures.append(f"{label}: {name} does not export the jailbreak PATH; it reads "
+                                f"{shipped[:6]!r}")
+                return
         unpack(deb, installed)
         override = installed / "var/jb/Library/WebKitOverride"
         marker = installed / "var/jb/Library/WebKitOverride.deb-owner"
