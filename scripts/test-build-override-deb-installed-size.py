@@ -64,7 +64,14 @@ The cases:
 
   `case_umask` builds under umask 022, 077 and 002 and requires one Installed-Size and one sha256.
   The computation reads no mode, so the umask cannot move the number; the sha256 half is the M153
-  property that a mode-dependent value would break.
+  property that a mode-dependent value would break.  When the digests do differ, the case reads
+  both tar members of each package back through a small ar reader and Python's tarfile, and names
+  the first entry whose (mode, uid, gid, uname, gname, mtime, size, type) differs from the 022
+  build, with both sides.  A digest alone says a fixed-width header field drifted but not which
+  one, and `dpkg-deb -c` prints neither the mtime nor the numeric owner, so the comparison reads
+  the members rather than that listing.  macos-15 run 49346602753 reported three digests and one
+  byte size, which is the shape this diagnostic names on the next run; on Linux the case passes
+  and the diagnostic never prints.
 
   `case_macos_surface` puts two shims first on PATH and builds through them: a `find` that rejects
   `-printf` the way BSD find does, and a `sed` that rejects a bare `-i` the way BSD sed does. The
@@ -93,11 +100,13 @@ Usage: python3 scripts/test-build-override-deb-installed-size.py
 """
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -490,11 +499,82 @@ def case_filesystem() -> None:
         check(label, not problems, "\n".join(problems))
 
 
+AR_MAGIC = b"!<arch>\n"
+
+# Every tar header field a differing byte stream can come from while the package size stays put.
+# dpkg-deb -c prints the mode and the owner but not the mtime or the owner's numeric uid/gid, so
+# the comparison reads the tar members directly instead of that listing.
+TAR_FIELDS = ("mode", "uid", "gid", "uname", "gname", "mtime", "size", "type")
+
+
+def ar_members(data: bytes) -> dict[str, bytes]:
+    """Split a deb's ar container into member name → bytes, skipping the even-byte padding."""
+    if not data.startswith(AR_MAGIC):
+        raise ValueError("the package does not start with the ar magic")
+    members: dict[str, bytes] = {}
+    offset = len(AR_MAGIC)
+    while offset + 60 <= len(data):
+        header = data[offset:offset + 60]
+        if header[58:60] != b"`\n":
+            raise ValueError(f"the ar member header at {offset} has no terminator")
+        name = header[:16].decode("ascii").rstrip()
+        size = int(header[48:58].decode("ascii").strip())
+        members[name] = data[offset + 60:offset + 60 + size]
+        offset += 60 + size + (size % 2)
+    return members
+
+
+def package_entries(deb: Path) -> list[tuple[str, tuple[object, ...]]]:
+    """(member, tar entry name, field values) for both tar members of a package, in tar order.
+
+    The member prefix keeps control.tar.gz and data.tar.gz apart: the same relative name can exist
+    in both, and a difference in one is not a difference in the other.
+    """
+    entries = []
+    for member, body in ar_members(deb.read_bytes()).items():
+        if member not in ("control.tar.gz", "data.tar.gz"):
+            continue
+        with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as archive:
+            for info in archive.getmembers():
+                entries.append((member, info.name, tuple(getattr(info, field) for field in TAR_FIELDS)))
+    return entries
+
+
+def describe_entry(entry: tuple[str, str, tuple[object, ...]]) -> str:
+    member, name, values = entry
+    # The mode is printed in octal, the way tar and every other listing shows it; its decimal form
+    # would read as 493 for 0755 and hide which bit changed.
+    rendered = [f"{field}={value:04o}" if field == "mode" else f"{field}={value}"
+                for field, value in zip(TAR_FIELDS, values)]
+    return f"{member}:{name} ({', '.join(rendered)})"
+
+
+def first_entry_difference(reference: Path, other: Path) -> str:
+    """The first tar entry that differs between two packages, with both sides, or a note.
+
+    The CI report this suite got from macos-15 run 49346602753 was three different sha256 values
+    and one byte size, which says a fixed-width header field drifted; the listing the case printed
+    could not say which. This names the entry and the fields instead.
+    """
+    left = package_entries(reference)
+    right = package_entries(other)
+    for index, (one, two) in enumerate(zip(left, right)):
+        if one != two:
+            return "\n".join([
+                f"first differing tar entry at index {index}:",
+                f"  {reference.name}: {describe_entry(one)}",
+                f"  {other.name}: {describe_entry(two)}"])
+    if len(left) != len(right):
+        return f"{reference.name} has {len(left)} tar entries, {other.name} has {len(right)}"
+    return f"every tar entry matches; the difference is in the gzip or ar framing of {other.name}"
+
+
 def case_umask() -> None:
     label = "umask 022, 077 and 002 give one Installed-Size and one sha256"
     with tempfile.TemporaryDirectory(prefix="override-size-umask-") as work:
         root = Path(work)
         seen: dict[int, tuple[str | None, str]] = {}
+        packages: dict[int, Path] = {}
         for umask in (0o022, 0o077, 0o002):
             out = root / f"out-{umask:03o}"
             out.mkdir()
@@ -506,6 +586,7 @@ def case_umask() -> None:
             if package is None:
                 check(f"{label} (umask {umask:03o})", False, f"expected one package in {out}")
                 return
+            packages[umask] = package
             seen[umask] = (declared_size(package), sha256(package))
         sizes = {umask: entry[0] for umask, entry in seen.items()}
         digests = {umask: entry[1] for umask, entry in seen.items()}
@@ -514,6 +595,18 @@ def case_umask() -> None:
             problems.append(f"the declared sizes are {sizes}, the suite pins {PAYLOAD_SIZE}")
         if len(set(digests.values())) != 1:
             problems.append(f"the sha256 values differ: {digests}")
+            # The digest alone says a fixed-width header field drifted, not which one. Name it, so
+            # the macOS runner's next failure is the evidence rather than a third digest.
+            reference = packages[0o022]
+            for umask, package in packages.items():
+                if digests[umask] == digests[0o022]:
+                    continue
+                try:
+                    problems.append(f"umask {umask:03o} against 022: "
+                                    + first_entry_difference(reference, package))
+                except (OSError, ValueError, tarfile.TarError) as error:
+                    problems.append(f"could not read the two packages back to name the "
+                                    f"difference (umask {umask:03o}): {error!r}")
         check(label, not problems, "\n".join(problems))
 
 
@@ -632,6 +725,16 @@ def case_macos_surface() -> None:
               used.returncode != 0, f"exit {used.returncode}, stderr {used.stderr!r}")
 
 
+def reads_variable(text: str, name: str) -> bool:
+    """Whether text reads the shell variable name, in either the bare or the braced spelling.
+
+    The script braces a variable wherever it sits against a non-ASCII byte, because bash 3.2 in a
+    UTF-8 locale folds that byte into the name; everywhere else it keeps the bare spelling. A
+    structural check that only accepted one spelling would fail on a correct script, so both count.
+    """
+    return bool(re.search(rf"\$(?:{re.escape(name)}\b|\{{{re.escape(name)}\}})", text))
+
+
 def case_structure() -> None:
     label = "the script computes the field from file sizes and gates it on both comparisons"
     lines = SCRIPT.read_text(encoding="utf-8").splitlines()
@@ -688,15 +791,15 @@ def case_structure() -> None:
         problems.append("the gate does not compare the staged value with the recomputation")
     if not re.search(r'\[ "\$installed_size" = "\$declared_size" \]', gate):
         problems.append("the gate does not compare the staged value with the tracked declaration")
-    for name in ("$installed_size", "$computed_size", "$declared_size"):
-        if name not in gate:
-            problems.append(f"the gate never reads {name}")
+    for name in ("installed_size", "computed_size", "declared_size"):
+        if not reads_variable(gate, name):
+            problems.append(f"the gate never reads ${name}")
     messages = [line.strip() for line in lines
                 if "die " in line and "Installed-Size" in line]
     if not messages:
         problems.append("no die message mentions Installed-Size")
     for message in messages:
-        if "$installed_size" not in message:
+        if not reads_variable(message, "installed_size"):
             problems.append(f"a die message omits the packaged number: {message}")
 
     check(label, not problems, "\n".join(problems))

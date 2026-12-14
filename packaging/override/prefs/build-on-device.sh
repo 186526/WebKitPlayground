@@ -52,7 +52,7 @@ ssh_run() { ssh -o BatchMode=yes "$HOST" "$@"; }
 # 逐目录 scp 会漏掉符号链接，用 tar 打包才完整。
 SDK_LOCAL=${WKO_SDK_LOCAL:-$HERE/.sdk/iPhoneOS.sdk}
 if [ ! -d "$SDK_LOCAL/System/Library/Frameworks/Foundation.framework/Headers" ]; then
-    echo "+ 从 $HOST 取 SDK 到 $SDK_LOCAL（约 128 MB）"
+    echo "+ 从 $HOST 取 SDK 到 ${SDK_LOCAL}（约 128 MB）"
     mkdir -p "$(dirname "$SDK_LOCAL")"
     ssh_run "cd /var/jb/usr/share/SDKs && tar cf - iPhoneOS.sdk" \
         | tar xf - -C "$(dirname "$SDK_LOCAL")"
@@ -74,7 +74,7 @@ done
 BUILD=$(mktemp -d "$HERE/.build.XXXXXX")
 trap 'rm -rf "$BUILD"' EXIT
 
-echo "+ 主机编译 arm64e 目标文件（$HOST_CLANG）"
+echo "+ 主机编译 arm64e 目标文件（${HOST_CLANG}）"
 for f in $SOURCES; do
     printf '  %-30s ' "$f"
     "$HOST_CLANG" -target arm64e-apple-ios16.0 -isysroot "$SDK_LOCAL" \

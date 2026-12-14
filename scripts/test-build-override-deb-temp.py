@@ -36,6 +36,16 @@ The cases:
   PATH lacks, and neither may print a traceback: a binary absent from PATH raises FileNotFoundError
   inside the probe, before the exit-2 message could be reached.
 
+  `case_unbraced_multibyte` reads every tracked shell script as bytes and rejects an unbraced
+  `$name` that sits directly against a non-ASCII byte.  macOS /bin/bash is 3.2.57, and in a UTF-8
+  LC_CTYPE it scans a variable name with isalnum(), which Darwin answers true for 0xC0-0xFF minus
+  0xD7/0xF7.  So `$installed_size（` reads the name `installed_size\\xef`, and under `set -u` the
+  script aborts with `installed_size\\xef: unbound variable`.  That is what macos-15 run
+  49346602753 step 4 reported.  `${installed_size}（` names the same variable on every bash.
+  The scan is by shebang, not by extension: packaging/override/DEBIAN/postinst and postrm carry no
+  .sh suffix and two sites each.  The byte test is done on the file's bytes, never on decoded text,
+  so a multi-byte character cannot be split by a text decoder before the check.
+
 GNU coreutils is required, not skipped: the script reads `sha256sum` and `stat -c %s`, and BSD
 spellings make the script itself fail.  A host without them exits 2 with the reason, because a
 skipped suite here would report success while testing nothing.
@@ -390,6 +400,63 @@ def case_missing_gnu_tool() -> None:
             check(f"{label} ({name})", not problems, "\n".join(problems) + f"\n{combined}")
 
 
+def shell_scan_targets() -> list[Path]:
+    """Every tracked shell script in the checkout, found by shebang as well as by suffix.
+
+    `git ls-files` keeps the list to tracked files, so a stray script in a build tree is not read.
+    A file counts as shell when its name ends in .sh or .zsh, or when its first line is a shebang
+    naming one of the shells.  The suffix test alone would miss packaging/override/DEBIAN/postinst
+    and postrm, where four of the eighteen sites this scan guards used to sit.
+    """
+    tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"],
+                             capture_output=True, check=True).stdout.split(b"\0")
+    shell = re.compile(rb"\b(bash|/sh|dash|ksh|zsh)\b")
+    targets = []
+    for name in tracked:
+        if not name:
+            continue
+        path = REPO / name.decode()
+        if name.endswith((b".sh", b".zsh")):
+            targets.append(path)
+            continue
+        try:
+            with open(path, "rb") as handle:
+                first = handle.readline()
+        except OSError:
+            continue
+        if first.startswith(b"#!") and shell.search(first):
+            targets.append(path)
+    return targets
+
+
+# A `$` and an identifier, with no braces.  `$$`, `$1` and `${...}` do not match, and the scan only
+# reports a match whose very next byte is non-ASCII, which is the byte bash 3.2 folds into the name.
+UNBRACED_VAR_RE = re.compile(rb"\$[A-Za-z_][A-Za-z0-9_]*")
+
+
+def unbraced_multibyte_sites(data: bytes) -> list[tuple[int, bytes]]:
+    """(line number, matched `$name`) for every unbraced variable against a byte >= 0x80."""
+    sites = []
+    for match in UNBRACED_VAR_RE.finditer(data):
+        following = data[match.end():match.end() + 1]
+        if following and following[0] >= 0x80:
+            sites.append((data[:match.start()].count(b"\n") + 1, match.group()))
+    return sites
+
+
+def case_unbraced_multibyte() -> None:
+    label = "no tracked shell script reads a variable against a byte >= 0x80 without braces"
+    targets = shell_scan_targets()
+    found = []
+    for path in targets:
+        with open(path, "rb") as handle:
+            for line, variable in unbraced_multibyte_sites(handle.read()):
+                found.append(f"{path.relative_to(REPO)}:{line}: {variable.decode()}")
+    check(label, not found,
+          "brace these, or bash 3.2 in a UTF-8 locale folds the next byte into the name:\n  "
+          + "\n  ".join(found))
+
+
 def case_real_dpkg_deb() -> None:
     label = "the script still builds a package with the host's dpkg-deb"
     if shutil.which("dpkg-deb") is None:
@@ -415,6 +482,7 @@ def main() -> int:
 
     case_one_exit_trap()
     case_missing_gnu_tool()
+    case_unbraced_multibyte()
     case_stubbed_success()
     case_stubbed_failure({"STUB_EXTRA": "./var/jb/unexpected"}, "载荷路径集合与预期不一致")
     case_stubbed_failure({"STUB_FAIL_BUILD": "1"}, "stand-in build failed")

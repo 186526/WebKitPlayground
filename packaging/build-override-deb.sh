@@ -37,7 +37,7 @@ else
   die "找不到 BrowserEngineCore，既没有 $SHIM_LOCAL 也没有 $SHIM_FALLBACK"
 fi
 actual=$(sha256sum "$source_path" | cut -d' ' -f1)
-[ "$actual" = "$SHIM_EXPECT" ] || die "$source_path 的 sha256 是 $actual，期望 $SHIM_EXPECT"
+[ "$actual" = "$SHIM_EXPECT" ] || die "$source_path 的 sha256 是 ${actual}，期望 $SHIM_EXPECT"
 mkdir -p "$(dirname "$SHIM_DEST")"
 cp -f "$source_path" "$SHIM_DEST"
 chmod 755 "$SHIM_DEST"
@@ -55,7 +55,7 @@ cp -f "$PREFS_SRC/Info.plist" "$BUNDLE_DEST/Info.plist"
 chmod 644 "$BUNDLE_DEST/WebKitOverridePrefs" "$BUNDLE_DEST/Info.plist"
 bundle_expect=$(head -n 1 "$PREFS_SRC/expected-sha256" | awk '{print $1}')
 bundle_actual=$(sha256sum "$BUNDLE_DEST/WebKitOverridePrefs" | cut -d' ' -f1)
-[ "$bundle_actual" = "$bundle_expect" ] || die "偏好 bundle 的 sha256 是 $bundle_actual，期望 $bundle_expect"
+[ "$bundle_actual" = "$bundle_expect" ] || die "偏好 bundle 的 sha256 是 ${bundle_actual}，期望 $bundle_expect"
 say "偏好 bundle ok: $bundle_actual"
 
 say "== 2. 校验符号链接 =="
@@ -206,7 +206,7 @@ rm -f "$DEB"
 # 只做第一步不够：dpkg-deb 1.23.12 的手册说这个变量「used to clamp the mtime in the tar
 # file entries」，也就是只把更新的时间压到该值，本来就更旧的 mtime 会原样落进 tar 头。在
 # SOURCE_DATE_EPOCH=1600000000 下实测：把 override_merge.py 改成 2020-01-01 后，包从
-# 40090 变成 40100 字节（cmp -l 差 5684 字节），data.tar 里这一条的 mtime 就是
+# 40100 变成 40110 字节（cmp -l 差 5683 字节），data.tar 里这一条的 mtime 就是
 # 2020-01-01；改成 2030 年则被压下、包不变。绝对大小随 epoch 变，这里只是同一时间下的对比。
 #
 # 默认取检出 HEAD 的提交时间：同一台机器上重复打包逐字节相同。调用方若已
@@ -269,10 +269,9 @@ find "$STAGE/var/jb" -type f -perm -u+x -exec chmod 755 {} +
 chmod 644 "$STAGE/var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs"
 # 目录权限也要固定：上面的 mktemp -d 与 cp -a 让暂存树继承构建时的 umask，`-type d` 不在
 # 上面那几条 chmod 的范围内，于是同一棵树在不同 umask 下打出不同的包。在
-# SOURCE_DATE_EPOCH=1600000000 下实测：022 与 002 之间有 3 个目录条目的权限位不同（./var、
-# ./var/jb/Library/PreferenceBundles/ 及其下的 WebKitOverridePrefs.bundle/，755 对 775）；
-# 022、077、002、027 四种 umask 各给一个包（40104、40098、40098、40100 字节），加上这一行
-# 后都是 40090 字节。归档根条目也从 mktemp -d 的 700 变成 755。
+# SOURCE_DATE_EPOCH=1600000000 与 18 个花括号都到位之后实测：去掉这一行，022、077、002、027
+# 四种 umask 各给一个包（40114、40112、40110、40116 字节），彼此只差目录条目的权限位；加上
+# 这一行后四种都是 40100 字节、同一个 sha256。归档根条目也从 mktemp -d 的 700 变成 755。
 # scripts/package-webkit-device-deb.sh 对设备包做同样的事。
 find "$STAGE" -type d -exec chmod 0755 {} +
 # 上面两条 cp 把源码树的 mtime 一起带进暂存树，这一行把它们全部改成同一个时间。
@@ -315,7 +314,7 @@ for path in ./var/jb/Library/LaunchDaemons/net.sunoaki.webkit-override-sync.plis
   mode=$(dpkg-deb -c "$DEB" | awk -v p="$path" '$6 == p {print $1}')
   case $mode in
     -rw-r--r--) ;;
-    *) die "$path 权限是 $mode，必须是 -rw-r--r--" ;;
+    *) die "$path 权限是 ${mode}，必须是 -rw-r--r--" ;;
   esac
 done
 for path in ./var/jb/usr/libexec/sunoaki/webkit-override-sync \
@@ -324,14 +323,14 @@ for path in ./var/jb/usr/libexec/sunoaki/webkit-override-sync \
   mode=$(dpkg-deb -c "$DEB" | awk -v p="$path" '$6 == p {print $1}')
   case $mode in
     -rwxr-xr-x) ;;
-    *) die "$path 权限是 $mode，必须是 -rwxr-xr-x" ;;
+    *) die "$path 权限是 ${mode}，必须是 -rwxr-xr-x" ;;
   esac
 done
 bundle_bin=./var/jb/Library/PreferenceBundles/WebKitOverridePrefs.bundle/WebKitOverridePrefs
 mode=$(dpkg-deb -c "$DEB" | awk -v p="$bundle_bin" '$6 == p {print $1}')
 case $mode in
   -rw-r--r--) ;;
-  *) die "$bundle_bin 权限是 $mode，必须是 -rw-r--r--" ;;
+  *) die "$bundle_bin 权限是 ${mode}，必须是 -rw-r--r--" ;;
 esac
 say "包的权限位符合 launchd 与入口脚本要求"
 
@@ -352,10 +351,10 @@ computed_size=$(find "$STAGE/var/jb" -type f -exec stat -c %s {} + \
   | awk '{sum += $1} END {print int((sum + 1023) / 1024)}')
 declared_size=$(sed -n 's/^Installed-Size: //p' "$HERE/override/DEBIAN/control")
 [ "$installed_size" = "$computed_size" ] \
-  || die "包里的 Installed-Size 是 $installed_size，暂存载荷算出来是 $computed_size KiB"
+  || die "包里的 Installed-Size 是 ${installed_size}，暂存载荷算出来是 $computed_size KiB"
 [ "$installed_size" = "$declared_size" ] \
-  || die "包里的 Installed-Size 是 $installed_size，packaging/override/DEBIAN/control 声明的是 $declared_size"
-say "Installed-Size: $installed_size（暂存载荷算出 $computed_size）"
+  || die "包里的 Installed-Size 是 ${installed_size}，packaging/override/DEBIAN/control 声明的是 $declared_size"
+say "Installed-Size: ${installed_size}（暂存载荷算出 ${computed_size}）"
 
 say "== 10. 脱敏检查 =="
 # 退出码 1 是有命中，2 是检查本身没跑起来（根路径不存在或一个文件也没扫到）。两者都停
@@ -369,7 +368,7 @@ python3 "$HERE/scan-secrets.py" "$HERE" "$REPO/pages" "$REPO/scripts" "$REPO/doc
 case "$scan_status" in
   0) ;;
   1) die "脱敏检查命中，包已建出但没有通过检查：$DEB" ;;
-  *) die "脱敏检查没有跑起来（退出码 $scan_status），包已建出但没有通过检查：$DEB" ;;
+  *) die "脱敏检查没有跑起来（退出码 ${scan_status}），包已建出但没有通过检查：$DEB" ;;
 esac
 
 say ""

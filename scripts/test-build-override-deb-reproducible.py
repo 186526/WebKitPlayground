@@ -12,16 +12,16 @@ dpkg-deb 1.23.12's documentation says
 SOURCE_DATE_EPOCH is "used to clamp the mtime in the tar file entries", and clamping alone is not
 enough: an entry already older than the epoch keeps its own mtime and that value lands in the
 header verbatim. Staging a file touched to 2020-01-01 under FIXED_EPOCH still changed the package
-(40090 to 40100 bytes), which is why the script forces every staged entry to the epoch with
+(40100 to 40110 bytes), which is why the script forces every staged entry to the epoch with
 `find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +` instead of relying on the clamp.
 
 A second leak sat in the directory modes: `mktemp -d` and `cp -a` hand the staging tree whatever
 umask the build ran under, and the existing chmod block only normalised `-type f`. Measured at
 FIXED_EPOCH before `find "$STAGE" -type d -exec chmod 0755 {} +` existed: umask 022, 077, 002 and
-027 gave 40104, 40098, 40098 and 40100 bytes. Comparing the 022 and 002 packages entry by entry,
+027 gave 40114, 40112, 40110 and 40116 bytes. Comparing the 022 and 002 packages entry by entry,
 three directory entries carried different modes — `./var`,
 `./var/jb/Library/PreferenceBundles/` and its `WebKitOverridePrefs.bundle/`, 755 under 022 against
-775 under 002. All four give one 40090-byte package with one sha256 after the line was added, and
+775 under 002. All four give one 40100-byte package with one sha256 after the line was added, and
 all 14 directory entries are 755.
 
 Every absolute size below is quoted with the epoch it was measured at. The default epoch is the
@@ -36,7 +36,7 @@ The cases:
   `case_older_mtime` touches a tracked payload source file to 2020-01-01 — older than
   FIXED_EPOCH — and requires the package to be unchanged. This is the case clamping alone fails:
   at FIXED_EPOCH the header would carry 2020-01-01 and the package would grow by ten bytes
-  (40090 to 40100 at FIXED_EPOCH). It also reads every tar header back and requires the
+  (40100 to 40110 at FIXED_EPOCH). It also reads every tar header back and requires the
   epoch in all of them, which a run that had dropped the find but kept the export would not
   satisfy.
 
