@@ -414,7 +414,7 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `Verify the packaged deb and its source`, this time in `--deb` mode over the packaged archive.
 
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` and `README.md` rather than
-a WebKit tree. It holds what the twelve registration sections of `docs/` cite — flag assignments, checker
+a WebKit tree. It holds what the fifteen registration sections of `docs/` cite — flag assignments, checker
 invocations, messages, `case` arms, patch-name rechecks and step titles — and fails when one is gone or
 ambiguous, when a section stops citing a construct the manifest lists, or when a section quotes a line, a
 step position or an absolute step or `run:` block total. Comments never count, whole-line or trailing, and
