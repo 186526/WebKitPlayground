@@ -3391,6 +3391,31 @@ jobs:
           # broke costs seconds here instead of surfacing after the five-hour build.
           python3 scripts/check-doc-references.py
           python3 scripts/test-check-doc-references.py
+      - name: Resolve every workflow line the documents and the patches cite
+        run: |
+          set -euo pipefail
+          # scripts/check-workflow-anchors.py is the only gate that reads a line number out of
+          # docs/*.md, the README and the patches and resolves it against the file it names, and
+          # until this step it ran only against the synthetic trees its own suite builds. A
+          # README.md:<N> or a patches/<name>.patch workflow citation whose line moved therefore
+          # passed every gate: the checker's real-tree behaviour was never exercised here.
+          #
+          # It reads no WebKit/ file, so it runs before the clone, next to the doc-reference step
+          # above and for the same reason: a citation that broke costs seconds here instead of
+          # surfacing after the multi-hour build. The step sits below every other step, so it
+          # cannot move a line above it, and no document cites build-webkit.yml by line number.
+          #
+          # The checker imports yaml at module level, so this step carries the same probe-then-venv
+          # idiom as the suite loop at the top of the job: the module is missing on a bare runner,
+          # and the install goes into a throwaway venv so no sudo is needed and the image's python3
+          # is untouched.
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            anchor_venv="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/anchor-venv"
+            python3 -m venv "${anchor_venv}"
+            "${anchor_venv}/bin/python3" -m pip install --quiet --disable-pip-version-check PyYAML
+            export PATH="${anchor_venv}/bin:${PATH}"
+          fi
+          python3 scripts/check-workflow-anchors.py
 
       # pages/ publishes detectors.js and matcher.js, and the three suites below are the only thing
       # that runs them. None ran anywhere before this step: a change that broke the probe contract

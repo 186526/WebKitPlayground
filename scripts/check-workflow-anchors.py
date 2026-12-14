@@ -95,6 +95,18 @@ cross-reference is accepted on bounds and blank lines alone in that case. Path-l
 they name another file or carry no construct. A citation written directly after a Han character is
 still a citation, so a stale number there is reported.
 
+A citation written inside a patch body is resolved too. A patch is not a document under docs/, so
+nothing else reads its citations: a sentence there names a workflow line the way a document's prose
+does, and the numbers drift the same way. The scan reads ``patches/*.patch``, strips the leading
+``+``, ``-`` or space a diff line carries, and resolves each ``<workflow>.yml:<N>`` or
+``README.md:<N>`` hit against the file it names — ``.github/workflows/<name>.yml`` for a bare file
+name. The cited range must be in bounds and non-blank, and one of the backticked spans of the
+patch's own comment block must appear on the cited range's first line. The span is looked up over
+the comment block rather than over one line because a patch comment is wrapped at the same width a
+document is: ``(build-webkit.yml:77,`` ends its line and ``WK_BUILD_DEPLOYMENT_TARGET`` opens the
+next. The scan is a function of its own and does not go through ``SECTIONS``/``REGISTRATIONS``: a
+patch has no registration section, so the manifest has nothing to say about it.
+
 The workflow size is measured from the parsed YAML and only reported; nothing is asserted against it.
 
 Usage:
@@ -105,7 +117,8 @@ Usage:
   #         section is free of moving numbers
   # exit 1: a construct is gone or ambiguous, a section stopped citing it, a section quotes a line
   #         number, a step position or a total, or a citation of a workflow file, the README or
-  #         another document under docs/ points at a line that no longer holds the quoted construct
+  #         another document under docs/ points at a line that no longer holds the quoted construct,
+  #         or a citation written inside a patch body does the same
 """
 from __future__ import annotations
 
@@ -129,6 +142,12 @@ WORKFLOW_SUFFIX = ".yml"
 # spelling appears in the prose. Only the basename is used to find the file, under docs/.
 DOC_PREFIX = "docs/"
 DOC_SUFFIX = ".md"
+# A patch body is a diff, so every line of it is prefixed with the column that says what the patch
+# does to that line. The prefix is stripped before a citation is read, so a citation written on an
+# added line and one written on a removed line resolve the same way.
+PATCH_PREFIX = "patches/"
+PATCH_SUFFIX = ".patch"
+DIFF_PREFIXES = frozenset("+- ")
 
 COREGRAPHICS = "docs/ios16-coregraphics-deployment-gates.md"
 LIQUID_GLASS = "docs/ios16-liquid-glass-deployment-gate.md"
@@ -625,6 +644,15 @@ PATCH_CELL = re.compile(r"`ios16-[a-z0-9-]+`")
 # endings, so a citation is checked against the clause that carries it and not the whole paragraph.
 SPAN = re.compile(r"`([^`\n]+)`")
 SENTENCE_END = re.compile(r"[。！？；]")
+# A patch comment is usually plain ASCII prose, so its sentences end at the ASCII marks too. The
+# lookahead keeps a version (``18.3``) and a path (``Platform/IPC/Encoder.cpp``) from cutting the
+# clause that names a construct, which a bare ``.`` would.
+ASCII_SENTENCE_END = re.compile(r"(?<![0-9])[.!?;](?=\s|$)")
+
+# A macro the workflow sets, written bare in a patch comment rather than in backticks. Two or more
+# upper-case words joined by underscores is the shape of every one of them, and it does not match an
+# ordinary word, a path or a version.
+BARE_NAME = re.compile(r"(?<![A-Za-z0-9_])([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?![A-Za-z0-9_])")
 
 # A span that names a line in another file is not a construct. The suffix may repeat, because a
 # sentence can name several lines of one file in a single span: ``docs/other.md:154/:192/:193``.
@@ -1216,6 +1244,184 @@ def read_source_citation_documents(repo_root: Path) -> dict[str, list[str]]:
     return documents
 
 
+def read_patch_documents(repo_root: Path) -> dict[str, list[str]]:
+    """Every patch under patches/, keyed by its repo-relative path.
+
+    The whole directory is read rather than the patches a workflow step happens to name, because a
+    citation is wrong in any of them and none of them is a document the section scans read.
+    """
+    documents: dict[str, list[str]] = {}
+    for path in sorted((repo_root / PATCH_PREFIX).glob(f"*{PATCH_SUFFIX}")):
+        documents[str(path.relative_to(repo_root))] = path.read_text(encoding="utf-8").splitlines()
+    return documents
+
+
+def diff_body(line: str) -> str:
+    """A diff line without the column that says what the patch does to it.
+
+    An added line opens with ``+``, a removed line with ``-`` and a context line with a space. A
+    header line opens with none of them — ``@@``, ``diff --git``, ``index`` — so it is returned
+    unchanged. A citation on a removed line is read exactly as one on an added line, because what a
+    patch's comment says is the same from either side of the edit.
+    """
+    return line[1:] if line[:1] in DIFF_PREFIXES else line
+
+
+def comment_paragraphs(lines: list[str]) -> list[str]:
+    """The comment paragraphs of a patch, each as one flattened string.
+
+    A patch comment is wrapped at the width of the file it edits, so the construct a citation names
+    routinely sits on the line after the one that carries the number: ``(build-webkit.yml:77,`` ends
+    a line and ``WK_BUILD_DEPLOYMENT_TARGET`` opens the next. Each paragraph is therefore joined
+    before it is read, and a blank comment line (``//`` alone) separates paragraphs exactly the way
+    a blank line separates them in a document.
+
+    A line joins a paragraph when its body, after the diff column, opens a comment (``//``, ``/*``,
+    ``*/`` or ``*``). A code line ends the paragraph, so a citation in the comments above a
+    statement cannot reach into a construct the statement names. A ``#`` line is not read: a
+    citation inside a C or C++ comment is the case that exists, and a ``#`` line in a YAML or shell
+    hunk is a directive or a comment the scanner cannot tell apart without parsing the language.
+    """
+    paragraphs: list[str] = []
+    current: list[str] = []
+    for line in lines:
+        body = diff_body(line).lstrip()
+        if not body.startswith(("//", "/*", "*/", "*")):
+            if current:
+                paragraphs.append(" ".join(current))
+                current = []
+            continue
+        text = re.sub(r"^(?://+|/\*+|\*+/|\*+)\s*", "", body).strip()
+        if not text:
+            if current:
+                paragraphs.append(" ".join(current))
+                current = []
+            continue
+        current.append(text)
+    if current:
+        paragraphs.append(" ".join(current))
+    return paragraphs
+
+
+def patch_clause(paragraph: str, citation: re.Match[str], citations: list[re.Match[str]]) -> str:
+    """The prose one citation is read with: its clause, cut at the neighbouring citations.
+
+    The split is the document scan's at ``。！？；`` and, because a patch comment is plain ASCII
+    prose besides, at ``.``, ``!``, ``?`` or ``;`` that ends a word. The ASCII mark is not taken
+    directly after a digit, so a version (``16.1``) or a path segment does not cut the sentence.
+
+    A paragraph may carry several citations. Each is read with the text between it and its
+    neighbours, the rule ``citation_segment`` states for a document, so one citation's quoted
+    construct cannot satisfy another's.
+    """
+    start, end = 0, len(paragraph)
+    marks = sorted([match.end() for match in SENTENCE_END.finditer(paragraph)]
+                   + [match.end() for match in ASCII_SENTENCE_END.finditer(paragraph)])
+    clause_start = 0
+    for mark in marks:
+        if clause_start <= citation.start() < mark:
+            start, end = clause_start, mark
+            break
+        clause_start = mark
+    else:
+        start = clause_start
+    position = citations.index(citation)
+    if position > 0:
+        start = max(start, token_bounds(paragraph, citations[position - 1])[1])
+    if position + 1 < len(citations):
+        end = min(end, token_bounds(paragraph, citations[position + 1])[0])
+    return paragraph[start:end]
+
+
+def patch_spans(clause: str) -> list[str]:
+    """The constructs a patch clause names: its backticked spans, and the macro-style names it writes bare.
+
+    A document quotes a construct in backticks because markdown would otherwise reflow it. A patch
+    comment is written in C or C++ and names the same construct bare, so a clause such as
+    ``IPHONEOS_DEPLOYMENT_TARGET 16.1 either way (build-webkit.yml:77, WK_BUILD_DEPLOYMENT_TARGET)``
+    names two names and quotes neither. Both are read: ``code_spans`` supplies the backticked ones
+    with its own filters, and the bare ones are runs of two or more upper-case words joined by
+    underscores, which is the shape of every macro the workflow sets. A citation whose clause names
+    neither still passes on a non-blank opening line, as a docs cross-reference does, because such
+    a sentence points at a line rather than quoting one.
+    """
+    return code_spans(clause) + BARE_NAME.findall(clause)
+
+
+def check_patch_citations(documents: dict[str, list[str]], targets: dict[str, list[str]]) -> list[str]:
+    """Reject a workflow or README citation written inside a patch body that no longer resolves.
+
+    A patch carries prose in its comments and cites the workflow the way a document does, but it is
+    not a document under docs/, so nothing else reads those citations. The three that existed when
+    this scan was written named lines 29, 70 and 511-512 of the workflow, and the variable and the
+    gate they described had moved to 77 and 706-707. Each citation is therefore resolved at run time
+    against the file it names: it must name a file this checkout holds, the range must be in bounds
+    and non-blank, and a construct of the citing clause must appear on the range's first line.
+
+    The first line rather than the whole range is the document scan's rule: a range's identity sits
+    on its opening line, and reading the whole range would let a one-line shift pass. It is read on
+    the code portion of the line, so a citation that slides onto the comment above the construct
+    fails rather than resolving against prose — which is what catches the 511-512 citation, since
+    those two lines became a comment and then moved. A workflow name is resolved the way the
+    document scan resolves one: a path from the repository root names that workflow whether or not
+    it exists, and a bare file name names one only when the checkout holds it under
+    .github/workflows/, so a citation of a workflow this checkout does not hold is reported.
+    """
+    failures: list[str] = []
+    for patch, lines in documents.items():
+        for paragraph in comment_paragraphs(lines):
+            citations = list(CITATION.finditer(paragraph))
+            for match in citations:
+                name = match.group(1)
+                key = workflow_key(name, targets)
+                if key is None:
+                    if name.endswith(WORKFLOW_SUFFIX):
+                        continue
+                    key = name
+                target = targets.get(key)
+                first = int(match.group(2))
+                last = int(match.group(3) or first)
+                where = f"{patch} cites {match.group(0)}"
+                if target is None:
+                    if key.startswith(WORKFLOW_PREFIX):
+                        failures.append(
+                            f"{where}; this checkout holds no {key}, so the citation names no workflow"
+                        )
+                    else:
+                        failures.append(
+                            f"{where}; there is no {key} under docs/, so the citation names no file"
+                        )
+                    continue
+                if first < 1 or last > len(target):
+                    failures.append(
+                        f"{where}; {key} has {len(target)} lines, so the range is out of bounds"
+                    )
+                    continue
+                cited = target[first - 1 : last]
+                if any(not cited_line.strip() for cited_line in cited):
+                    failures.append(f"{where}; at least one line in the range is blank")
+                    continue
+                spans = patch_spans(patch_clause(paragraph, match, citations))
+                if not spans:
+                    # A patch sentence that names a line without quoting a construct is read like a
+                    # run-block citation: the opening line has to carry code, so a citation that
+                    # lands on the prose above the construct still fails. The clause that cites
+                    # ``:706-707`` is this shape, and so are most patch cross-references.
+                    if not code_of(cited[0]).strip():
+                        failures.append(
+                            f"{where}; the range opens on a blank or comment-only line, so the "
+                            f"citation names no construct"
+                        )
+                    continue
+                quoted = ", ".join(f"「{span}」" for span in spans)
+                if not cited_anchor(key, cited, spans):
+                    failures.append(
+                        f"{where}; the first line of the cited range does not hold the code the "
+                        f"patch quotes ({quoted})"
+                    )
+    return failures
+
+
 def check_source_citations(
     documents: dict[str, list[str]], repo_root: Path
 ) -> list[str]:
@@ -1299,18 +1505,17 @@ def main() -> int:
     for entry in STEP_REGISTRATIONS:
         failures.extend(check_step(entry, steps, texts))
 
+    targets = read_targets(args.repo_root, workflow_path)
     for label, found in (
         ("in doc", check_line_tokens(texts)),
         ("count", check_counts(texts)),
         ("position", check_positions(texts)),
-        (
-            "citation",
-            check_citations(read_citation_documents(args.repo_root), read_targets(args.repo_root, workflow_path)),
-        ),
+        ("citation", check_citations(read_citation_documents(args.repo_root), targets)),
         (
             "source",
             check_source_citations(read_source_citation_documents(args.repo_root), args.repo_root),
         ),
+        ("patches", check_patch_citations(read_patch_documents(args.repo_root), targets)),
     ):
         failures.extend(found)
         if not found:
@@ -1321,6 +1526,7 @@ def main() -> int:
                     "position": "ok   no registration section quotes a step position",
                     "citation": "ok   every workflow, README and docs citation in docs/ lands on the line it quotes",
                     "source": "ok   every patch and script citation in docs/ and README.md is in bounds and non-blank",
+                    "patches": "ok   every workflow and README citation inside patches/ lands on the line it quotes",
                 }[label]
             )
 
