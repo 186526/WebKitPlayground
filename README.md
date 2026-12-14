@@ -795,14 +795,21 @@ defaults write com.apple.Xcode PBXNumberOfParallelBuildSubtasks 48
   Restart Xcode afterwards, and restore with `defaults delete` on the same two keys.
 - `Inspect build output` reads the link command lines in `diagnostics/build.log`, not the build tree:
   a line carrying `-Xlinker -dyld_env` is printed as
-  `DYLD_ENV LINK: <product path taken from -o> <- <the value after the flag>`, and a log with no such
-  line prints `no Ld command line carries -Xlinker -dyld_env`. The value is printed because the tree
-  sets one of these flags itself on `jsc` and `mya` (`DYLD_FRAMEWORK_PATH=@executable_path/../../../..`),
-  so a row showing only a product cannot tell that flag from one a patch put into `OTHER_LDFLAGS`,
-  which is `/var/jb/Library/WebKitOverride/...` in `patches/ios18-public-sdk-xpc-main.patch`. What
-  the check proves is therefore narrow: which products had the flag on their link command line, and
-  with which value. It does not prove the flag reached any `.xpc`, because a log from a run that
-  stopped before the `.xpc` link carries no such command line, and it does not prove the runtime
-  effect, which only the `otool -l` pass over the produced `.xpc` binaries reads back. A
-  `.LinkFileList` cannot answer either question, because it lists object file paths and never the
-  linker arguments. The whole step is `continue-on-error`, so a negative line never fails the job.
+  `DYLD_ENV LINK: <product from -o> <- <value after the flag>`, with xcodebuild's `\ ` unescaped, so
+  a product or value containing a space prints in full. A log whose lines carry none prints
+  `no Ld command line carries -Xlinker -dyld_env`; a zero-byte log prints
+  `diagnostics/build.log is present but empty; the build wrote nothing to it`; a missing one prints
+  `no diagnostics/build.log to read`. A self-check runs before any of that: it feeds the same awk a
+  line with a spaced product and a spaced value and fails with `::error::` if the truncation returns,
+  which is the only automated test of a `run:` block, since no suite under `scripts/` executes one.
+  The value is printed because the tree sets one of these flags itself on `jsc` and `mya`
+  (`DYLD_FRAMEWORK_PATH=@executable_path/../../../..`), so a row showing only a product cannot tell
+  that flag from one a patch put into `OTHER_LDFLAGS`, which is `/var/jb/Library/WebKitOverride/...`
+  in `patches/ios18-public-sdk-xpc-main.patch`. What the check proves is therefore narrow: which
+  products had the flag on their link command line, and with which value. It does not prove the flag
+  reached any `.xpc`, because a log from a run that stopped before the `.xpc` link carries no such
+  command line, and it does not prove the runtime effect, which only the `otool -l` pass over the
+  produced `.xpc` binaries reads back. A `.LinkFileList` cannot answer either question, because it
+  lists object file paths and never the linker arguments. The whole step is `continue-on-error`, so
+  neither a negative line nor the self-check's `exit 1` fails the job: both are visible in the log
+  and in the step's failed outcome, and the run continues.
