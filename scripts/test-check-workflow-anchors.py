@@ -65,7 +65,16 @@ the scope it must not exceed:
                silently skipped, and the refusal is pinned through both a ``tools/`` and a
                ``packaging/`` spelling. A blank single line and a blank range fail, a missing file
                fails naming it, and a ``../``-prefixed citation is skipped rather than failed, since it
-               names the outer repository this checkout does not hold.
+               names the outer repository this checkout does not hold;
+  registered   the three sections M146 added to the manifest each name their constructs by text, so
+               deleting one construct from the workflow fails the registration that names it, and
+               deleting the cite from the section fails the other way. One construct per document is
+               pinned, which is enough to prove the section is read at all;
+  family       a heading in the registration family — 工作流里的注册, 工作流的注册位置, 工作流接入点,
+               工作流在N个点注册, 工作流中的N个注册点, 工作流的注册方式, 工作流的两个判定条件 — files a
+               Registration, or the section it opens is read by nothing. A fixture document carrying
+               such a heading with no entry fails, the real tree must pass, and a neighbouring heading
+               of the same document shape (「没有执行的部分」) is left alone so the family stays narrow.
 
 Usage: python3 scripts/test-check-workflow-anchors.py
 """
@@ -87,6 +96,9 @@ LIQUID_GLASS_DOC = "docs/ios16-liquid-glass-deployment-gate.md"
 LIQUID_GLASS_SECTION = "## 8. 工作流里的注册"
 LIQUID_GLASS_STEP = "Check the Liquid Glass scroll-pocket API is behind a 26.0 deployment target"
 BOOTSTRAP_DOC = "docs/ios16-bootstrap-contract.md"
+CGALPHAGATE_DOC = "docs/ios16-cgalphagate-deployment-gates.md"
+IMAGEIO_HDR_DOC = "docs/ios16-imageio-hdr-surface-gate.md"
+NSURL_ENCODING_DOC = "docs/ios16-nsurl-encoding-invalid-characters-gate.md"
 
 # The ten citations M114 rewrote. docs/ on this tip carries none of them, so the real-tree case below
 # requires a clean exit; if one of these tokens reappears in docs/, the case requires it to be reported
@@ -633,6 +645,29 @@ UNREGISTERED_ORDINAL_BODY = """# 记录
 那一段里有两个下标 13 的条目。
 """
 
+# A document at a path no registration section names whose heading belongs to the registration
+# family but carries no Registration. The scan must report it, because such a section names workflow
+# constructs that nothing in the manifest resolves.
+FAMILY_UNREGISTERED_DOC = "docs/registration-family-fixture.md"
+FAMILY_UNREGISTERED_BODY = """# 记录
+
+## 5. 工作流接入点
+
+本节说明门禁在工作流里的接入点，每处按构件命名，不写行号。
+
+- 标志初始化：`ref_needs_family_fixture_gate=0`。
+"""
+
+# A neighbouring heading of the same document shape that is not a registration section: the scan must
+# leave it alone, or every document's closing section would need an entry in the manifest.
+FAMILY_OTHER_DOC = "docs/registration-family-other-fixture.md"
+FAMILY_OTHER_BODY = """# 记录
+
+## 8. 没有执行的部分
+
+这一节记录没有跑过的验证。
+"""
+
 
 def unregistered_fixture(body: str):
     """The clean tree plus one document at a path no registration section names."""
@@ -640,6 +675,16 @@ def unregistered_fixture(body: str):
     def seed(root: Path) -> None:
         copy_tree(root)
         (root / UNREGISTERED_DOC).write_text(body, encoding="utf-8")
+
+    return seed
+
+
+def family_fixture(path: str, body: str):
+    """The clean tree plus one document carrying a heading the registration-family scan reads."""
+
+    def seed(root: Path) -> None:
+        copy_tree(root)
+        (root / path).write_text(body, encoding="utf-8")
 
     return seed
 
@@ -1030,6 +1075,96 @@ def main() -> int:
         ["states a step position", "Result: FAIL"],
         "states an absolute count",
     )
+
+    # The three sections M146 registered. Each names its constructs by text, so each case deletes one
+    # construct from the workflow and requires the registration that names it to fail. The liquid-glass
+    # cases above cover the shared shape; these pin that each new document's own construct is read at
+    # all, which is what a section outside SECTIONS loses.
+    case(
+        "deleting the CG/CT/IOSurface recheck condition fails the cgalphagate section",
+        WORKFLOW,
+        replace('if [ "$cgalphagate_applied" = 1 ]; then\n',
+                'if [ "$cgalphagate_applied_renamed" = 1 ]; then\n'),
+        1,
+        ["docs/ios16-cgalphagate-deployment-gates.md §8. 工作流里的注册",
+         '「if [ "$cgalphagate_applied" = 1 ]」 matches no line of the workflow'],
+    )
+
+    case(
+        "deleting the ImageIO HDR case arm fails the imageio section",
+        WORKFLOW,
+        replace("                ios16-imageio-hdr-surface-gate.patch)\n",
+                "                ios16-imageio-hdr-surface-renamed.patch)\n"),
+        1,
+        ["docs/ios16-imageio-hdr-surface-gate.md §9. 工作流里的注册",
+         "「ios16-imageio-hdr-surface-gate.patch)」 matches no line of the workflow"],
+    )
+
+    case(
+        "deleting the NSURL encoding skip condition fails the nsurl section",
+        WORKFLOW,
+        replace('if [ "$ref_needs_nsurl_encoding_gate" = 1 ]; then\n',
+                'if [ "$ref_needs_nsurl_encoding_gate_renamed" = 1 ]; then\n'),
+        1,
+        ["docs/ios16-nsurl-encoding-invalid-characters-gate.md §7. 工作流的注册位置",
+         '「if [ "$ref_needs_nsurl_encoding_gate" = 1 ]」 matches no line of the workflow'],
+    )
+
+    # A registration is only half the contract: the section has to keep citing the construct it names.
+    # The three cases below delete the cite text from each new document, so a section rewritten to
+    # describe something else cannot pass against the workflow it no longer describes.
+    case(
+        "a cgalphagate section that stops citing the recheck condition fails",
+        CGALPHAGATE_DOC,
+        replace('循环后 `if [ "$cgalphagate_applied" = 1 ]` 以普通模式重跑检查脚本',
+                "循环后以普通模式重跑检查脚本"),
+        1,
+        ['「if [ "$cgalphagate_applied" = 1 ]」'],
+    )
+
+    case(
+        "an imageio section that stops citing the case arm fails",
+        IMAGEIO_HDR_DOC,
+        replace("| `case` 臂 | `ios16-imageio-hdr-surface-gate.patch)`；", "| `case` 臂 | 补丁不套用时进这个臂；"),
+        1,
+        ["「ios16-imageio-hdr-surface-gate.patch)」"],
+    )
+
+    case(
+        "an nsurl section that stops citing the skip condition fails",
+        NSURL_ENCODING_DOC,
+        replace('臂里的 `if [ "$ref_needs_nsurl_encoding_gate" = 1 ]`', "臂里的 flag 判断"),
+        1,
+        ['「if [ "$ref_needs_nsurl_encoding_gate" = 1 ]」'],
+    )
+
+    # The registration-family scan: a heading in the family files no Registration is a section nothing
+    # reads, which is how three sections went unchecked. The first case pins the failure, the second
+    # pins the boundary — a neighbouring heading of the same document shape is not a registration
+    # section — and the third pins the real tree, where every family heading is registered.
+    case(
+        "a registration section no Registration covers fails",
+        FAMILY_UNREGISTERED_DOC,
+        None,
+        1,
+        ["docs/registration-family-fixture.md:3: section 「5. 工作流接入点」 registers a gate in the workflow",
+         "Result: FAIL"],
+        seed=family_fixture(FAMILY_UNREGISTERED_DOC, FAMILY_UNREGISTERED_BODY),
+    )
+
+    case(
+        "a non-registration heading of the same shape passes the family scan",
+        FAMILY_OTHER_DOC,
+        None,
+        0,
+        "Result: PASS",
+        seed=family_fixture(FAMILY_OTHER_DOC, FAMILY_OTHER_BODY),
+    )
+
+    with tempfile.TemporaryDirectory(prefix="workflow-anchors-test-") as directory:
+        root = Path(directory)
+        copy_tree(root)
+        check("the real tree registers every registration-family heading", run(root), 0, "Result: PASS")
 
     # A document no registration section lives in is read too: the finding names that document, which
     # is what proves the whole-docs/ scan ran rather than the section scan. The fixture line states two

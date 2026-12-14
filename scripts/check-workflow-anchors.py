@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Require every construct a registration section cites to exist in the workflow.
 
-The twelve documents that register their checker in .github/workflows/build-webkit.yml name the flag
+The fifteen documents that register their checker in .github/workflows/build-webkit.yml name the flag
 initialisation, the precheck call, the echo line, the case arm, the post-apply recheck and the
 standalone gate step. They name them by text: a flag assignment, a script invocation, a message, a
 patch name or a step title. No section quotes a workflow line number or a step position.
+
+The manifest is the whole gate, so a document the manifest omits is read by nothing. Every markdown
+document under docs/ is therefore scanned for a heading in the registration family
+(``REGISTRATION_FAMILY``), and a heading there must name a (document, section) pair the manifest
+already refers to. The family is measured from the fifteen sections that exist and names only the words
+that make a section a registration section, so 「没有执行的部分」 beside one is not one.
 
 A line number cannot hold. Every gate added to the workflow shifts the lines below it, so a number
 measured on one tip is stale on the next, and a merge that adds a step moves every anchor below the
@@ -129,13 +135,13 @@ Usage:
   scripts/check-workflow-anchors.py
   scripts/check-workflow-anchors.py --workflow .github/workflows/build-webkit.yml
 
-  # exit 0: every cited construct resolves, every citation lands on the line it quotes, and every
-  #         section is free of moving numbers
+  # exit 0: every cited construct resolves, every citation lands on the line it quotes, every section
+  #         is free of moving numbers, and every registration section in docs/ is registered
   # exit 1: a construct is gone or ambiguous, a section stopped citing it, a section quotes a line
-  #         number or a step position, any document quotes an undated step or run-block total, or a
-  #         citation of a workflow file, the README or another document under docs/ points at a line
-  #         that no longer holds the quoted construct, or a citation written inside a patch body does
-  #         the same
+  #         number or a step position, any document quotes an undated step or run-block total, a
+  #         registration section carries no Registration, or a citation of a workflow file, the README
+  #         or another document under docs/ points at a line that no longer holds the quoted construct,
+  #         or a citation written inside a patch body does the same
 """
 from __future__ import annotations
 
@@ -178,6 +184,9 @@ CONTENT_SWIPE = "docs/ios16-content-swipe-gesture-recognizer-gate.md"
 CM_TAGGED = "docs/ios16-cm-tagged-buffer-group-gates.md"
 IPC_TRANSLATION = "docs/ios16-ipc-message-number-translation.md"
 PASSKIT_DEFERRED = "docs/ios16-passkit-deferred-payment-gate.md"
+CGALPHAGATE = "docs/ios16-cgalphagate-deployment-gates.md"
+IMAGEIO_HDR = "docs/ios16-imageio-hdr-surface-gate.md"
+NSURL_ENCODING = "docs/ios16-nsurl-encoding-invalid-characters-gate.md"
 
 # The heading each section carries. A renamed or renumbered section fails here, because the manifest
 # is filed under that title.
@@ -194,6 +203,9 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     (CM_TAGGED, "8. 工作流的注册方式"),
     (IPC_TRANSLATION, "4.2.1 工作流对补丁落盘结果的三条断言"),
     (PASSKIT_DEFERRED, "8. 工作流的注册位置"),
+    (CGALPHAGATE, "8. 工作流里的注册"),
+    (IMAGEIO_HDR, "9. 工作流里的注册"),
+    (NSURL_ENCODING, "7. 工作流的注册位置"),
 )
 
 
@@ -571,6 +583,101 @@ REGISTRATIONS: tuple[Registration, ...] = (
         'basename "$p")" = ios16-passkit-deferred-payment-gate.patch',
         r'basename "\$p"\)" = ios16-passkit-deferred-payment-gate\.patch',
     ),
+    # CG/CT/IOSurface alpha gates: flag, the status variable that identifies the plan-check block,
+    # the precheck call, the echo, the skip branch, the post-apply init and its recheck condition.
+    # The three patches share one flag, so the section names the flag where a per-patch document
+    # would name its own.
+    Registration(CGALPHAGATE, "8. 工作流里的注册", "ref_needs_cgalphagate_gates=0", r"^\s*ref_needs_cgalphagate_gates=0$"),
+    Registration(CGALPHAGATE, "8. 工作流里的注册", "cgalphagate_status=0", r"^\s*cgalphagate_status=0$"),
+    Registration(
+        CGALPHAGATE,
+        "8. 工作流里的注册",
+        "以 `--needs-gate` 跑检查脚本",
+        r"check-cgalphagate-deployment-gates\.py --needs-gate",
+    ),
+    Registration(
+        CGALPHAGATE,
+        "8. 工作流里的注册",
+        "the CoreGraphics, CoreText and IOSurface alpha gates are required in ${WEBKIT_REF}:",
+        r"the CoreGraphics, CoreText and IOSurface alpha gates are required in \$\{WEBKIT_REF\}:",
+    ),
+    Registration(
+        CGALPHAGATE,
+        "8. 工作流里的注册",
+        'if [ "$ref_needs_cgalphagate_gates" != 1 ]',
+        r'^\s*if \[ "\$ref_needs_cgalphagate_gates" != 1 \]; then$',
+    ),
+    Registration(CGALPHAGATE, "8. 工作流里的注册", "cgalphagate_applied=0", r"^\s*cgalphagate_applied=0$"),
+    Registration(
+        CGALPHAGATE,
+        "8. 工作流里的注册",
+        'if [ "$cgalphagate_applied" = 1 ]',
+        r'^\s*if \[ "\$cgalphagate_applied" = 1 \]; then$',
+    ),
+    # ImageIO HDR surface: flag, precheck, echo, case arm, post-apply recheck.
+    Registration(IMAGEIO_HDR, "9. 工作流里的注册", "ref_needs_imageio_hdr_gate=0", r"^\s*ref_needs_imageio_hdr_gate=0$"),
+    Registration(
+        IMAGEIO_HDR,
+        "9. 工作流里的注册",
+        "check-imageio-hdr-surface-gate.py --needs-gate",
+        r"check-imageio-hdr-surface-gate\.py --needs-gate",
+    ),
+    Registration(
+        IMAGEIO_HDR,
+        "9. 工作流里的注册",
+        "the ImageIO HDR surface gate patch is required in ${WEBKIT_REF}:",
+        r"the ImageIO HDR surface gate patch is required in \$\{WEBKIT_REF\}:",
+    ),
+    Registration(
+        IMAGEIO_HDR,
+        "9. 工作流里的注册",
+        "ios16-imageio-hdr-surface-gate.patch)",
+        r"^\s*ios16-imageio-hdr-surface-gate\.patch\)$",
+    ),
+    Registration(
+        IMAGEIO_HDR,
+        "9. 工作流里的注册",
+        'basename "$p")" = ios16-imageio-hdr-surface-gate.patch',
+        r'basename "\$p"\)" = ios16-imageio-hdr-surface-gate\.patch',
+    ),
+    # NSURL encoding invalid characters: flag, precheck, echo, case arm, skip branch, recheck. The
+    # case arm and the skip branch are two lines of one row, so both are registered.
+    Registration(
+        NSURL_ENCODING,
+        "7. 工作流的注册位置",
+        "ref_needs_nsurl_encoding_gate=0",
+        r"^\s*ref_needs_nsurl_encoding_gate=0$",
+    ),
+    Registration(
+        NSURL_ENCODING,
+        "7. 工作流的注册位置",
+        "python3 scripts/check-nsurl-encoding-invalid-characters-gate.py --needs-gate",
+        r"python3 scripts/check-nsurl-encoding-invalid-characters-gate\.py --needs-gate",
+    ),
+    Registration(
+        NSURL_ENCODING,
+        "7. 工作流的注册位置",
+        "the NSURL encoding initializer gate patch is required in ${WEBKIT_REF}:",
+        r"the NSURL encoding initializer gate patch is required in \$\{WEBKIT_REF\}:",
+    ),
+    Registration(
+        NSURL_ENCODING,
+        "7. 工作流的注册位置",
+        "ios16-nsurl-encoding-invalid-characters-gate.patch)",
+        r"^\s*ios16-nsurl-encoding-invalid-characters-gate\.patch\)$",
+    ),
+    Registration(
+        NSURL_ENCODING,
+        "7. 工作流的注册位置",
+        'if [ "$ref_needs_nsurl_encoding_gate" = 1 ]',
+        r'^\s*if \[ "\$ref_needs_nsurl_encoding_gate" = 1 \]; then$',
+    ),
+    Registration(
+        NSURL_ENCODING,
+        "7. 工作流的注册位置",
+        'basename "$p")" = ios16-nsurl-encoding-invalid-characters-gate.patch',
+        r'basename "\$p"\)" = ios16-nsurl-encoding-invalid-characters-gate\.patch',
+    ),
 )
 
 
@@ -603,6 +710,21 @@ STEP_REGISTRATIONS: tuple[StepRegistration, ...] = (
         PASSKIT_DEFERRED,
         "8. 工作流的注册位置",
         "Check HAVE(PASSKIT_DEFERRED_PAYMENTS) is off below iOS 16.4",
+    ),
+    StepRegistration(
+        CGALPHAGATE,
+        "8. 工作流里的注册",
+        "Check the CoreGraphics, CoreText and IOSurface switches are behind their deployment targets",
+    ),
+    StepRegistration(
+        IMAGEIO_HDR,
+        "9. 工作流里的注册",
+        "Check the ImageIO HDR surface is compiled out below its deployment target",
+    ),
+    StepRegistration(
+        NSURL_ENCODING,
+        "7. 工作流的注册位置",
+        "Check the NSURL encoding initializer is unreachable from the 16.1 build",
     ),
 )
 
@@ -723,7 +845,7 @@ def read_documents(repo_root: Path) -> dict[str, list[str]]:
 def read_citation_documents(repo_root: Path) -> dict[str, list[str]]:
     """Every markdown document under docs/, keyed by its repo-relative path.
 
-    The citation scan covers the whole directory rather than the twelve registered documents, because
+    The citation scan covers the whole directory rather than the fifteen registered documents, because
     a stale number in any of them is equally wrong and none of them is under the section scans.
     """
     documents: dict[str, list[str]] = {}
@@ -848,7 +970,7 @@ def workflow_size(workflow_path: Path) -> tuple[int, int]:
 def registered_sections() -> list[tuple[str, str]]:
     """Every (document, section) the manifest refers to, once, in manifest order.
 
-    ``SECTIONS`` names the twelve registration sections; an entry may cite a section outside that
+    ``SECTIONS`` names the fifteen registration sections; an entry may cite a section outside that
     list, so a missing section is looked up from both or that one would go unreported.
     """
     pairs = list(SECTIONS)
@@ -857,6 +979,65 @@ def registered_sections() -> list[tuple[str, str]]:
         if pair not in pairs:
             pairs.append(pair)
     return pairs
+
+
+# The title shapes a registration section takes. A document that opens one of these and files no
+# Registration under it is unread: nothing in the manifest names its constructs, so the workflow can
+# lose any of them and the gate stays green. The list is measured from the fifteen sections that
+# exist, and deliberately narrow: it names the words that make a section a registration section, so a
+# neighbouring heading such as 「没有执行的部分」 is not one.
+REGISTRATION_FAMILY: tuple[re.Pattern[str], ...] = (
+    re.compile(r"工作流里的注册"),
+    re.compile(r"工作流的注册位置"),
+    re.compile(r"工作流接入点"),
+    re.compile(r"工作流在\s*[0-9一二三四五六七八九十百]+\s*个点注册"),
+    re.compile(r"工作流中的\s*[0-9一二三四五六七八九十百]+\s*个注册点"),
+    re.compile(r"工作流的注册方式"),
+    re.compile(r"工作流的两个判定条件"),
+)
+
+# A section title carries its number in front — ``8. ``, ``4.2.1 ``. The number is stripped before the
+# family is matched, so a section keeps belonging to it when a document renumbers its headings.
+SECTION_NUMBER = re.compile(r"^\d+(?:\.\d+)*\.\s*")
+
+
+def family_title(heading: str) -> str:
+    """The heading without its section number, which is what the family is matched against."""
+    return SECTION_NUMBER.sub("", heading)
+
+
+def in_registration_family(heading: str) -> bool:
+    """Whether ``heading`` names a registration section."""
+    title = family_title(heading)
+    return any(pattern.search(title) for pattern in REGISTRATION_FAMILY)
+
+
+def check_registration_family(documents: dict[str, list[str]]) -> list[str]:
+    """Reject a registration section that no Registration is filed under.
+
+    The manifest is the whole gate, so a document outside ``SECTIONS`` is never read: three sections
+    that named their constructs by text went unread for that reason, and the last of them quoted eight
+    workflow line numbers that no scan refused. Every markdown document under docs/ is therefore
+    scanned for a heading in the family, and each one must name a (document, section) pair the
+    manifest already refers to. The scan is about registration sections only; the absolute-count scan
+    that covers the rest of every document is a separate rule.
+    """
+    pairs = set(registered_sections())
+    failures: list[str] = []
+    for doc, lines in documents.items():
+        for number, line in enumerate(lines, 1):
+            match = re.match(r"^(#{2,4})\s+(.*)$", line)
+            if not match:
+                continue
+            heading = match.group(2).strip()
+            if not in_registration_family(heading) or (doc, heading) in pairs:
+                continue
+            failures.append(
+                f"{doc}:{number}: section 「{heading}」 registers a gate in the workflow, but no "
+                f"Registration is filed under it, so the constructs it names are unchecked; add it "
+                f"to SECTIONS and register each construct it cites"
+            )
+    return failures
 
 
 def check_registration(entry: Registration, workflow: list[str], texts: dict[str, list[str]]) -> list[str]:
@@ -1625,6 +1806,7 @@ def main() -> int:
     targets = read_targets(args.repo_root, workflow_path)
     documents = read_source_citation_documents(args.repo_root)
     for label, found in (
+        ("family", check_registration_family(read_citation_documents(args.repo_root))),
         ("in doc", check_line_tokens(texts)),
         ("count", check_counts(texts)),
         ("total", check_document_counts(documents, texts)),
@@ -1637,6 +1819,7 @@ def main() -> int:
         if not found:
             print(
                 {
+                    "family": "ok   every registration section under docs/ is registered in the manifest",
                     "in doc": "ok   no registration section quotes a workflow line number",
                     "count": "ok   no registration section quotes an absolute step or run-block total",
                     "total": "ok   no document under docs/ or the README quotes an undated step or run-block total",
