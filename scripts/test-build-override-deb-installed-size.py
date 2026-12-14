@@ -58,8 +58,11 @@ The cases:
   gnubin supplies `stat`, `touch` and `mv` but not `find` or `sed`. Neither size nor digest is a
   constant: Apple's zlib writes OS_CODE 19 at offset 9 of every gzip member header where Linux
   writes 3, which changes the package digest without changing a payload byte, so only the
-  same-host comparison carries meaning. Two further checks run the shims directly, so a build that
-  never reached them cannot pass for the wrong reason.
+  same-host comparison carries meaning. Two more checks close the case from both sides: each shim
+  appends its name to the file named by `M157_SHIM_SEEN`, and the case requires both names to be
+  there, so a build that never resolved the shims fails even though its bytes match; and each shim
+  is run directly to require that it still rejects the BSD-incompatible form, so a shim that had
+  become a pass-through cannot make the use check vacuous.
 
   `case_structure` reads the script and requires the computation to sit after the payload copy and
   before the dpkg-deb call, to read file sizes rather than blocks through a spelling BSD find
@@ -408,7 +411,11 @@ def case_umask() -> None:
 
 BSD_FIND_SHIM = r'''#!/bin/sh
 # BSD find has no -printf primary. Reject it the way it does, and pass everything else through to
-# the host find so the rest of the script keeps working.
+# the host find so the rest of the script keeps working. Before either, record that the build
+# reached this shim: the case needs to witness use, not only that the shim rejects a spelling.
+if [ -n "${M157_SHIM_SEEN:-}" ]; then
+  printf 'find\n' >> "$M157_SHIM_SEEN"
+fi
 for argument in "$@"; do
   case $argument in
     -printf|-printf=*)
@@ -423,6 +430,9 @@ exec %(real_find)s "$@"
 BSD_SED_SHIM = r'''#!/bin/sh
 # BSD sed's -i takes a required extension argument, so `sed -i "s/..."` consumes the expression as
 # the extension and then has no script to run. Reject the bare form the same way.
+if [ -n "${M157_SHIM_SEEN:-}" ]; then
+  printf 'sed\n' >> "$M157_SHIM_SEEN"
+fi
 if [ "${1:-}" = "-i" ]; then
   printf 'sed: 1: "%%s": invalid command code\n' "${2:-}" >&2
   exit 1
@@ -464,8 +474,10 @@ def case_macos_surface() -> None:
 
         out = root / "out"
         out.mkdir()
+        marker = root / "shim-seen"
         environment = dict(os.environ)
         environment["PATH"] = f"{bin_dir}:{environment.get('PATH', '')}"
+        environment["M157_SHIM_SEEN"] = str(marker)
         result = run_build(SCRIPT, out, tmpdir=None, environment=environment)
         combined = result.stdout + result.stderr
         problems = []
@@ -490,8 +502,18 @@ def case_macos_surface() -> None:
             problems.append(f"the baseline declares {baseline_field}, the shim build declares {field}")
         check(label, not problems, "\n".join(problems) + f"\n{combined}")
 
-        # The shims have to be the ones that ran, not the host tools: otherwise a build that still
-        # used -printf or -i would pass here for the wrong reason.
+        # The marker is written by the shims themselves, so a build that never resolved them (a
+        # case whose PATH injection is missing, or one that reaches a host tool some other way)
+        # leaves it empty and fails here rather than passing on the baseline comparison alone.
+        seen = marker.read_text(encoding="utf-8").split() if marker.exists() else []
+        check("the build ran under the shims, and both were used",
+              {"find", "sed"} <= set(seen),
+              f"the marker {marker} records {sorted(set(seen))}; the build has to invoke both "
+              f"shimmed tools, and either a name missing here or no marker file at all means PATH "
+              f"never reached the shims")
+
+        # Rejection is the other half: a shim that stopped rejecting would let a build with
+        # `-printf` or `sed -i` through, and the use above would then prove nothing about spellings.
         used = subprocess.run([str(bin_dir / "find"), ".", "-printf", "%s\n"],
                               capture_output=True, text=True)
         check("the find shim rejects -printf as BSD does",
