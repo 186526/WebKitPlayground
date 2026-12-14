@@ -107,6 +107,40 @@ case "$1" in
 esac
 '''
 
+
+class BuildRun(subprocess.CompletedProcess[str]):
+    """One run's output, decoded as UTF-8 with undecodable bytes replaced, and its stderr kept.
+
+    This is a CompletedProcess, so every call site reads `returncode`, `stdout` and `stderr` as it
+    did when the runners asked subprocess for text. Neither runner does now: `text=True` decodes
+    with the locale encoding and strict errors, so one byte outside UTF-8 raised UnicodeDecodeError
+    out of the sibling suite scripts/test-build-override-deb-installed-size.py on macos-15 run
+    49315709459 and took every later check with it. Decoding here turns such a byte into U+FFFD and
+    keeps the raw bytes, which `detail` prints so a reader can see which byte arrived.
+    """
+
+    raw_stderr: bytes
+
+    def __init__(self, result: subprocess.CompletedProcess[bytes]) -> None:
+        stderr = result.stderr or b""
+        super().__init__(result.args, result.returncode,
+                         (result.stdout or b"").decode("utf-8", errors="replace"),
+                         stderr.decode("utf-8", errors="replace"))
+        self.raw_stderr = stderr
+
+    def detail(self) -> str:
+        """Both streams decoded, then the raw stderr as escaped bytes and as hex.
+
+        The decoded text cannot carry the undecodable bytes: each one reads as U+FFFD. The repr
+        escapes them, and the hex listing names each one as a byte value.
+        """
+        return "\n".join([f"exit {self.returncode}",
+                          f"stdout:\n{self.stdout}",
+                          f"stderr:\n{self.stderr}",
+                          f"raw stderr ({len(self.raw_stderr)} bytes): {self.raw_stderr!r}",
+                          f"raw stderr bytes: {self.raw_stderr.hex(' ')}"])
+
+
 failures: list[str] = []
 
 # `trap <handler> EXIT`, where the handler is whatever bash accepts: a bare function name, or a
@@ -127,9 +161,13 @@ def check(label: str, condition: bool, detail: str) -> None:
 
 
 def run_probe(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
-    """Run one GNU-tool probe, or None when the binary is not on PATH at all."""
+    """Run one GNU-tool probe, or None when the binary is not on PATH at all.
+
+    Bytes are captured and decoded by BuildRun for the same reason the build runners do it: a probe
+    that raised on its output would abort the suite before it could name the missing tool.
+    """
     try:
-        return subprocess.run(argv, capture_output=True, text=True)
+        return BuildRun(subprocess.run(argv, capture_output=True))
     except FileNotFoundError:
         return None
 
@@ -182,10 +220,10 @@ def run_build(root: Path, script: Path, *, stub: bool = True,
         environment["STUB_DEPENDS"] = str(root / "stub.depends")
     environment.update(extra or {})
     try:
-        result = subprocess.run(
+        result = BuildRun(subprocess.run(
             ["bash", str(script), "--out", str(out)],
-            capture_output=True, text=True, env=environment, timeout=180,
-        )
+            capture_output=True, env=environment, timeout=180,
+        ))
     finally:
         if not bundle_preexisting and bundle.exists():
             shutil.rmtree(bundle)
@@ -206,8 +244,7 @@ def staged_stage(root: Path) -> Path | None:
 
 
 def failed(result: subprocess.CompletedProcess[str], expected: str) -> str:
-    combined = result.stdout + result.stderr
-    return f"exit {result.returncode}, expected {expected!r}\n{combined}"
+    return f"expected {expected!r}\n{result.detail()}"
 
 
 def case_one_exit_trap() -> None:
@@ -352,8 +389,8 @@ def case_prefix_wiring() -> None:
 def run_suite_with_path(root: Path, directory: Path) -> subprocess.CompletedProcess[str]:
     """Run this suite with PATH reduced to directory, as the tower's reproduction does."""
     environment = {"PATH": str(directory), "HOME": str(root), "TMPDIR": str(root)}
-    return subprocess.run([sys.executable, str(Path(__file__).resolve())],
-                          capture_output=True, text=True, env=environment, timeout=120)
+    return BuildRun(subprocess.run([sys.executable, str(Path(__file__).resolve())],
+                                   capture_output=True, env=environment, timeout=120))
 
 
 def case_missing_gnu_tool() -> None:
