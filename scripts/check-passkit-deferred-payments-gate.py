@@ -24,11 +24,11 @@ an error through WK_COMMON_WARNING_CFLAGS. CI run 49144090972 stopped on it at s
     PassKitSoftLink.h:84:33: error: 'PKDeferredPaymentRequest' is only available on iOS 16.4 or newer
     [-Werror,-Wunguarded-availability-new]
 
-Five target projects compile the header. WebKitPlatform reported it first because the build stopped
-there; the 18.3.1 measurements recorded the same site under WebCore (8), WebKit (14) and TestIPC (2),
-and the M73 finding recorded PAL separately. patches/ios16-webcore-unguarded-availability-downgrade.patch
-only appends -Wno-error to Source/WebCore/Configurations/Base.xcconfig, which is the WebCore project's
-own flag list, so the four non-WebCore targets keep the error. patches/ios16-passkit-deferred-payment-gate.patch
+Four target projects compile the header. WebKitPlatform reported it first because the build stopped
+there; the 18.3.1 measurements recorded the same site under WebCore (8), WebKit (14) and TestIPC (2).
+patches/ios16-webcore-unguarded-availability-downgrade.patch only appends -Wno-error to
+Source/WebCore/Configurations/Base.xcconfig, which is the WebCore project's own flag list, so the
+three non-WebCore targets keep the error. patches/ios16-passkit-deferred-payment-gate.patch
 gates the macro instead, which is the one switch every target reads:
 
     #if PLATFORM(MAC) || (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 160400) || PLATFORM(VISION)

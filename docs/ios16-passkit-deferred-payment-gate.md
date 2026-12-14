@@ -78,33 +78,32 @@ SOFT_LINK_CLASS_FOR_SOURCE_WITH_EXPORT(PAL, PassKitCore, PKDeferredPaymentReques
 
 补丁把 `HAVE_PASSKIT_DEFERRED_PAYMENTS` 改成同样的形状，只是版本取 16.4（`160400`）。
 
-## 4. 五个目标工程都编译这个头文件
+## 4. 四个目标工程都编译这个头文件
 
-`PassKitSoftLink.h` 属于 PAL，被 `Source/WebCore/PAL` 之外的工程间接引入，所以同一个错误会在五个
+`PassKitSoftLink.h` 属于 PAL，被 `Source/WebCore/PAL` 之外的工程间接引入，所以同一个错误会在四个
 不同的目标工程里各报一次，而每个工程有自己的一份 `WARNING_CFLAGS`：
 
 - `WebKitPlatform`：CI 运行 49144090972 停在这里，因为构建按依赖顺序先编这个目标。
 - `WebCore`：18.3.1 的实测在 WebKit 树之外单独记录到 8 条同址诊断。
 - `WebKit`：18.3.1 实测记录到 14 条。
 - `TestIPC`：18.3.1 实测记录到 2 条。
-- `PAL`：M73 的 finding 单独记录了这一个目标（`.tower/comms/findings/20261212-m73-worker-bug-...`）。
 
 已合并的 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 只往
 `Source/WebCore/Configurations/Base.xcconfig:90` 追加 `-Wno-error=unguarded-availability`。那是 WebCore
-工程自己的开关列表，`WebKitPlatform`、`WebKit`、`TestIPC` 与 `PAL` 各自的工程各读自己的配置，所以那条
-降级只能覆盖五个目标里的一个。`README.md` 里那一行与
+工程自己的开关列表，`WebKitPlatform`、`WebKit`、`TestIPC` 各自的工程各读自己的配置，所以那条
+降级只能覆盖四个目标里的一个。`README.md` 里那一行与
 `docs/ios16-webcore-unguarded-availability-downgrade.md` 的对应段落都写明了这一点没有被覆盖。补丁
-要解决的是剩下四个，`WebCore` 那一份由降级补丁处理。
+要解决的是剩下三个，`WebCore` 那一份由降级补丁处理。
 
 ## 5. 为什么门禁宏，而不是逐个目标降级 WARNING_CFLAGS
 
-给另外四个工程各追加一次 `-Wno-error=unguarded-availability` 技术上可行，但要改四份工程配置，并且从此
+给另外三个工程各追加一次 `-Wno-error=unguarded-availability` 技术上可行，但要改三份工程配置，并且从此
 把这四个目标下所有 iOS 16.4 之后的可用性错误都变成警告，不只是 `PKDeferredPaymentRequest` 这一条。
 那会把后面每一个同类错误都推到设备上去暴露。
 
 门禁宏的选择把范围收在一个声明上：`HAVE_PASSKIT_DEFERRED_PAYMENTS` 是纯预处理开关，工作流不给它传
 `-D`，没有别的代码读它的值，宏为 0 时那两个声明整个消失，`PKDeferredPaymentRequest` 这个名字就从所有
-目标的编译单元里消失。五个目标读同一个头文件，所以一次修改同时覆盖它们，包括降级补丁覆盖不到的四个。
+目标的编译单元里消失。四个目标读同一个头文件，所以一次修改同时覆盖它们，包括降级补丁覆盖不到的三个。
 
 代价是宏为 0 时 16.1 构建也没有 `PKDeferredPaymentRequest` 软链接可用。这符合事实：那台设备上的
 PassKit 没有这个类，软链接本来也取不到它，保留声明只会得到编译错误或运行时的空指针。
@@ -126,8 +125,8 @@ PassKit 没有这个类，软链接本来也取不到它，保留声明只会得
 新块放在 `HAVE(PASSKIT_FRAMEWORK)` 块之外，因为条件本身就是完整答案，再套一层框架判断是多余的。写法与
 `patches/ios16-avaudioapplication-deployment-gate.patch` 相同：三行上下文，不用 `--unidiff-zero`。
 
-上下文选的是两棵树里逐字节相同的那些行：`HAVE_PASSKIT_RECURRING_PAYMENTS`、
-`HAVE_PASSKIT_AUTOMATIC_RELOAD_PAYMENTS`、`HAVE_PASSKIT_MULTI_MERCHANT_PAYMENTS` 在上，
+上下文选的是两棵树里逐字节相同的那些行：`HAVE_PASSKIT_AUTOMATIC_RELOAD_PAYMENTS`、
+`HAVE_PASSKIT_MULTI_MERCHANT_PAYMENTS` 与 `HAVE_PASSKIT_PAYMENT_ORDER_DETAILS` 在上，
 `HAVE_PASSKIT_DEFAULT_SHIPPING_METHOD`、块自己的 `#endif` 和它后面那一行空行在下。两棵树的绝对行号差 8
 行，但这段上下文一致，所以普通 `git apply` 在两边都干净应用，不需要按行号钉死。
 

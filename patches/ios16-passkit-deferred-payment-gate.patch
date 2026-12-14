@@ -15,7 +15,7 @@ index 9e37a33..65c8026 100644
 +   HAVE(PASSKIT_DEFERRED_PAYMENTS), so the soft-link at pal/cocoa/PassKitSoftLink.h compiles the
 +   class reference at a 16.1 deployment target and clang rejects it with
 +   -Werror,-Wunguarded-availability-new. The condition is the whole answer here, so it sits outside
-+   the HAVE(PASSKIT_FRAMEWORK) block: PAL, WebKitPlatform, WebKit and TestIPC each compile this
++   the HAVE(PASSKIT_FRAMEWORK) block: WebKitPlatform, WebKit and TestIPC each compile this
 +   header, and the WebCore-only -Wno-error=unguarded-availability downgrade cannot reach them. */
 +#if PLATFORM(MAC) || (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 160400) || PLATFORM(VISION)
 +#define HAVE_PASSKIT_DEFERRED_PAYMENTS 1

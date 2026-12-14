@@ -1668,9 +1668,9 @@ jobs:
           # class reference at a 16.1 target and clang reports -Wunguarded-availability-new, which
           # Configurations/CommonBase.xcconfig:119 promotes to an error. Run 49144090972 stopped on
           # it in WebKitPlatform, and the 18.3.1 measurements also recorded it in WebCore, WebKit
-          # and TestIPC, plus PAL in the M73 finding. The existing downgrade patch has one diff --git
+          # and TestIPC. The existing downgrade patch has one diff --git
           # line, for Source/WebCore/Configurations/Base.xcconfig, so it covers WebCore alone and
-          # reaches three of those four target projects; the macro is the switch to gate (readings
+          # leaves the other three target projects unreached; the macro is the switch to gate (readings
           # in docs/ios16-passkit-deferred-payment-gate.md). 18.3.1 carries the same bare define and
           # needs the patch too, so it answers 0; a ref with no macro at all answers 3, as does one
           # whose block is already gated. Exit 1 means the block could not be read, which must stop
@@ -3183,9 +3183,9 @@ jobs:
           # API_AVAILABLE(ios(16.4)), and the 626 tree defines the macro for every iOS build, so
           # clang reports -Wunguarded-availability-new and Configurations/CommonBase.xcconfig:119
           # makes that an error. Run 49144090972 stopped on it in WebKitPlatform; WebCore, WebKit
-          # and TestIPC compile the same declaration, and PAL does too per the M73 finding. The
+          # and TestIPC compile the same declaration. The
           # downgrade patch has one diff --git line, for Source/WebCore/Configurations/Base.xcconfig,
-          # so it covers WebCore alone and leaves WebKitPlatform, WebKit, TestIPC and PAL unreached
+          # so it covers WebCore alone and leaves WebKitPlatform, WebKit and TestIPC unreached
           # (readings in docs/ios16-passkit-deferred-payment-gate.md).
           #
           # This step runs whatever apply_patch says, because a run that skips the patch skips the
