@@ -5,7 +5,7 @@ The defect these cases pin is that simulation's first file operation, `rm -rf "$
 on whatever SIM_ROOT the caller exported.  Measured before the fix, with `<root>/lib -> usr/lib`
 and two files in `<root>/usr/lib`:
 
-  SIM_ROOT=<root>/lib          -> rc 0, usr/lib emptied, link removed
+  SIM_ROOT=<root>/lib          -> rc 0, target keeps its files, link removed
   SIM_ROOT=<root>/lib/         -> rc 0, usr/lib emptied, link survives
   SIM_ROOT=<root>/lib//        -> rc 0, usr/lib emptied, link survives
   SIM_ROOT=<root>/lib/../lib   -> rc 0, usr/lib emptied, link survives
