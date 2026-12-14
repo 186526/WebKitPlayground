@@ -24,8 +24,10 @@ survey exits 0; compare is what turns that row into a violation.  Compare exits
 not UTF-8.  It keeps its own empty-reading semantics for the payload side, which
 the survey before it has already rejected.
 
-Survey still ends in a traceback when a filename under the root cannot be
-encoded for stdout, which is a limitation of this tool rather than of the seal.
+A filename under the root whose bytes are not UTF-8 is escaped for the report: each
+such byte reads as a backslash and two hex digits rather than ending the run in a
+traceback, so the path stays on one tab-separated line and the before file and the
+re-survey still match.
 
 What decides whether a shop image loads is not the signature shape.  Measured
 on the device 2026-11-25, all under `jbctl proc_set_debugged <pid>`:
@@ -251,6 +253,26 @@ def survey_image(path):
     return readings
 
 
+def display_path(value):
+    """The path as one printable line, with every byte that is not UTF-8 escaped.
+
+    os.walk hands back names decoded with surrogateescape, so an image whose name
+    carries a byte that is not UTF-8 arrives as a str holding a lone surrogate.
+    Printing that to a UTF-8 stdout with strict errors raises UnicodeEncodeError
+    and the whole report is lost.  Encoding back with surrogateescape recovers the
+    original bytes, and decoding them with backslashreplace renders each such byte
+    as \\xNN.  A literal backslash is doubled first, so the escaping stays
+    one-to-one: a name holding the byte 0xef cannot read the same as one holding
+    the four characters that spell that escape.
+
+    Escaping here, at the one place a survey line is built, fixes the print and
+    keeps both sides of compare consistent: the before file and the re-survey go
+    through the same function, so an escaped name still matches itself.
+    """
+    return value.replace("\\", "\\\\").encode(
+        "utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def survey(root):
     if not os.path.isdir(root):
         raise RootMissing(f"cannot survey {root}: it is not a directory, so no image was read")
@@ -265,7 +287,7 @@ def survey(root):
                 continue
             for label, cdhash, state, hash_type, flags, sealed, sigbytes in readings:
                 lines.append("\t".join([
-                    os.path.relpath(path, root), label, cdhash, state,
+                    display_path(os.path.relpath(path, root)), label, cdhash, state,
                     hash_type, flags, sealed, sigbytes,
                 ]))
     return lines
