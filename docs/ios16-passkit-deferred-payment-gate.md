@@ -186,6 +186,8 @@ macCatalyst、watchOS、tvOS 在补丁前后都是 0：`PLATFORM(IOS)` 从未覆
 ## 9. 验证
 
 ```bash
+REPO=$(git rev-parse --show-toplevel)   # 补丁路径一律以它为准，与 shell 当前目录无关
+
 python3 scripts/test-check-passkit-deferred-payments-gate.py                       # 0
 
 # 626 头文件的副本，补丁前后各判定一次
@@ -194,12 +196,12 @@ git -C /tmp/wk626chk show HEAD:Source/WTF/wtf/PlatformHave.h > /tmp/passkit/Sour
 python3 scripts/check-passkit-deferred-payments-gate.py --needs-gate \
   --platform-have /tmp/passkit/Source/WTF/wtf/PlatformHave.h                       # 0
 
-git -C /tmp/wk626chk apply --check "$PWD/patches/ios16-passkit-deferred-payment-gate.patch"      # 0
+git -C /tmp/wk626chk apply --check "$REPO/patches/ios16-passkit-deferred-payment-gate.patch"      # 0
 git -C /home/real186/project/ipad-pro-m2/.tmp183/wk183 apply --check \
-  "$PWD/patches/ios16-passkit-deferred-payment-gate.patch"                         # 0
+  "$REPO/patches/ios16-passkit-deferred-payment-gate.patch"                        # 0
 
 cd /tmp/passkit && git init -q . && git add -A && git commit -qm base
-git apply /home/real186/project/ipad-pro-m2/WebKitPlayground/patches/ios16-passkit-deferred-payment-gate.patch
+git apply "$REPO/patches/ios16-passkit-deferred-payment-gate.patch"
 cd -
 python3 scripts/check-passkit-deferred-payments-gate.py --needs-gate \
   --platform-have /tmp/passkit/Source/WTF/wtf/PlatformHave.h                       # 3
