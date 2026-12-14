@@ -32,12 +32,47 @@ script embeds directly, because the script deletes its work directory on exit an
 to see the tree the tool was handed.  They read the tool out of the script rather than keeping a
 copy, so they test the shipped code.
 
+The reproducibility cases pin a separate defect: two runs over one unchanged staging tree made two
+packages.  Measured on this host with SOURCE_DATE_EPOCH unset, two runs two seconds apart gave 6854
+and 6848 bytes, and reading both archives back showed 26 differing data.tar entries that differed in
+their mtime field and in nothing else; control.tar.gz differed the same way.  After the fix the same
+pair gives one 6834-byte package.  The script exported no epoch, touched no staged entry, and its
+chmod block covered only `-type d` and `-type f`, so every entry kept the mtime it had in the product
+tree.  dpkg-deb 1.23.12 documents SOURCE_DATE_EPOCH as "used to clamp the mtime in the tar file
+entries", and clamping alone is not enough: an entry already older than the epoch keeps its own
+mtime, which is why the script stamps every staged entry with the epoch rather than leaving it to
+the clamp.  A symbolic link is matched by neither `-type f` nor `-type d`, so its own mode reached
+the header too; on this host lstat reports 0777 for a link whatever its mode, but a filesystem that
+stores link modes hands the run's umask through, which is what the link case builds under three
+umasks to catch.
+
+  `case_reproducibility_structure` reads the script and requires the epoch export, the
+  `chmod -h 0777` over the links, the directory chmod and the `touch -h` over the whole staged tree,
+  in that order and all before dpkg-deb, plus the default taken from `git log -1 --format=%ct`.
+
+  `case_fixed_epoch` builds twice at a fixed epoch and requires one sha256.
+
+  `case_unset_epoch` builds twice with SOURCE_DATE_EPOCH dropped from the environment and requires
+  one sha256 and every data.tar mtime to equal the checkout's commit time.  This is the shape the
+  defect was measured in, and it is the case a run that kept the wall clock cannot pass.
+
+  `case_umask` builds the same product tree under umask 022, 077 and 002 and requires one sha256.
+
+  `case_payload_umask` does the same in --payload mode, whose tree is the only one that keeps its
+  symbolic links: product mode resolves every link in STEP 2.  It also reads the six link entries
+  back and requires mode 0777 and the epoch on each.  The links are relative and one of them names a
+  framework absent on this host, so a `chmod` or `touch` without `-h` fails the run.
+
+  `case_epoch_is_validated` passes a value that is not digits and requires the run to stop, name the
+  value and write no package.
+
 Usage: python3 scripts/test-package-webkit-device-deb.py
 """
 from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import os
 import re
 import shutil
@@ -55,6 +90,16 @@ from process_runner import BuildRun, checked_output  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent / "package-webkit-device-deb.sh"
 CP = shutil.which("cp") or "/bin/cp"
+
+# The checkout the script takes its default epoch from, which is the repository this suite lives in.
+REPO = SCRIPT.parent.parent
+# A fixed epoch that is neither the commit time nor "now", so a package that leaked the real clock
+# into its headers cannot pass by coincidence. 2020-09-13T12:26:40Z, the value the measurement that
+# motivated these cases used.
+FIXED_EPOCH = 1600000000
+# The umasks the umask cases build under. 022 is the common default, 077 clears group and other
+# bits entirely, and 002 leaves group write in place.
+UMASKS = (0o022, 0o077, 0o002)
 
 OVERLAY = "libWebKitSwift.dylib"
 OVERLAY_REL = f"WebKit.framework/Frameworks/{OVERLAY}"
@@ -2623,6 +2668,383 @@ exec {shutil.which(command)} "$@"''')
     print(f"PASS {label}")
 
 
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def ar_members(deb: Path) -> dict[str, bytes]:
+    """Split a deb's ar container into name -> member bytes, skipping the even-byte padding."""
+    data = deb.read_bytes()
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError(f"{deb} does not start with the ar magic")
+    members: dict[str, bytes] = {}
+    offset = len(b"!<arch>\n")
+    while offset + 60 <= len(data):
+        header = data[offset:offset + 60]
+        name = header[:16].decode("ascii").rstrip()
+        size = int(header[48:58].decode("ascii").strip())
+        members[name] = data[offset + 60:offset + 60 + size]
+        offset += 60 + size + (size % 2)
+    return members
+
+
+def tar_entries(deb: Path, member: str) -> list[tuple[str, int, int, bytes]]:
+    """Every (name, mode, mtime, type) in one of the package's two tar members."""
+    with tarfile.open(fileobj=io.BytesIO(ar_members(deb)[member]), mode="r:gz") as archive:
+        return [(entry.name, entry.mode, entry.mtime, entry.type)
+                for entry in archive.getmembers()]
+
+
+def run_reproducible(product: Path, output: Path, bin_dir: Path, epoch: int | None,
+                     umask: int | None = None) -> BuildRun:
+    """Build with SOURCE_DATE_EPOCH set to epoch, or dropped from the environment entirely.
+
+    The version is pinned because the script otherwise appends the wall clock to it, which alone
+    would make two runs different whatever the epoch does.  The umask is applied by a shell around
+    the build: it is a shell builtin with no environment form.
+
+    This is a separate entry point from run_script because the other cases run through that one
+    with whatever environment the suite was started in, and this one has to control the epoch and
+    the umask of each build.
+    """
+    environment = dict(os.environ)
+    environment.pop("SOURCE_DATE_EPOCH", None)
+    if epoch is not None:
+        environment["SOURCE_DATE_EPOCH"] = str(epoch)
+    environment["PATH"] = f"{bin_dir}:{environment['PATH']}"
+    command = ["zsh", str(SCRIPT), "--product", str(product), "--output", str(output),
+               "--rootless", "--version", "0.0.0-test"]
+    if umask is not None:
+        command = ["bash", "-c", f'umask {umask:03o}; exec "$@"', "bash", *command]
+    return BuildRun.run(command, env=environment, timeout=180)
+
+
+def build_reproducible(product: Path, bin_dir: Path, root: Path, name: str, epoch: int | None,
+                       umask: int | None = None) -> tuple[Path | None, str]:
+    """Build one package from the caller's product tree into root/name.
+
+    The product tree is the caller's so that two runs pack the same input, which is what the case
+    is about: rebuilding it per call would make the comparison say nothing.
+    """
+    output = root / name
+    output.mkdir()
+    package_path = output / "webkit.deb"
+    result = run_reproducible(product, package_path, bin_dir, epoch, umask)
+    detail = result.detail()
+    if result.returncode != 0 or not package_path.is_file():
+        return None, detail
+    return package_path, detail
+
+
+def case_fixed_epoch() -> None:
+    """Two builds of one tree at a fixed epoch must be one artifact."""
+    label = "two builds at a fixed epoch are byte-identical"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        one, one_detail = build_reproducible(product, bin_dir, root, "first", FIXED_EPOCH)
+        two, two_detail = build_reproducible(product, bin_dir, root, "second", FIXED_EPOCH)
+        if one is None or two is None:
+            failures.append(f"{label}: a build exited non-zero or wrote no package:\n"
+                            f"first:\n{one_detail}\nsecond:\n{two_detail}")
+            return
+        problems = []
+        if one.stat().st_size != two.stat().st_size:
+            problems.append(f"sizes differ: {one.stat().st_size} and {two.stat().st_size}")
+        if sha256(one) != sha256(two):
+            problems.append(f"sha256 differs: {sha256(one)} and {sha256(two)}")
+        # The mtime is the field that leaked, so name it directly rather than only through the
+        # package digest: a run that pinned every other field would still show up here.
+        unexpected = sorted({mtime for _, _, mtime, _ in tar_entries(two, "data.tar.gz")
+                             if mtime != FIXED_EPOCH})
+        if unexpected:
+            problems.append(f"data.tar entries carry {unexpected} instead of {FIXED_EPOCH}")
+        if not problems:
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: " + "; ".join(problems))
+
+
+def case_unset_epoch() -> None:
+    """With SOURCE_DATE_EPOCH unset two builds must still agree, on the commit time.
+
+    This is the shape the defect was measured in: nothing in the caller's environment, two runs a
+    couple of seconds apart.  The entry time is the checkout's HEAD commit time, so the headers are
+    required to carry that value and not the clock.
+    """
+    label = "two builds with SOURCE_DATE_EPOCH unset are byte-identical"
+    expected = commit_time()
+    if expected is None:
+        failures.append(f"{label}: {REPO} has no git commit time to default to")
+        return
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        one, one_detail = build_reproducible(product, bin_dir, root, "first", None)
+        two, two_detail = build_reproducible(product, bin_dir, root, "second", None)
+        if one is None or two is None:
+            failures.append(f"{label}: a build exited non-zero or wrote no package:\n"
+                            f"first:\n{one_detail}\nsecond:\n{two_detail}")
+            return
+        problems = []
+        if sha256(one) != sha256(two):
+            problems.append(f"sha256 differs: {sha256(one)} and {sha256(two)}")
+        unexpected = sorted({mtime for _, _, mtime, _ in tar_entries(two, "data.tar.gz")
+                             if mtime != expected})
+        if unexpected:
+            problems.append(f"data.tar entries carry {unexpected} instead of the commit time "
+                            f"{expected}")
+        if not problems:
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: " + "; ".join(problems))
+
+
+def case_umask() -> None:
+    """One prepared tree under three umasks must pack one artifact.
+
+    The staging tree is made by `mktemp -d` and filled by `ditto`, so it inherits the run's umask.
+    A directory or a symbolic link whose mode is left to that umask lands in the tar header, and
+    the package differs per umask.  Product mode resolves every link in STEP 2, so this case
+    measures the directory entries; `case_payload_umask` is the one that carries a link.
+    """
+    label = "builds under umask 022, 077 and 002 give one sha256"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        built: dict[int, Path] = {}
+        for umask in UMASKS:
+            package, detail = build_reproducible(product, bin_dir, root, f"umask-{umask:03o}",
+                                                 FIXED_EPOCH, umask)
+            if package is None:
+                failures.append(f"{label}: the umask {umask:03o} build exited non-zero or wrote no "
+                                f"package:\n{detail}")
+                return
+            built[umask] = package
+        reference = built[UMASKS[0]]
+        problems = []
+        for umask, package in built.items():
+            if package.stat().st_size != reference.stat().st_size:
+                problems.append(f"umask {umask:03o} gives {package.stat().st_size} bytes, "
+                                f"umask {UMASKS[0]:03o} gives {reference.stat().st_size}")
+            if sha256(package) != sha256(reference):
+                problems.append(f"umask {umask:03o} gives {sha256(package)}, "
+                                f"umask {UMASKS[0]:03o} gives {sha256(reference)}")
+        if not problems:
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: " + "; ".join(problems))
+
+
+def payload_tree(root: Path) -> Path:
+    """A complete --payload tree: the seven images plus the six override links.
+
+    The links are what the product pipeline never ships — STEP 2 resolves every link in that
+    pipeline — and they are shaped like the ones the installed override holds: relative targets,
+    five of them naming frameworks this payload carries, and one naming a framework the device has
+    and this host does not.
+    """
+    source = root / "installed"
+    for relative, identity, dependencies in PAYLOAD_IMAGES:
+        path = source / "var/jb" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(build_signed_macho(identity, dependencies))
+    framework_links = source / "var/jb/Library/WebKitOverride"
+    framework_links.mkdir(parents=True)
+    for name in ("JavaScriptCore", "WebCore", "WebGPU", "WebKit", "WebKitLegacy"):
+        (framework_links / f"{name}.framework").symlink_to(
+            f"../../Frameworks/{name}.framework")
+    # A link whose target is not in this payload: chmod and touch without -h exit non-zero on it.
+    (framework_links / "DeviceOnly.framework").symlink_to("../../Frameworks/DeviceOnly.framework")
+    return source
+
+
+def run_payload_reproducible(root: Path, source: Path, name: str, umask: int | None,
+                             epoch: int | None = FIXED_EPOCH) -> tuple[Path | None, str]:
+    """Build one --payload package into root/name, with the epoch and umask the caller names."""
+    output = root / name
+    output.mkdir()
+    manifest = write_manifest(root, [f"/var/jb/{relative}" for relative, _, _ in PAYLOAD_IMAGES])
+    package = output / "payload.deb"
+    environment = dict(os.environ)
+    environment.pop("SOURCE_DATE_EPOCH", None)
+    if epoch is not None:
+        environment["SOURCE_DATE_EPOCH"] = str(epoch)
+    command = ["zsh", str(SCRIPT), "--payload", str(source), "--rootless",
+               "--version", "0.0.0-test", "--expect-manifest", str(manifest),
+               "--output", str(package)]
+    if umask is not None:
+        command = ["bash", "-c", f'umask {umask:03o}; exec "$@"', "bash", *command]
+    result = BuildRun.run(command, env=environment, timeout=180)
+    if result.returncode != 0 or not package.is_file():
+        return None, result.detail()
+    return package, result.detail()
+
+
+def case_payload_umask() -> None:
+    """A payload holding symbolic links must pack one artifact under any umask.
+
+    `-type f` and `-type d` match neither a link's own mode nor its mtime, so a link's entry used to
+    carry both straight out of the staging tree — the mode from the run's umask and the mtime from
+    the input tree.  The chmod -h and touch -h over the whole staged tree are what close that, and
+    both need -h: five links here name frameworks this payload carries, and DeviceOnly.framework
+    names one it does not, which is the shape a device-only framework has on a build host.  A chmod
+    or touch without -h exits non-zero on that link and `find -exec` fails the step.
+    """
+    label = "a payload with symbolic links packs one package under umask 022, 077 and 002"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        source = payload_tree(root)
+        built: dict[int, Path] = {}
+        for umask in UMASKS:
+            package, detail = run_payload_reproducible(root, source, f"umask-{umask:03o}", umask)
+            if package is None:
+                failures.append(f"{label}: the umask {umask:03o} build exited non-zero or wrote no "
+                                f"package:\n{detail}")
+                return
+            built[umask] = package
+        reference = built[UMASKS[0]]
+        problems = []
+        for umask, package in built.items():
+            if sha256(package) != sha256(reference):
+                problems.append(f"umask {umask:03o} gives sha256 {sha256(package)}, "
+                                f"umask {UMASKS[0]:03o} gives {sha256(reference)}")
+        # Read the link entries back: the digest above could agree while the links carry a mode
+        # the pipeline never set, which is what a run that stamped only regular files would show.
+        entries = tar_entries(reference, "data.tar.gz")
+        links = [entry for entry in entries if entry[3] == tarfile.SYMTYPE]
+        if len(links) != 6:
+            problems.append(f"the package carries {len(links)} symlink entries, expected 6")
+        for name, mode, mtime, _ in links:
+            if mode != 0o777:
+                problems.append(f"{name} has mode {oct(mode)}, expected 0o777")
+            if mtime != FIXED_EPOCH:
+                problems.append(f"{name} has mtime {mtime}, expected {FIXED_EPOCH}")
+        if not problems:
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: " + "; ".join(problems))
+
+
+def case_epoch_is_validated() -> None:
+    """A value that is not a whole number of seconds must stop the run by name.
+
+    dpkg-deb and touch would both take such a string and the package would carry whatever the two
+    tools made of it, so the check is what turns a silent wrong artifact into a named error.  The
+    case runs the default mode, so nothing but the environment carries the bad value.
+    """
+    label = "a SOURCE_DATE_EPOCH that is not digits stops the build and names the value"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        package = root / "webkit.deb"
+        environment = dict(os.environ)
+        environment["SOURCE_DATE_EPOCH"] = "2020-09-13"
+        environment["PATH"] = f"{bin_dir}:{environment['PATH']}"
+        result = BuildRun.run(
+            ["zsh", str(SCRIPT), "--product", str(product), "--output", str(package), "--rootless"],
+            env=environment, timeout=60)
+        combined = result.stdout + result.stderr
+        problems = []
+        if result.returncode == 0:
+            problems.append("exit 0")
+        if "2020-09-13" not in combined:
+            problems.append(f"the failure does not name the value; it reads {combined!r}")
+        if package.exists():
+            problems.append("a package was written anyway")
+        if not problems:
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: " + "; ".join(problems))
+
+
+def case_reproducibility_structure() -> None:
+    """The script has to resolve the epoch and normalise the links and mtimes, in that order.
+
+    A behavioural case can pass while one of the three steps is missing: the touch alone would hide
+    a dropped link chmod on this host, where lstat reports 0777 for every link whatever its mode.
+    Reading the statements is what pins that they are all there, that the `-h` flag is on both, and
+    that they run before dpkg-deb rather than after it.
+    """
+    label = "the script fixes the epoch, the link modes and every mtime before dpkg-deb"
+    text = SCRIPT.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    problems = []
+
+    build_at = [index for index, line in enumerate(lines)
+                if re.match(r"^\s*COPYFILE_DISABLE=1 dpkg-deb\s+--build\b", line)]
+    export_at = [index for index, line in enumerate(lines)
+                 if re.match(r"^\s*export\s+SOURCE_DATE_EPOCH\s*$", line)]
+    link_at = [index for index, line in enumerate(lines)
+               if re.match(r'^\s*find\s+"\$\{DEB_ROOT\}"\s+-type\s+l\s+-exec\s+chmod\s+-h\s+0777\s',
+                           line)]
+    touch_at = [index for index, line in enumerate(lines)
+                if re.match(r'^\s*find\s+"\$\{DEB_ROOT\}"\s+-exec\s+touch\b', line)]
+    dir_at = [index for index, line in enumerate(lines)
+              if re.match(r'^\s*find\s+"\$\{DEB_ROOT\}"\s+-type\s+d\s+-exec\s+chmod\s+0755\s', line)]
+
+    for name, found in (("dpkg-deb --build", build_at),
+                        ("`export SOURCE_DATE_EPOCH`", export_at),
+                        ("`find \"${DEB_ROOT}\" -type l -exec chmod -h 0777`", link_at),
+                        ("`find \"${DEB_ROOT}\" -exec touch`", touch_at),
+                        ("`find \"${DEB_ROOT}\" -type d -exec chmod 0755`", dir_at)):
+        if len(found) != 1:
+            problems.append(f"expected one {name}, found {len(found)}")
+    if problems:
+        failures.append(f"{label}: " + "; ".join(problems))
+        return
+
+    build, export, link, touch, directory = build_at[0], export_at[0], link_at[0], touch_at[0], dir_at[0]
+    if export > build:
+        problems.append("the export sits after the dpkg-deb call")
+    if link > build:
+        problems.append("the link-mode find sits after the dpkg-deb call")
+    if touch > build:
+        problems.append("the mtime find sits after the dpkg-deb call")
+    if link < export:
+        problems.append("the link-mode find runs before the epoch is resolved")
+    if touch < link:
+        problems.append("the mtime find runs before the link modes are fixed")
+    if directory > link:
+        problems.append("the link-mode find sits above the directory-mode find")
+
+    touch_line = lines[touch].split()
+    if "-h" not in touch_line:
+        problems.append(f"the mtime find does not carry -h: {lines[touch].strip()}")
+    if not any('"@${SOURCE_DATE_EPOCH}"' in token for token in touch_line):
+        problems.append(f"the mtime find does not stamp @${{SOURCE_DATE_EPOCH}}: "
+                        f"{lines[touch].strip()}")
+    if 'git -C "${ROOT_DIR}" log -1 --format=%ct' not in text:
+        problems.append("the default epoch is not taken from the checkout's commit time")
+    if "SOURCE_DATE_EPOCH_FALLBACK=" not in text:
+        problems.append("there is no constant fallback for a tree that is not a git checkout")
+    if not problems:
+        print(f"PASS {label}")
+        return
+    failures.append(f"{label}: " + "; ".join(problems))
+
+
+def commit_time() -> int | None:
+    """The checkout's HEAD commit time, read the way the script reads it."""
+    result = BuildRun.run(["git", "-C", str(REPO), "log", "-1", "--format=%ct"])
+    if result.returncode != 0:
+        return None
+    stamp = result.stdout.strip()
+    return int(stamp) if stamp.isdigit() else None
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--sign":
         # The signer stand-ins call back into this module so the fixtures carry seals the packaging
@@ -2704,6 +3126,12 @@ exec {CP} "$@"''',
     case_verify_deb_accepts_rewritten()
     case_verify_deb_prefix_guard()
     case_tar_replaces_old_output()
+    case_reproducibility_structure()
+    case_fixed_epoch()
+    case_unset_epoch()
+    case_umask()
+    case_payload_umask()
+    case_epoch_is_validated()
     for package_type in ("deb", "tar"):
         case_archive_failure(package_type, "copy")
         case_archive_failure(package_type, "archive")
