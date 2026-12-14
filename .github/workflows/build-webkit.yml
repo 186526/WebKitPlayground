@@ -3396,14 +3396,14 @@ jobs:
           set -euo pipefail
           # scripts/check-workflow-anchors.py is the only gate that resolves a cited line number
           # against the file it names, and the suite loop above already runs its test: that test
-          # runs the checker on the real checkout and requires it to exit 0, and its failure text
-          # reproduces the checker's own findings, which name the citing file and line. So a stale
-          # README.md:<N> under docs/ failed the job before this step existed. What nothing read
-          # was patches/: at this branch's base the three workflow citations inside them were
-          # stale while the checker and the suite both exited 0, apart from ten build-webkit.yml
-          # citations it lists as this tree's known-stale set: a checker that reports exactly the
-          # listed ones docs/ still carries and exits 1 passes it, so those ten fail the job only
-          # at this step. One the suite catches fails at step 3.
+          # runs the checker on the real checkout and requires it to report exactly the citations
+          # docs/ still carries from the ten it lists, and to exit 1 exactly when that set is
+          # non-empty; its failure text reproduces the checker's own findings, which name the
+          # citing file and line. So a stale README.md:<N> under docs/ failed the job before this
+          # step existed. What nothing read was patches/: at this branch's base the three workflow
+          # citations inside them were stale while the checker and the suite both exited 0. The
+          # suite tolerates those ten while the checker rejects them, so those ten fail the job
+          # only at this step; a citation the suite catches ends the job earlier, in that loop.
           #
           # It reads no WebKit/ file, so it runs with the other repository-only checks, well before
           # the Build step: a citation that broke costs seconds there instead of surfacing after
