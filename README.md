@@ -296,6 +296,14 @@ anything else `macos-15`. No image carries every bundle: `macos-15` has Xcode 16
 `xcode-27` has 27.0–27.2 and nothing older. A bundle the image lacks fails at `Select Xcode`. The job
 ceiling is 360 minutes; `WK_BUILD_DEPLOYMENT_TARGET` is `16.1` and `WK_BUILD_ARCH` is `arm64e`.
 
+`xcode` also has to be new enough for the tree's own Swift flags. `Configurations/CommonBase.xcconfig`
+in the 626 tree puts `-strict-memory-safety` into every Swift compile, the Swift 6.1 driver in Xcode
+16.4 cannot parse that flag, and run 49386402332 spent 44m32s in `Build` before JavaScriptCore failed
+on it. `Refuse a build whose Swift driver rejects a flag the tree sets` reads the flags out of the
+fetched tree and asks the selected driver about each one, so that mismatch now fails in about a
+minute. The 626 tree asks for Xcode 26.2 or later in its `Tools/Scripts/webkitdirs.pm` and builds on
+`Xcode_27.2`; the 18.3.1 tag sets no such flag and the step prints `SKIP`.
+
 For the 626 tree the source is the commit and `webkit_ref` stays out of the payload:
 
 ```sh
@@ -347,6 +355,16 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `basebin.tar`. The packaging suites still read byte counts and digests with the GNU `stat -c %s`
   and `sha256sum` that `packaging/build-override-deb.sh` and its two suites call, so the step installs
   `dpkg` and Homebrew `coreutils` ahead of the BSD tools on `PATH`, plus the Xcode `llvm-nm`.
+- `Refuse a build whose Swift driver rejects a flag the tree sets` — runs
+  `scripts/check-swift-driver-accepts-tree-flags.sh`, which reads `WK_SWIFT_MEMORY_SAFETY_FLAGS` out
+  of the fetched tree's `Configurations/CommonBase.xcconfig` and asks the selected Xcode's `swiftc`
+  to type-check a one-line Swift file once per flag. The 626 tree sets `-strict-memory-safety` and
+  three `-enable-experimental-feature` arguments there; the Swift 6.1 driver in Xcode 16.4 parses no
+  `-strict-memory-safety` and exits before any frontend runs, which is what run 49386402332 hit
+  after 44m32s of Build with the default `xcode` input. A tree that sets no such flag, or sets it
+  only behind a condition, prints `SKIP` and the build continues. The step sits immediately after
+  `Fetch WebKit source`, the first point where the tree and the selected toolchain both exist, so a
+  mismatch fails in about a minute.
 - `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
   over `packaging`, `pages`, `scripts` and `docs` on the checkout. The same run is the last step of
   `packaging/build-override-deb.sh`. It sits after `Fetch WebKit source`, so it costs seconds rather
