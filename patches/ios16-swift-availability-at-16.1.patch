@@ -1,13 +1,15 @@
 diff --git a/Source/WebKit/Configurations/WebKit.xcconfig b/Source/WebKit/Configurations/WebKit.xcconfig
-index fd5506c..9722ef0 100644
 --- a/Source/WebKit/Configurations/WebKit.xcconfig
 +++ b/Source/WebKit/Configurations/WebKit.xcconfig
-@@ -332,7 +332,7 @@ WK_EXCLUDED_WEBPUSHD_SANDBOX_NO = com.apple.WebKit.webpushd.relocatable.mac.sb
+@@ -331,8 +331,10 @@ WK_EXCLUDED_WEBPUSHD_SANDBOX = $(WK_EXCLUDED_WEBPUSHD_SANDBOX_$(WK_RELOCATABLE_WEBPUSHD));
+ WK_EXCLUDED_WEBPUSHD_SANDBOX_NO = com.apple.WebKit.webpushd.relocatable.mac.sb
  WK_EXCLUDED_WEBPUSHD_SANDBOX_YES = com.apple.WebKit.webpushd.mac.sb
  
- WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK));
--WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift AppKitGesturesExtras.swift WKWebView+SystemTextExtraction.swift TestWebKitAPILibraryAdditions.swift GPUProcess/graphics/Model/*.swift;
-+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift AppKitGesturesExtras.swift WKWebView+SystemTextExtraction.swift TestWebKitAPILibraryAdditions.swift GPUProcess/graphics/Model/*.swift Shared/Model/WKStageModeOrbitSimulator.swift UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift; // 这两个文件在 16.1 部署目标下编不过，而 ENABLE_SWIFTUI=0 管不到它们：WKStageModeOrbitSimulator.swift 整体在 #if canImport(SwiftUI) 里（:27 到 :123），读的是能否导入 SwiftUI 模块而不是 ENABLE(SWIFTUI)，WKWebsiteDataStore+SwiftOverlay.swift 的 proxyConfigurations 引用的 Network.ProxyConfiguration 是 iOS 17.0，该文件没有任何特性宏。两者在本次构建都没有活的调用方：WebModelPlayer.mm:386 在 #if ENABLE(GPU_PROCESS_MODEL) 里，该宏在 PlatformEnableCocoa.h:217 为 0；WKStageMode.swift:58 在 #if ENABLE_MODEL_PROCESS && canImport(CoreRE) 里，该宏对非 VISION 平台为 0；proxyConfigurations 没有 Swift 调用方。
+-WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK));
++WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK)) $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY);
+ WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift AppKitGesturesExtras.swift WKWebView+SystemTextExtraction.swift TestWebKitAPILibraryAdditions.swift GPUProcess/graphics/Model/*.swift;
++WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY = ;
++WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY[sdk=iphone*] = Shared/Model/WKStageModeOrbitSimulator.swift UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift; // 这两行只在 iphone* 上取值，也就是 iphoneos 与 iphonesimulator：16.1 部署目标只在这两个平台上，而 WKStageModeOrbitSimulator.swift 与 WKWebsiteDataStore+SwiftOverlay.swift 在 macosx 与 xros 上仍然要编译。macosx 上 WKWebsiteDataStore+SwiftOverlay.swift 提供 proxyConfigurations 这个 macOS 14.0 属性的 Swift 写法，排除掉等于删掉已发布的 API；xros 上 WKStageModeOrbitSimulator.swift 第 27 行 #if canImport(SwiftUI) 的 #else 臂是唯一实现，调用方 WebKitSwift/StageMode/WKStageMode.swift:58 在 ENABLE_MODEL_PROCESS 下，而 PlatformEnableCocoa.h:580-585 只在 PLATFORM(VISION) 上把它定为 1。这两个文件在 16.1 部署目标下编不过，且 ENABLE_SWIFTUI=0 管不到它们：前者整体读 canImport(SwiftUI)，后者没有任何特性宏。两个文件在 iphone* 上都没有活的调用方：WebModelPlayer.mm:386 在 #if ENABLE(GPU_PROCESS_MODEL) 里，该宏在 PlatformEnableCocoa.h:217 为 0，WKStageMode.swift:58 随 ENABLE_MODEL_PROCESS 只对 VISION 为 1，proxyConfigurations 没有 Swift 调用方。
  
  EXCLUDED_EXTENSION_SOURCE_FILE_NAMES = Shared/AuxiliaryProcessExtensions/*;
  

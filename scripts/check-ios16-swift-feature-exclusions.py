@@ -85,14 +85,28 @@ EXCLUDED = (SWIFTUI, BACK_FORWARD)
 # three further Swift files, and none of the two macros above governs them: WKStageModeOrbitSimulator
 # .swift guards on `#if canImport(SwiftUI)` rather than on `ENABLE(SWIFTUI)`, so zeroing the macro
 # leaves the file compiling, and the other two files carry no feature macro at all. That patch
-# therefore appends the two excludable files to the target's own exclusion list and annotates the two
-# extensions in the third, which has to keep compiling for the configurations where its members are
-# live.
+# therefore adds the two excludable files to the target's exclusion list on the iPhone SDKs alone and
+# annotates the two extensions in the third, which has to keep compiling for the configurations where
+# its members are live.
+#
+# The scope is what keeps the other platforms building: the value feeds EXCLUDED_SOURCE_FILE_NAMES
+# on every platform in SUPPORTED_PLATFORMS and two of those platforms have live uses for the files:
+# macosx ships the Swift spelling of the `proxyConfigurations` property in
+# WKWebsiteDataStore+SwiftOverlay.swift, and xros is where WKStageModeOrbitSimulator.swift's
+# `#else` arm is the only implementation, because ENABLE_MODEL_PROCESS is 1 only under
+# PLATFORM(VISION). Both names therefore sit behind `[sdk=iphone*]`, which is iphoneos and
+# iphonesimulator alone, in a variable of their own that leaves the original list untouched.
 PATCH = "ios16-swift-availability-at-16.1.patch"
 EXCLUDED_FILES = (
     "Shared/Model/WKStageModeOrbitSimulator.swift",
     "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift",
 )
+# The variable the patch adds, the suffix that scopes it to the iPhone SDKs, and the aggregate line
+# the patch extends so the two names reach EXCLUDED_SOURCE_FILE_NAMES. The variable is empty on every
+# other SDK, which is what leaves the shipped macOS and visionOS members alone.
+SCOPED = "WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY"
+SDK_SCOPE = "[sdk=iphone*]"
+AGGREGATE = "WK_EXCLUDED_SWIFT_IN_FILE_NAMES"
 ANNOTATED = "UIProcess/WebPageProxy.swift"
 ANNOTATION = "@available(iOS 16.4, *)"
 
@@ -380,9 +394,10 @@ def patch_report(repository: Path) -> tuple[list[str], list[str]]:
 
     The patch is read as text rather than applied, because this repository does not hold the tree it
     edits: the 626 checkout is fetched at run time. What the text has to show is that both channels
-    are still wired — the two excludable files appended to the target's own exclusion list inside the
-    assignment that ends in a semicolon, and the annotation in front of each of the two extensions —
-    so a patch edited to drop one of them fails here in a second instead of after a 90-minute build.
+    are still wired — the two excludable files reaching the target's exclusion list through a
+    `[sdk=iphone*]`-scoped variable that the aggregate line names, and the annotation in front of
+    each of the two extensions — so a patch edited to drop one of them fails here in a second
+    instead of after a 90-minute build.
     """
     path = repository / "patches" / PATCH
     if not path.is_file():
@@ -404,28 +419,50 @@ def patch_report(repository: Path) -> tuple[list[str], list[str]]:
             f"canImport(SwiftUI) rather than on ENABLE(SWIFTUI), which is the reason {SWIFTUI}=0 "
             f"cannot switch the file off"
         )
-    # The exclusion has to sit inside the assignment. A line whose names follow an earlier semicolon
-    # are not part of the value, which is the failure a grep for the file name alone would bless.
-    assignment = next(
-        (line for line in text.splitlines()
-         if line.startswith("+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = ")),
-        None,
-    )
-    if assignment is None:
+    # The exclusion has to be scoped, and the scope has to be the one the tree's own conditional
+    # syntax reads. Three separate mistakes are worth separate messages: an unqualified append (the
+    # names reach every platform in SUPPORTED_PLATFORMS), a scoped assignment the aggregate line does
+    # not reference (the names reach no platform at all), and a name missing from the scoped value.
+    lines = text.splitlines()
+    scoped_prefix = f"+{SCOPED}{SDK_SCOPE} = "
+    scoped = next((line for line in lines if line.startswith(scoped_prefix)), None)
+    if scoped is None:
         failures.append(
-            f"patches/{PATCH} does not rewrite the WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ assignment, so "
-            f"the two files keep compiling at 16.1"
+            f"patches/{PATCH} carries no `{SCOPED}{SDK_SCOPE} = ` line, so the exclusion is either "
+            f"absent or unqualified; unqualified it also drops WKWebsiteDataStore+SwiftOverlay.swift "
+            f"on macosx, where its proxyConfigurations is the Swift spelling of a shipped macOS 14.0 "
+            f"property, and WKStageModeOrbitSimulator.swift on xros, where the #else arm of its "
+            f"canImport(SwiftUI) guard is the only implementation"
         )
     else:
-        value = assignment[len("+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = "):]
-        value = value.split(";")[0] + ";"
+        value = scoped[len(scoped_prefix):].split(";")[0]
         for name in EXCLUDED_FILES:
             if name not in value:
                 failures.append(
-                    f"patches/{PATCH} leaves {name} out of the WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ "
-                    f"value, so that file keeps compiling at 16.1 and its availability errors stop "
-                    f"the Build step"
+                    f"patches/{PATCH} leaves {name} out of the {SCOPED}{SDK_SCOPE} value, so that "
+                    f"file keeps compiling at 16.1 and its availability errors stop the Build step"
                 )
+    # A scoped variable is only read where the line that feeds EXCLUDED_SOURCE_FILE_NAMES names it.
+    aggregate_prefix = f"+{AGGREGATE} = "
+    aggregate = next((line for line in lines if line.startswith(aggregate_prefix)), None)
+    if aggregate is not None and f"$({SCOPED})" not in aggregate:
+        failures.append(
+            f"patches/{PATCH} rewrites {AGGREGATE} without naming $({SCOPED}), so the two files stay "
+            f"in the build at 16.1 even though the scoped assignment holds them"
+        )
+    # The unqualified list keeps the files compiling on every platform, so a name left there is a
+    # failure however the scoped assignment reads. `+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = ` with the
+    # trailing underscore and space is the unqualified assignment; the scoped variable's name starts
+    # with the same characters and is told apart by the ` = ` that follows.
+    unqualified_prefix = "+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = "
+    unqualified = [line for line in lines if line.startswith(unqualified_prefix)]
+    for name in EXCLUDED_FILES:
+        if any(name in line[len(unqualified_prefix):].split(";")[0] for line in unqualified):
+            failures.append(
+                f"patches/{PATCH} also puts {name} on the unqualified "
+                f"WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ line, which every platform in "
+                f"SUPPORTED_PLATFORMS reads, so the scoping is undone by its own neighbour"
+            )
     # Every declaration whose type path starts `WebKit.WebPageProxy` needs its own annotation:
     # Swift evaluates the type's availability at each enclosing declaration, and both sites raised
     # the run's error — the nested `SelectWithGestureCompletionHandler` extension names the parent
@@ -521,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
 
     present = [(entry, args.source_root.parent / entry.path) for entry in TRACKED]
     present = [(entry, path) for entry, path in present if path.is_file()]
-    missing = [entry.path for entry in TRACKED if entry not in [entry for entry, _ in present]]
+    missing = [entry for entry in TRACKED if entry not in [entry for entry, _ in present]]
     if not present:
         print(f"SKIP: {args.source_root} holds none of the {len(TRACKED)} Swift files this setting "
               f"excludes, so this ref needs neither {SWIFTUI}=0 nor {BACK_FORWARD}=0")

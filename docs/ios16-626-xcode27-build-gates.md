@@ -2,7 +2,7 @@
 
 本文回答一个问题：用 `Xcode_27.2` 构建 WebKit 626 树，工作流里哪些门禁可能拦住这次构建。基线是 commit `2c78fb2b073dfc40602c0080f4707063b543b8d0`；部署目标与架构是作业级变量，声明在 `.github/workflows/build-webkit.yml:77-78`（`WK_BUILD_DEPLOYMENT_TARGET: '16.1'` 与 `WK_BUILD_ARCH: arm64e`）。additions 树的目录名由 `.github/workflows/build-webkit.yml:21-24` 的 `additions_sdk_tree` 输入声明，本次运行取 27.0 那一棵。
 
-结论先说：63 个补丁全部锚在树的文件上，与 SDK 版本无关；20 个 `--needs-*` 检查器读的也是树文件，因此换工具链不改变它们的答案。真正随 Xcode 版本变化的只有三类：一是 additions 树钉住的 macOS SDK 名在 27.2 上不存在，二是 `-Werror=unguarded-availability` 这个警告组在 27.2 SDK 上命中的诊断变多，三是从 WebCore 编译并链接完成之后、也就是 `WebKit` target 往后的全部 target 从未在 27.2 上完整编译过。树声明的 Xcode 下界由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 在 `Build` 之前比较；`Inspect build output` 是诊断步骤，连阳性结果都不拦构建。两者都见第 9 节。
+结论先说：64 个补丁全部锚在树的文件上，与 SDK 版本无关；20 个 `--needs-*` 检查器读的也是树文件，因此换工具链不改变它们的答案。真正随 Xcode 版本变化的只有三类：一是 additions 树钉住的 macOS SDK 名在 27.2 上不存在，二是 `-Werror=unguarded-availability` 这个警告组在 27.2 SDK 上命中的诊断变多，三是从 WebCore 编译并链接完成之后、也就是 `WebKit` target 往后的全部 target 从未在 27.2 上完整编译过。树声明的 Xcode 下界由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 在 `Build` 之前比较；`Inspect build output` 是诊断步骤，连阳性结果都不拦构建。两者都见第 9 节。
 
 ## 1. Xcode 27.2 能产出 minos=16.1 的二进制，这条不再是风险
 
@@ -35,7 +35,7 @@ src="${entry//\$(${setting_name})/$real_sdk}"
 
 626 树走 `:607-619` 的「stub-library 形态」分支：断言 `System/Library/PrivateFrameworks` 存在，不创建 `iphoneos16.0` 符号链接。该分支的判据是目录存在，与 SDK 版本无关。
 
-## 4. 补丁的锚点全在树的文件上，63 个补丁在 27.2 下与在 18.5 下表现相同
+## 4. 补丁的锚点全在树的文件上，64 个补丁在 27.2 下与在 18.5 下表现相同
 
 在干净 626 树上实测。逐个 `git apply --check --unidiff-zero`：56 个通过，7 个不通过。按 `LC_ALL=C sort` 的顺序依次 `git apply --unidiff-zero`：58 个成功，5 个不通过。两种测法差的两个是 `ios16-spi-audit-legacy-coregraphics-symbols.patch`（依赖 allowlist split 先落地）与 `ios18-xpc-registered-port-helper.patch`（依赖同族补丁先落地），顺序应用时它们成功。
 
@@ -231,7 +231,7 @@ command -v dpkg-deb
 
 第二，打包与验证尾部的 `ldid` 与 `dpkg-deb` 是否装得上、`package-webkit-device-deb.sh --verify-deb` 与 `check-ios-deployment-gates.sh --deb` 在 27.2 的 llvm-objdump 上是否工作。证明方式：一次走到 `Install packaging tools` 的运行，且 `Verify the packaged deb and its source` 步骤返回 success。这一整段在任何 626 运行上都没有到达过，与工具链无关，只是尚未被执行。
 
-列为已验证的部分：`Select Xcode` 到 `Provide the macOS SDK the additions tree names` 的步骤在 run `49403564801` 的 27.2 runner 上全部 success，其中 `Run every checker test suite before the build starts` 覆盖了全部 `scripts/test-*.py`；`check-extensionkit-exclusion.py` 的三种 `--sdk` 值实测；63 个补丁的逐条与顺序应用实测；20 个 `--needs-*` 检查器在干净 626 树上的返回值实测。
+列为已验证的部分：`Select Xcode` 到 `Provide the macOS SDK the additions tree names` 的步骤在 run `49403564801` 的 27.2 runner 上全部 success，其中 `Run every checker test suite before the build starts` 覆盖了全部 `scripts/test-*.py`；`check-extensionkit-exclusion.py` 的三种 `--sdk` 值实测；64 个补丁的逐条与顺序应用实测；20 个 `--needs-*` 检查器在干净 626 树上的返回值实测。
 
 ## 附：本文引用的实测来源
 

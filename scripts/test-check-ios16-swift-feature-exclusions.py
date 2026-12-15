@@ -1014,8 +1014,12 @@ GUARD_WEBPAGE = "#if ENABLE_SWIFTUI"
 PATCH_NAME = "ios16-swift-availability-at-16.1.patch"
 PATCH_PATH = SCRIPTS.parent / "patches" / PATCH_NAME
 PATCH_TEXT = PATCH_PATH.read_text(encoding="utf-8") if PATCH_PATH.is_file() else None
-# The two lines a case edits, spelled the way the patch writes them.
-EXCLUDED_VALUE = "+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = "
+# The scoped variable a case edits, spelled the way the patch writes it: the bare name for the
+# aggregate-line case, and the qualified assignment for the cases that read its value.
+SCOPED_NAME = "WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY"
+SCOPED_VALUE = f"{SCOPED_NAME}[sdk=iphone*]"
+EXCLUDED_FILES = ("Shared/Model/WKStageModeOrbitSimulator.swift",
+                  "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift")
 ANNOTATION = "@available(iOS 16.4, *)"
 ANNOTATED_EXTENSION = "extension WebKit.WebPageProxy"
 
@@ -1168,16 +1172,35 @@ def main() -> int:
     for dropped in ("Shared/Model/WKStageModeOrbitSimulator.swift",
                     "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift"):
         case(f"a patch that drops {dropped.rsplit('/', 1)[1]} from the exclusion fails", 1,
-             (f"leaves {dropped} out of the WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ value",),
+             (f"leaves {dropped} out of the {SCOPED_VALUE} value",),
              files=TRACKED, workflow=None,
              patch=PATCH_TEXT.replace(" " + dropped, ""))
     case("a patch that puts a name after the assignment's semicolon fails", 1,
          ("leaves UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift out of the "
-          "WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ value",),
+          f"{SCOPED_VALUE} value",),
          files=TRACKED, workflow=None,
          patch=PATCH_TEXT.replace(
              "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift; //",
              "; UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift //"))
+    # The two states the scoping exists to prevent, pinned on their own: the names on the line every
+    # platform reads, and the names on a qualified line that the aggregate no longer names.
+    unqualified_line = next(line for line in PATCH_TEXT.splitlines()
+                            if line.startswith(" WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = "))
+    appended = (unqualified_line[1:].rstrip()[:-1] + " " + " ".join(EXCLUDED_FILES) + ";")
+    case("a patch that appends both names to the unqualified list fails", 1,
+         ("also puts Shared/Model/WKStageModeOrbitSimulator.swift on the unqualified "
+          "WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ line",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace(
+             unqualified_line + "\n", "-" + unqualified_line[1:] + "\n+" + appended + "\n", 1))
+    case("a patch whose scoped line the aggregate does not reference fails", 1,
+         (f"rewrites WK_EXCLUDED_SWIFT_IN_FILE_NAMES without naming $({SCOPED_NAME})",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace(f" $({SCOPED_NAME})", "", 1))
+    case("a patch that drops the sdk=iphone* qualifier fails", 1,
+         (f"carries no `{SCOPED_NAME}[sdk=iphone*] = ` line",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace(f"{SCOPED_NAME}[sdk=iphone*] = ", f"{SCOPED_NAME} = ", 1))
     case("a patch without the reason ENABLE_SWIFTUI=0 cannot reach the simulator file fails", 1,
          ("carries no comment saying WKStageModeOrbitSimulator.swift guards on canImport(SwiftUI)",),
          files=TRACKED, workflow=None,

@@ -1733,8 +1733,15 @@ jobs:
           # patches/ios16-swift-availability-at-16.1.patch is for the three Swift files that failed
           # run 49403564801's Build step at exit 65 with eleven errors: WKStageModeOrbitSimulator
           # .swift:36:32, WKWebsiteDataStore+SwiftOverlay.swift:34,35,36 and WebPageProxy.swift:32:18
-          # and :44:18. Two of them are appended to WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ so they stop
-          # compiling, and the third gets an @available on each extension.
+          # and :44:18. Two of them go into a [sdk=iphone*]-scoped list so they stop compiling on the
+          # iPhone SDKs alone, and the third gets an @available on each extension.
+          #
+          # The scope is not decoration. The list feeds EXCLUDED_SOURCE_FILE_NAMES, which every
+          # platform in SUPPORTED_PLATFORMS reads, and two of those platforms have live uses for the
+          # files: macosx ships WKWebsiteDataStore+SwiftOverlay.swift's proxyConfigurations as the
+          # Swift spelling of a macOS 14.0 property, and xros is the only platform where
+          # WKStageModeOrbitSimulator.swift's canImport(SwiftUI) #else arm is a live implementation,
+          # because ENABLE_MODEL_PROCESS is 1 only under PLATFORM(VISION).
           #
           # Whether a ref needs it is read from the three files, never from the ref name, because
           # each is absent from some tag. WKStageModeOrbitSimulator.swift guards on canImport(SwiftUI)
@@ -1755,10 +1762,12 @@ jobs:
               ref_needs_swift_availability_at_16_1=1
             fi
           done
-          # The xcconfig arm the patch appends to exists only while the line carries the entry the
-          # patch anchors on. A ref whose WebKit.xcconfig was rewritten around that list has nothing
-          # for the hunk to land on, so the read is the same fact the hunk's context encodes.
-          if grep -qF 'GPUProcess/graphics/Model/*.swift;' \
+          # The hunk rewrites the aggregate assignment and anchors on the list below it, so a ref
+          # whose WebKit.xcconfig was rewritten around either line has nothing for the hunk to land
+          # on. Both reads are the facts the hunk's context encodes.
+          if grep -qF 'WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK));' \
+              "WebKit/Source/WebKit/Configurations/WebKit.xcconfig" 2>/dev/null && \
+              grep -qF 'GPUProcess/graphics/Model/*.swift;' \
               "WebKit/Source/WebKit/Configurations/WebKit.xcconfig" 2>/dev/null; then
             ref_has_swift_exclusion_list=1
           fi
@@ -2401,16 +2410,17 @@ jobs:
                     echo "${WEBKIT_REF} holds none of the three Swift files the 16.1 availability patch edits: $p"
                   elif grep -qF '@available(iOS 16.4, *)' \
                       "WebKit/Source/WebKit/UIProcess/WebPageProxy.swift" 2>/dev/null && \
-                      grep -qF 'Shared/Model/WKStageModeOrbitSimulator.swift' \
+                      grep -qF 'WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY[sdk=iphone*]' \
                       "WebKit/Source/WebKit/Configurations/WebKit.xcconfig" 2>/dev/null; then
-                    echo "already excludes both Swift files and annotates both extensions: $p"
+                    echo "already excludes both Swift files on the iPhone SDKs and annotates both extensions: $p"
                   elif [ "$ref_has_swift_exclusion_list" != 1 ]; then
-                    # The exclusion hunk's context is the assignment's tail, so an absent list fails
-                    # the check below with nothing said about why. The anchor is read before the
-                    # apply so that reason is the one printed: the annotation hunk alone would land,
-                    # leaving the seven exclusion errors in the build.
+                    # The exclusion hunk's context is the assignment and the list below it, so an
+                    # absent or rewritten pair fails the check below with nothing said about why.
+                    # The anchors are read before the apply so that reason is the one printed: the
+                    # annotation hunk alone would land, leaving the seven exclusion errors in the
+                    # build.
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
-                    echo "  ${WEBKIT_REF} holds Swift sources this patch annotates, but its WebKit.xcconfig carries no WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ list for the exclusion hunk to append to, so only the annotation would land"
+                    echo "  ${WEBKIT_REF} holds Swift sources this patch annotates, but its WebKit.xcconfig no longer carries the WK_EXCLUDED_SWIFT_IN_FILE_NAMES assignment and GPUProcess/graphics/Model/*.swift entry the exclusion hunk anchors on, so only the annotation would land"
                     exit 1
                   elif ! git -C WebKit apply --check --unidiff-zero "$PWD/$p" 2>/dev/null; then
                     echo "REQUIRED PATCH DOES NOT APPLY: $p"
