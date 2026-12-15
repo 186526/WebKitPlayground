@@ -73,19 +73,30 @@ The cases, all against stub drivers because this host has no swiftc at all:
   A mistyped checkout must not read as a tree that sets nothing, and a driver that is not there
   must not read as a driver that accepts everything.
 
-  `case_baseline_failure` pins CI run 49471934664. That run's probe passed no SDK, so swiftc took the
-  host target `arm64-apple-macosx27.0.0`, printed
+  `case_baseline_failure` pins CI run 49471934664. That run's probe passed neither `-sdk` nor
+  `-target`, so swiftc took the host target `arm64-apple-macosx27.0.0`, printed
   `<unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'`, and
   exited non-zero; the gate then reported all four flags as rejected on lines that named no flag. The
   case runs a driver that fails the run carrying no tree flag and succeeds on every flag, and
   requires exit 1, the cannot-decide sentence quoting the driver's own line, the baseline command, and
   no per-flag rejection: exactly one `::error::`, none of them naming a flag or the word `rejects`.
 
-  `case_sdk_in_argv` requires every recorded invocation to carry `-sdk` and the path the case passed,
-  ahead of `-typecheck` and the probe file, so the probe cannot fall back to the host target again.
+  `case_target_and_sdk_in_argv` requires every recorded invocation, baseline included, to carry
+  `-target` and its triple ahead of `-sdk`, the path and `-typecheck`, and the triple to be the iOS
+  triple whose version is read from the fixture SDK's directory name. `-sdk` alone is not a fix: the
+  driver's triple comes from `-target` and `-sdk` only moves the search path, so a probe given the
+  SDK alone still compiles for the host. That is why this case pins the triple rather than the SDK.
 
-  `case_sdk_unresolvable` runs a tree that does set flags with no `--sdk` and a `PATH` holding no
-  `xcrun`, and requires exit 1 naming the command it tried and no accusation of a flag. It overrides
+  `case_script_without_target_fails` is what would have caught round 1. It copies the shipped
+  script, deletes the `-target` option from both invocations, and runs that copy against a stub that
+  enforces the driver's rule: the run must stop with the cannot-decide error quoting the host-target
+  line, and must not name a flag.
+
+  `case_xcrun_resolves_both` drives the path a real dispatch takes, with no `--sdk` and a shadowed
+  xcrun that answers `--show-sdk-path`: the SDK and the triple must both come out of that answer.
+
+  `case_sdk_unresolvable` runs a tree that does set flags with no `--sdk` and a `PATH` whose xcrun
+  fails, and requires exit 1 naming the command it tried and no accusation of a flag. It overrides
   `PATH` rather than assuming this host lacks `xcrun`, so the case means the same thing on macOS.
 
   `case_no_assignment` runs that same `PATH` as well: a tree that sets no flag must reach SKIP without
@@ -189,10 +200,12 @@ DRIVER_UNKNOWN_ARGUMENT = (
 )
 
 # The line every CI run 49471934664 probe printed. It names no flag: the probe was compiled for the
-# host target because no SDK was passed, and the runner has no macOS 27 standard library.
+# host target because no -target was passed, and the runner has no macOS 27 standard library. The
+# stub prints it whenever -target is absent and the real rule is enforced, which is default.
 HOST_LIBRARY_MISSING = (
     "<unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'"
 )
+HOST_TARGET = "arm64-apple-macosx27.0.0"
 
 # A driver that writes its argv to $SWIFT_FLAG_PROBE_ARGV and then answers with the exit status
 # and stderr named by its own environment, one flag per line so a case can compare the groups.
@@ -215,11 +228,24 @@ if [ -n "${SWIFT_FLAG_PROBE_STDOUT:-}" ]; then
     printf '%s\\n' "${SWIFT_FLAG_PROBE_STDOUT}"
 fi
 tree_flag=0
+has_target=0
 for argument in "$@"; do
-    if [ "$argument" != "-sdk" ] && [ "$argument" != "-typecheck" ] && [ "${argument#-}" != "$argument" ]; then
+    if [ "$argument" = "-target" ]; then
+        has_target=1
+    fi
+    if [ "$argument" != "-sdk" ] && [ "$argument" != "-target" ] \
+        && [ "$argument" != "-typecheck" ] && [ "${argument#-}" != "$argument" ]; then
         tree_flag=1
     fi
 done
+# The real driver's rule, from swiftlang/swift lib/Frontend/CompilerInvocation.cpp: the triple is the
+# host's unless -target overrides it, and -sdk sets only the search path. An invocation without
+# -target therefore compiles for the host and cannot load a standard library, which is the exact
+# line CI run 49471934664 printed once per flag.
+if [ "${SWIFT_FLAG_PROBE_ENFORCE_TARGET:-}" = 1 ] && [ "$has_target" = 0 ]; then
+    printf '%s\\n' "${SWIFT_FLAG_PROBE_HOST_LINE:-}" >&2
+    exit 1
+fi
 if [ "$tree_flag" = 0 ] && [ -n "${SWIFT_FLAG_PROBE_BASELINE_STATUS:-}" ]; then
     printf '%s\\n' "${SWIFT_FLAG_PROBE_BASELINE_STDERR:-}" >&2
     exit "${SWIFT_FLAG_PROBE_BASELINE_STATUS}"
@@ -276,23 +302,45 @@ def make_stub(root: Path) -> tuple[Path, Path]:
     return driver, recorded
 
 
-def make_sdk(root: Path) -> Path:
+# The SDK version the fixture directory is named after. The script reads the -target triple out of
+# that name (iPhoneOS26.2.sdk -> arm64-apple-ios26.2), so the version is a property of the fixture
+# rather than of the script, and no case can pin a literal the script might have carried.
+SDK_VERSION = "62.4"
+SDK_TRIPLE = f"arm64-apple-ios{SDK_VERSION}"
+
+
+def make_sdk(root: Path, version: str = SDK_VERSION) -> Path:
     """Stand a directory in for an installed SDK, so no case needs xcrun or an Xcode install."""
-    sdk = root / "iPhoneOS62.4.sdk"
+    sdk = root / f"iPhoneOS{version}.sdk"
     sdk.mkdir(parents=True, exist_ok=True)
     return sdk
 
 
+# An xcrun that stands in for the runner's own: it answers --show-sdk-path with the directory named
+# by SWIFT_FLAG_PROBE_XCRUN_SDK and fails everything else, so a case can drive the fallback path
+# that resolves the SDK when --sdk is not passed, without an Xcode install.
+XCRUN_TEMPLATE = """\
+#!/usr/bin/env bash
+if [ "${1:-}" = "--sdk" ] && [ "${2:-}" = "iphoneos" ] && [ "${3:-}" = "--show-sdk-path" ]; then
+    printf '%s\\n' "${SWIFT_FLAG_PROBE_XCRUN_SDK:-}"
+    exit 0
+fi
+exit 1
+"""
+
+
 def path_in_front_of_xcrun(root: Path) -> str:
-    """A `PATH` whose first entry holds an xcrun that fails, whatever this host has installed.
+    """A `PATH` whose first entry holds an xcrun, whatever this host has installed.
 
     Removing the directory that holds the real xcrun would take `awk`, `sed` and `mktemp` with it on
     macOS, so the run would die before it reached the SDK. Shadowing the command instead keeps the
-    rest of the toolchain and makes the case mean the same thing on both hosts.
+    rest of the toolchain and makes the cases mean the same thing on both hosts. The shadow answers
+    only when SWIFT_FLAG_PROBE_XCRUN_SDK names a directory, so a run() that does not set it gets the
+    unresolvable case.
     """
-    shadow = root / "no-xcrun"
+    shadow = root / "shadowed-xcrun"
     shadow.mkdir(parents=True, exist_ok=True)
-    write_file(shadow / "xcrun", "#!/usr/bin/env bash\nexit 1\n")
+    write_file(shadow / "xcrun", XCRUN_TEMPLATE)
     make_executable(shadow / "xcrun")
     return os.pathsep.join([str(shadow), os.environ.get("PATH", "")])
 
@@ -301,6 +349,7 @@ def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
         reject: str = "", status: int = 1, stderr: str = "",
         sdk: Path | str | None = None, baseline_status: int | None = None,
         baseline_stderr: str = "", path: str | None = None,
+        enforce_target: bool = True, xcrun_sdk: Path | None = None,
         ) -> subprocess.CompletedProcess[str]:
     environment = dict(os.environ)
     environment["SWIFT_FLAG_PROBE_ARGV"] = str(recorded)
@@ -315,12 +364,24 @@ def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
     else:
         environment["SWIFT_FLAG_PROBE_BASELINE_STATUS"] = str(baseline_status)
     environment["SWIFT_FLAG_PROBE_BASELINE_STDERR"] = baseline_stderr
+    environment["SWIFT_FLAG_PROBE_HOST_LINE"] = HOST_LIBRARY_MISSING
+    # The real driver's rule is on by default: without -target it compiles for the host triple and
+    # cannot load a standard library. case_target_absent turns it off to show that the rest of the
+    # suite would have passed a gate that omitted -target.
+    if enforce_target:
+        environment["SWIFT_FLAG_PROBE_ENFORCE_TARGET"] = "1"
+    else:
+        environment.pop("SWIFT_FLAG_PROBE_ENFORCE_TARGET", None)
     if path is not None:
         environment["PATH"] = path
+    if xcrun_sdk is not None:
+        environment["SWIFT_FLAG_PROBE_XCRUN_SDK"] = str(xcrun_sdk)
+    else:
+        environment.pop("SWIFT_FLAG_PROBE_XCRUN_SDK", None)
     # The script resolves an SDK whenever the tree sets a flag, and the fixture driver answers any
     # path, so the default here is a directory beside the stub rather than the host's real SDK.
     sdk_arguments: tuple[str, ...] = ()
-    if sdk is NO_SDK:
+    if sdk == NO_SDK:
         pass
     else:
         sdk_arguments = ("--sdk", str(sdk if sdk is not None else make_sdk(recorded.parent)))
@@ -357,9 +418,23 @@ def recorded_groups(recorded: Path) -> list[list[str]]:
     return groups
 
 
+# The arguments every invocation carries, whatever the tree sets: the triple and SDK the probe is
+# compiled for, and the typecheck that names the probe. Anything else starting with `-` is a tree
+# flag. Without -target on this list the baseline would read as carrying one.
+INVOCATION_ARGUMENTS = ("-target", "-sdk", "-typecheck")
+
+
 def carries_tree_flag(group: list[str]) -> bool:
-    """Whether an invocation holds a flag the tree sets, rather than the baseline's own -sdk."""
-    return any(member.startswith("-") and member not in ("-sdk", "-typecheck") for member in group)
+    """Whether an invocation holds a flag the tree sets, rather than the baseline's own options."""
+    return any(member.startswith("-") and member not in INVOCATION_ARGUMENTS for member in group)
+
+
+def option_value(group: list[str], option: str) -> str | None:
+    """The value that follows `option` in `group`, or None when the option is absent."""
+    if option not in group:
+        return None
+    position = group.index(option) + 1
+    return group[position:position + 1] and group[position]
 
 
 def flag_groups(recorded: Path) -> list[list[str]]:
@@ -368,12 +443,12 @@ def flag_groups(recorded: Path) -> list[list[str]]:
 
 
 def flag_spelling(group: list[str]) -> list[str]:
-    """What is left of a group once -sdk, its path, -typecheck and the probe file are removed."""
+    """What is left of a group once -target, -sdk, their values, -typecheck and the probe are gone."""
     spelled: list[str] = []
     for index, member in enumerate(group):
-        if member in ("-sdk", "-typecheck") or member.endswith(".swift"):
+        if member in INVOCATION_ARGUMENTS or member.endswith(".swift"):
             continue
-        if index > 0 and group[index - 1] == "-sdk":
+        if index > 0 and group[index - 1] in ("-sdk", "-target"):
             continue
         spelled.append(member)
     return spelled
@@ -695,8 +770,15 @@ def case_baseline_failure() -> None:
     print(f"PASS {label}")
 
 
-def case_sdk_in_argv() -> None:
-    """Every invocation must name the SDK, so the probe cannot fall back to the host target."""
+def case_target_and_sdk_in_argv() -> None:
+    """Every invocation must name the triple and the SDK, so the probe cannot take the host target.
+
+    -sdk alone is not enough: the driver's triple comes from -target, so a probe given only -sdk
+    compiles for the host, fails to load a standard library, and reports the failure against a flag
+    that was never consulted. This case requires both options in every invocation, the triple to be
+    an iOS one rather than the host's, and the triple to be the fixture SDK's own version, so a
+    script that carried a literal version would fail here.
+    """
     with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
         root = Path(directory)
         worktree = make_worktree(root, COMMON_BASE_626)
@@ -706,7 +788,7 @@ def case_sdk_in_argv() -> None:
         groups = recorded_groups(recorded)
         sdk_path = str(sdk)
     combined = result.stdout + result.stderr
-    label = "every invocation carries -sdk with the path the caller passed"
+    label = "every invocation carries -target and -sdk with the values the caller passed"
     if result.returncode != 0 or "accepts every flag" not in combined:
         failures.append(f"{label}: exit {result.returncode}\n{combined}")
         return
@@ -715,14 +797,24 @@ def case_sdk_in_argv() -> None:
                         f": {groups}")
         return
     for group in groups:
-        if "-sdk" not in group:
-            failures.append(f"{label}: an invocation carries no -sdk: {group}")
+        triple = option_value(group, "-target")
+        if triple is None:
+            failures.append(f"{label}: an invocation carries no -target: {group}")
             return
-        sdk_at = group.index("-sdk")
-        if group[sdk_at + 1:sdk_at + 2] != [sdk_path]:
+        if triple != SDK_TRIPLE:
+            failures.append(f"{label}: -target is {triple!r}, not {SDK_TRIPLE!r} read from"
+                            f" {sdk_path}: {group}")
+            return
+        if "macosx" in triple or "apple-ios" not in triple:
+            failures.append(f"{label}: the triple names the host rather than an iOS target: {group}")
+            return
+        if group.index("-target") > group.index("-typecheck"):
+            failures.append(f"{label}: -target does not precede -typecheck: {group}")
+            return
+        if option_value(group, "-sdk") != sdk_path:
             failures.append(f"{label}: -sdk is not followed by {sdk_path}: {group}")
             return
-        if "-typecheck" not in group or group.index("-typecheck") < sdk_at + 2:
+        if "-typecheck" not in group or group.index("-typecheck") < group.index("-sdk") + 2:
             failures.append(f"{label}: -sdk does not precede -typecheck: {group}")
             return
         if not group[-1].endswith(".swift"):
@@ -731,6 +823,86 @@ def case_sdk_in_argv() -> None:
     if carries_tree_flag(groups[0]):
         failures.append(f"{label}: the baseline invocation carries a tree flag: {groups[0]}")
         return
+    if f"target: {SDK_TRIPLE}" not in combined:
+        failures.append(f"{label}: the printed target is not {SDK_TRIPLE}:\n{combined}")
+        return
+    print(f"PASS {label}")
+
+
+def case_script_without_target_fails() -> None:
+    """The round-1 defect, pinned: the shipped script with -target removed must fail the gate.
+
+    This is the case that would have caught the previous round. It copies the script, deletes the
+    `-target` option from both invocations, and runs that copy against the stub, which enforces the
+    driver's real rule. What remains is `swiftc -sdk <path> ... -typecheck probe`, which is what the
+    previous round shipped and what run 49471934664 executed: the driver then compiles for the host
+    triple and cannot load a standard library. The gate must stop with the cannot-decide error and
+    must not name a flag, because the flags were never consulted.
+    """
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        sdk = make_sdk(root)
+        without_target = root / "check-swift-driver-accepts-tree-flags-without-target.sh"
+        source = SCRIPT.read_text(encoding="utf-8")
+        mutated = source.replace(' -target "$target_triple"', "")
+        if mutated == source:
+            failures.append("the script no longer spells -target \"$target_triple\", so this case "
+                            "cannot remove it; update the case with the invocation")
+            return
+        write_file(without_target, mutated)
+        result = subprocess.run(
+            ["bash", str(without_target), "--worktree", str(worktree),
+             "--swiftc", str(driver), "--sdk", str(sdk)],
+            capture_output=True, text=True, check=False,
+            env={**os.environ, "SWIFT_FLAG_PROBE_ENFORCE_TARGET": "1",
+                 "SWIFT_FLAG_PROBE_HOST_LINE": HOST_LIBRARY_MISSING,
+                 "SWIFT_FLAG_PROBE_ARGV": str(recorded)},
+        )
+    combined = result.stdout + result.stderr
+    label = "the shipped script with -target removed fails on the host standard library"
+    if result.returncode != 1:
+        failures.append(f"{label}: exit {result.returncode}, expected 1\n{combined}")
+        return
+    for fragment in ("does not typecheck", HOST_TARGET, "baseline command:"):
+        if fragment not in combined:
+            failures.append(f"{label}: {fragment!r} missing from output\n{combined}")
+            return
+    for fragment in ("rejects", "FAIL:", "accepts every flag"):
+        if fragment in combined:
+            failures.append(f"{label}: {fragment!r} should not be in the output\n{combined}")
+            return
+    print(f"PASS {label}")
+
+
+def case_xcrun_resolves_both() -> None:
+    """No --sdk: xcrun answers with the fixture, and the triple comes from that directory's name.
+
+    The runner has an xcrun and no --sdk, so this is the path a real dispatch takes. The shadow
+    answers --show-sdk-path and nothing else, which is the whole surface the script uses.
+    """
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        sdk = make_sdk(root)
+        result = run(worktree, driver, recorded, sdk=NO_SDK,
+                     path=path_in_front_of_xcrun(root), xcrun_sdk=sdk)
+        groups = recorded_groups(recorded)
+    combined = result.stdout + result.stderr
+    label = "xcrun supplies the SDK and its name supplies the triple"
+    if result.returncode != 0 or "accepts every flag" not in combined:
+        failures.append(f"{label}: exit {result.returncode}\n{combined}")
+        return
+    for fragment in (f"sdk: {sdk}", f"target: {SDK_TRIPLE}"):
+        if fragment not in combined:
+            failures.append(f"{label}: {fragment!r} missing from output\n{combined}")
+            return
+    for group in groups:
+        if option_value(group, "-target") != SDK_TRIPLE or option_value(group, "-sdk") != str(sdk):
+            failures.append(f"{label}: an invocation does not carry the resolved pair: {group}")
+            return
     print(f"PASS {label}")
 
 
@@ -792,7 +964,9 @@ def main() -> int:
     case_skips_with_no_flag()
     case_unresolvable_token()
     case_baseline_failure()
-    case_sdk_in_argv()
+    case_target_and_sdk_in_argv()
+    case_script_without_target_fails()
+    case_xcrun_resolves_both()
     case_sdk_unresolvable()
     case_missing_worktree()
     case_missing_driver()

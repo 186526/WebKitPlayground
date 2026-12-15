@@ -55,21 +55,37 @@
 # the xcconfig states it conditionally: the condition decides whether a build receives
 # the flag, so a refusal here would reject a build the condition never reaches.
 #
-# The probe is compiled against the iPhoneOS SDK the build itself compiles against, named by --sdk
-# or, when that is not passed, resolved with `xcrun --sdk iphoneos --show-sdk-path`. The Swift 6.1
-# failure above arrives while the driver parses its own arguments, but a later driver gets further
-# before it gives up, and its Swift standard library is the one in the SDK it was pointed at. CI run
-# 49471934664 passed no SDK, so swiftc took the host target arm64-apple-macosx27.0.0, printed
+# The probe is compiled against the iPhoneOS SDK and target triple the build itself compiles for.
+# Both are needed and neither is a substitute for the other: in swiftlang/swift's
+# lib/Frontend/CompilerInvocation.cpp the constructor sets the triple from
+# llvm::sys::getDefaultTargetTriple() (:61), only `-target` overrides it (:1747, applied :1866), and
+# `-sdk` sets nothing but the search path (:2781, Opts.setSDKPath into SearchPathOpts). A probe
+# given `-sdk` alone therefore still compiles for the host triple, finds no standard library there,
+# and answers a question nobody asked.
+#
+# CI run 49471934664 passed neither option, so swiftc took the host target
+# arm64-apple-macosx27.0.0, printed
 #
 #   <unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'
 #
 # once per flag and exited non-zero, and this script read all four flags as rejected. No line named
-# a flag, because the probe never reached one.
+# a flag, because the probe never reached one. Passing only -sdk reproduces that run exactly, which
+# is why the triple is computed here rather than left to the driver.
+#
+# The SDK comes from --sdk or from `xcrun --sdk iphoneos --show-sdk-path`. The triple is
+# `arm64-apple-ios<version>`, and its version is read from the SDK directory name, which carries the
+# version xcodebuild compiles against: `iPhoneOS26.2.sdk` yields `arm64-apple-ios26.2`. The
+# version is read rather than written here, so a later SDK answers for itself, and taking it from
+# the SDK rather than from a flag keeps the triple on the same toolchain as the standard library
+# the driver will load. arm64 is the arch the workflow builds (`WK_BUILD_ARCH: arm64e` selects a
+# variant of the same architecture family, and swift's own triple for 64-bit device builds is
+# arm64).
 #
 # A baseline run with no tree flag therefore goes first:
-# `swiftc -sdk <path> -typecheck <probe>`. When it fails, the probe itself does not compile with
-# this driver and SDK, which is a question about the environment rather than about the tree, so the
-# script names and quotes that run and exits 1 without reporting any flag.
+# `swiftc -target <triple> -sdk <path> -typecheck <probe>`. When it fails, the probe itself does
+# not compile with this driver, SDK and triple, which is a question about the environment rather
+# than about the tree, so the script names and quotes that run, prints the exact invocation, and
+# exits 1 without reporting any flag.
 #
 # Usage:
 #   scripts/check-swift-driver-accepts-tree-flags.sh --worktree <WebKit checkout> \
@@ -79,7 +95,8 @@
 # selected Xcode installs; the argument exists so a suite can substitute a recording
 # stub, and so a caller can name a driver directly. --sdk exists for the same reason: a
 # suite passes a directory in place of an installed SDK, and a caller can pin the SDK a
-# probe should use.
+# probe should use. The triple is derived from that directory's name and takes no
+# argument of its own, so there is one source to keep correct rather than two.
 #
 # Exit status is 0 when every flag is accepted or the tree sets none, 1 when a flag is
 # rejected or the invocation cannot decide, and 2 on a usage error.
@@ -96,8 +113,12 @@ Usage: ${script_name} --worktree <WebKit checkout> [--swiftc <path>] [--sdk <pat
               prints SKIP and exits 0)
   --swiftc    the Swift driver to ask; defaults to \`xcrun -f swiftc\`
   --sdk       the SDK to compile the probe against; defaults to
-              \`xcrun --sdk iphoneos --show-sdk-path\`, which is the SDK the build uses
+              \`xcrun --sdk iphoneos --show-sdk-path\`, which is the SDK the build uses.
+              Its version half (iPhoneOS26.2.sdk) also names the -target triple, which is
+              why this one argument has to be the SDK the build really compiles against
 
+The probe is compiled with -target arm64-apple-ios<version> and -sdk <path>: -sdk only sets
+search paths, and the driver's triple comes from -target.
 Always runs the probe once with no flag first, and stops with an error naming that run
 when it does not compile, because a probe that cannot compile says nothing about a flag.
 Prints OK or FAIL per flag, naming the driver and the flag on failure.
@@ -223,11 +244,22 @@ fi
 # SDK: the SKIP paths above return before this line.
 sdk_command="xcrun --sdk iphoneos --show-sdk-path"
 if [ -z "$sdk" ]; then
+    # Empty output counts as failure: an xcrun that exits 0 and prints nothing names no SDK, and
+    # reading that as a path would blame a flag for a missing SDK.
     sdk="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)" \
         || fail "\`${sdk_command}\` named no SDK, so the SDK the build compiles against cannot be resolved and the probe cannot decide whether ${xcconfig}'s flags are accepted; pass --sdk"
+    [ -n "$sdk" ] || fail "\`${sdk_command}\` named no SDK, so the SDK the build compiles against cannot be resolved and the probe cannot decide whether ${xcconfig}'s flags are accepted; pass --sdk"
 fi
 [ -d "$sdk" ] || fail "${sdk} is not a directory, so it cannot be the SDK the probe compiles against; pass --sdk with the path \`${sdk_command}\` prints"
 sdk_name="$(basename "$sdk")"
+
+# The triple, read off the SDK directory name: iPhoneOS26.2.sdk holds the version xcodebuild
+# compiles against. -sdk alone would leave the probe on the host triple, so this is the half that
+# decides which standard library the driver loads; see the header for the source lines.
+ios_version="$(printf '%s\n' "$sdk_name" | sed -n 's/^iPhoneOS\([0-9][0-9.]*\)\.sdk$/\1/p')"
+[ -n "$ios_version" ] \
+    || fail "${sdk_name} does not name an iPhoneOS SDK version, so the target triple the probe must compile for cannot be read from \`${sdk_command}\`; pass --sdk with a directory named iPhoneOS<version>.sdk"
+target_triple="arm64-apple-ios${ios_version}"
 
 # The path names the bundle that was selected, and --version names the driver inside it;
 # both go into the failure so a reader sees which toolchain rejected which flag.
@@ -249,13 +281,14 @@ echo "tree: ${xcconfig}"
 echo "driver: ${swiftc}"
 [ -z "$driver_version" ] || echo "driver version: ${driver_version}"
 echo "sdk: ${sdk}"
+echo "target: ${target_triple}"
 
 # The probe carries no tree flag here, so a failure is the environment's answer rather than the
 # tree's: run 49471934664 read four rejected flags out of a probe that never compiled, because
 # every one of its driver lines was this same standard-library line and none named a flag.
-baseline_command="${swiftc} -sdk ${sdk} -typecheck ${probe}"
-if ! baseline_output="$("$swiftc" -sdk "$sdk" -typecheck "$probe" 2>&1)"; then
-    echo "::error::the probe ${probe} does not typecheck with ${swiftc} against the SDK ${sdk_name}, so this script cannot decide whether ${xcconfig}'s WK_SWIFT_MEMORY_SAFETY_FLAGS are accepted; no flag was tested"
+baseline_command="${swiftc} -target ${target_triple} -sdk ${sdk} -typecheck ${probe}"
+if ! baseline_output="$("$swiftc" -target "$target_triple" -sdk "$sdk" -typecheck "$probe" 2>&1)"; then
+    echo "::error::the probe ${probe} does not typecheck with ${swiftc} for ${target_triple} against the SDK ${sdk_name}, so this script cannot decide whether ${xcconfig}'s WK_SWIFT_MEMORY_SAFETY_FLAGS are accepted; no flag was tested"
     echo "baseline command: ${baseline_command}"
     if [ -n "$baseline_output" ]; then
         printf '%s\n' "$baseline_output" | sed 's/^/  | /'
@@ -268,7 +301,7 @@ fi
 rejected=()
 for group in "${groups[@]}"; do
     read -r -a arguments <<< "$group"
-    if output="$("$swiftc" -sdk "$sdk" ${arguments[@]+"${arguments[@]}"} -typecheck "$probe" 2>&1)"; then
+    if output="$("$swiftc" -target "$target_triple" -sdk "$sdk" ${arguments[@]+"${arguments[@]}"} -typecheck "$probe" 2>&1)"; then
         echo "OK: ${group}"
     else
         rejected+=("$group")

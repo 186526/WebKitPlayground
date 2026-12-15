@@ -375,15 +375,15 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   both exist; `Select Xcode` has already run, so a mismatch fails in about a second instead of costing
   the 44m32s that run 49386402332 spent in `Build` before JavaScriptCore reported the symptom.
 - `Refuse a build whose Swift driver rejects a flag the tree sets` — runs
-  `scripts/check-swift-driver-accepts-tree-flags.sh`, which reads `WK_SWIFT_MEMORY_SAFETY_FLAGS` out
-  of the fetched tree's `Configurations/CommonBase.xcconfig` and asks the selected Xcode's `swiftc`
-  to type-check a one-line Swift file once per flag against the iPhoneOS SDK `xcrun --sdk iphoneos
-  --show-sdk-path` names, or the `--sdk` a caller passes. It type-checks that file with no flag
-  first, and a failure there says the probe does not compile with this driver and SDK and names no
-  flag: run 49471934664 read four host-target standard-library lines as four rejected flags. The
-  Swift 6.1 driver in Xcode 16.4 parses no `-strict-memory-safety` and exits before any frontend
-  runs, which run 49386402332 hit after 44m32s of Build; a tree that sets no such flag, or sets it
-  only behind a condition, prints `SKIP` without resolving an SDK, and the build continues.
+  `scripts/check-swift-driver-accepts-tree-flags.sh`, which reads `WK_SWIFT_MEMORY_SAFETY_FLAGS` out of the fetched
+  tree's `Configurations/CommonBase.xcconfig` and asks the selected Xcode's `swiftc` to type-check a one-line
+  Swift file once per flag. It passes both `-sdk <path>` and `-target arm64-apple-ios<version>`, the SDK and
+  triple the build compiles for, because `-sdk` moves only the search path while `-target` sets the triple;
+  the version is read from the SDK directory name and `--sdk` overrides both. The same file is type-checked
+  once with no flag first, and a failure there says the probe does not compile for that triple and SDK and
+  names no flag, which is what run 49471934664 hit with neither option passed. Xcode 16.4's Swift 6.1 driver
+  lacks `-strict-memory-safety`, which run 49386402332 hit after 44m32s of Build; a tree that sets no flag,
+  or sets it only behind a condition, prints `SKIP` without resolving an SDK or a triple, and the build goes on.
 - `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
   over `packaging`, `pages`, `scripts` and `docs` on the checkout. The same run is the last step of
   `packaging/build-override-deb.sh`. It sits after `Fetch WebKit source`, so it costs seconds rather

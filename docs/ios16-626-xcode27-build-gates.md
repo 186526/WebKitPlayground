@@ -178,9 +178,9 @@ command -v dpkg-deb
 
 补这条缺口的步骤是 `Refuse a build whose Swift driver rejects a flag the tree sets`（`:452`，提交 `e94cfa7`），它已经合入 main，位置就在 `Fetch WebKit source` 之后、`Refuse a dispatch whose Xcode is older than the fetched tree requires`（`:428`）之后。`:468` 调 `scripts/check-swift-driver-accepts-tree-flags.sh`，该脚本读树里 `Configurations/CommonBase.xcconfig` 的 `WK_SWIFT_MEMORY_SAFETY_FLAGS`，逐个参数问选中的 `swiftc` 是否接受，树里没有这个 xcconfig 或没有这条赋值时打印 SKIP。
 
-探针编译时带 `-sdk`，取值来自 `xcrun --sdk iphoneos --show-sdk-path`，也就是 Build 步骤编译时用的那个 iPhoneOS SDK；调用方可以用 `--sdk` 换成别的路径。这个取值在 SKIP 判定之后才解析，所以没有这条赋值的树既不解析 SDK 也不问 driver。SDK 解析不出来时脚本以退出码 1 结束，报错里点名试过的命令并提示传 `--sdk`，不指责任何参数。
+探针编译时同时带 `-sdk <path>` 与 `-target arm64-apple-ios<version>`，两者缺一不可：`swiftlang/swift` 的 `lib/Frontend/CompilerInvocation.cpp` 在构造函数 `:61` 把 triple 设成 `llvm::sys::getDefaultTargetTriple()`，只有 `-target` 覆盖它（`:1747`，在 `:1866` 应用），而 `-sdk` 只落到 `setSDKPath`（`:2781`），改的是搜索路径。所以只给 `-sdk` 的探针仍按宿主 triple 编译、仍找不到标准库，回答的是一个没人问的问题。SDK 取值来自 `xcrun --sdk iphoneos --show-sdk-path` 或 `--sdk`；triple 的版本从 SDK 目录名读出（`iPhoneOS26.2.sdk` 得 `arm64-apple-ios26.2`），脚本里不写版本字面量，换一个 SDK 就换一个答案。这些取值都在 SKIP 判定之后才解析，所以没有这条赋值的树既不解析 SDK 与 triple，也不问 driver。SDK 解析不出来时脚本以退出码 1 结束，报错里点名试过的命令并提示传 `--sdk`；目录名读不出 iPhoneOS 版本时同样退出 1；两种情况都不指责任何参数。
 
-每个参数之前先跑一次不带任何树参数的基线：`swiftc -sdk <path> -typecheck <probe>`。基线失败时脚本以退出码 1 结束，报错说明探针本身在该 driver 与该 SDK 下不能通过类型检查、打出基线命令、逐行引用它的输出，既不测试任何参数也不产生逐参数的拒绝。这个分支来自 run `49471934664`：那次探针没带 SDK，`swiftc` 取宿主目标 `arm64-apple-macosx27.0.0`，每跑一个参数都打同一行 `<unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'` 并以非零退出，四个参数于是全被读成拒绝，而没有一行提到参数。
+每个参数之前先跑一次不带任何树参数的基线：`swiftc -target <triple> -sdk <path> -typecheck <probe>`。基线失败时脚本以退出码 1 结束，报错说明探针本身在该 driver、该 triple 与该 SDK 下不能通过类型检查、打出完整基线命令、逐行引用它的输出，既不测试任何参数也不产生逐参数的拒绝。这个分支来自 run `49471934664`：那次探针 `-sdk` 与 `-target` 都没带，`swiftc` 取宿主目标 `arm64-apple-macosx27.0.0`，每跑一个参数都打同一行 `<unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'` 并以非零退出，四个参数于是全被读成拒绝，而没有一行提到参数。只补 `-sdk` 会逐字复现这次运行，所以 triple 由脚本自己算出来。
 
 ### 9.2 `Inspect build output` 的两半：读链接命令行的一半证明范围很窄，`otool` 一半读产物
 
