@@ -7,6 +7,7 @@ Both directions are pinned, because a checker that only ever passes proves nothi
   a document citing a file that does not exist must FAIL and name the source line;
   the historical marker must exempt exactly the line it sits on, and no other;
   a full tools/ path must resolve while a truncated one must not;
+  a path under patches/, packaging/ or pages/ must be checked like any other prefix;
   a path written from a subdirectory's own viewpoint must resolve from there;
   and the shapes that are not citations (a line range, a glob) must not be read as paths.
 
@@ -254,6 +255,76 @@ def case_glob_shapes_are_not_citations() -> None:
              0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
 
 
+def case_widened_prefixes() -> None:
+    """patches/, packaging/ and pages/ are read like scripts/ and tools/, in both directions.
+
+    Each prefix is pinned twice: a citation of a file that is there must resolve, and a citation of
+    one that is not must fail by name. Before the prefix was added to the extractor, both shapes
+    were silent — the citation matched nothing, so a missing patch, packaging script or site file
+    was never looked at. The `present` case is what proves the silence is gone rather than merely
+    replaced by a failure: it counts the citation, which only a match does.
+    """
+    for prefix, present, absent in (
+            ("patches", "patches/ios16-demo.patch", "patches/ios16-gone.patch"),
+            ("packaging", "packaging/demo.sh", "packaging/gone.sh"),
+            ("pages", "pages/demo.json", "pages/gone.json")):
+        case(f"a citation of a missing {prefix}/ path fails",
+             {"docs/anchor.md": "# anchor\n",
+              "docs/citing.md": f"See `docs/anchor.md` and `{absent}`.\n"},
+             1, f"FAIL: docs/citing.md:1 cites {absent}, which does not exist")
+        case(f"a citation of a present {prefix}/ path resolves",
+             {"docs/anchor.md": "# anchor\n", present: "",
+              "docs/citing.md": f"See `docs/anchor.md` and `{present}`.\n"},
+             0, ("2 citation(s)", "OK: every cited path resolves (2 of 2"))
+    case("one citation under each widened prefix counts three times",
+         {"docs/anchor.md": "# anchor\n",
+          "patches/a.patch": "", "packaging/b.sh": "", "pages/c.json": "",
+          "docs/citing.md": "See `docs/anchor.md`, `patches/a.patch`, `packaging/b.sh` "
+                            "and `pages/c.json`.\n"},
+         0, ("4 citation(s)", "OK: every cited path resolves (4 of 4"))
+
+
+def case_widened_prefixes_keep_the_glob_rule() -> None:
+    """Widening the prefixes must not turn a pattern under one of them into a missing file.
+
+    `packaging/*.sh` starts its path where the wildcard sits, so no match begins at all;
+    `patches/ios16-*.patch` does start one, at `patches/ios16-`, and the trailing guard and
+    `continues_pattern` are what drop it. Read without either, that match is the truncated path
+    `patches/ios16-`, which this repository does not hold, and the run goes red.
+    """
+    for label, line in (
+            ("a star where the basename starts", "Runs `packaging/*.sh`."),
+            ("a star after a literal prefix", "Applies `patches/ios16-*.patch`."),
+            ("a character class", "Reads `pages/[a-z]*.json`.")):
+        case(f"a glob under a widened prefix ({label}) is not a citation",
+             {"docs/anchor.md": "# anchor\n",
+              "docs/citing.md": f"See `docs/anchor.md`. {line}\n"},
+             0, ("1 citation(s)", "OK: every cited path resolves (1 of 1"))
+    case("a missing path under a widened prefix beside a glob still fails",
+         {"docs/anchor.md": "# anchor\n",
+          "docs/citing.md": "Runs `patches/ios16-*.patch`, then `patches/gone.patch`.\n"},
+         1, "FAIL: docs/citing.md:1 cites patches/gone.patch, which does not exist")
+
+
+def case_widened_prefixes_keep_the_markup_rule() -> None:
+    """The `_`-emphasis rule is shared by every prefix, so it is pinned on a widened one.
+
+    `_patches/gone.patch_` must be read as the path inside the emphasis rather than as
+    `gone.patch_`, which is the same reading `case_markup_around_citation` pins for scripts/ and
+    tools/. The marker is pinned here too: a removed patch cited in a document is exactly the
+    shape it exists for, and it must exempt that line and no other.
+    """
+    case("a missing path wrapped in underscore emphasis under a widened prefix still fails",
+         {"docs/anchor.md": "# anchor\n",
+          "docs/citing.md": "See `docs/anchor.md`. See _patches/gone.patch_ here.\n"},
+         1, "FAIL: docs/citing.md:1 cites patches/gone.patch, which does not exist")
+    case("a removed patch marked historical passes with a NOTE",
+         {"docs/anchor.md": "# anchor\n",
+          "docs/citing.md": f"See `docs/anchor.md`.\nSee `patches/removed.patch`. {MARKER}\n"},
+         0, ("NOTE: docs/citing.md:2 cites patches/removed.patch [deliberately absent]",
+             "2 citation(s)", "1 marked historical"))
+
+
 def case_extensionless_eof() -> None:
     """A citation at end of file with no trailing newline has an empty tail.
 
@@ -396,6 +467,9 @@ def main() -> int:
     case_glob_after_literal_prefix()
     case_missing_path_next_to_glob()
     case_markup_around_citation()
+    case_widened_prefixes()
+    case_widened_prefixes_keep_the_glob_rule()
+    case_widened_prefixes_keep_the_markup_rule()
     case_underscore_inside_an_identifier()
     case_glob_ends_the_token()
     case_glob_shapes_are_not_citations()

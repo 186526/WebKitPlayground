@@ -472,8 +472,8 @@ if (RefPtr pageClient = webPageProxy->pageClient())
 
 四个结构性冲突 hunk 只能按树分开。建议每个补丁拆成两份，由 workflow 的两条判据各选一份：
 
-- presenter：`patches/ios16-asc-presenter-login-choice-guards.patch`（18.3.1 写法）与一份尚待新建的 626 写法副本，建议命名为 `patches/ios16-asc-presenter-login-choice-guards-626.patch`（该文件目前不存在）。
-- proxy：`patches/ios16-asc-publickeycredential-selector-guards.patch`（18.3.1 写法）与一份尚待新建的 626 写法副本，建议命名为 `patches/ios16-asc-publickeycredential-selector-guards-626.patch`（该文件目前不存在）。
+- presenter：`patches/ios16-asc-presenter-login-choice-guards.patch`（18.3.1 写法）与一份尚待新建的 626 写法副本，建议在同一目录下取名为 `ios16-asc-presenter-login-choice-guards-626.patch`（该文件目前不存在）。
+- proxy：`patches/ios16-asc-publickeycredential-selector-guards.patch`（18.3.1 写法）与一份尚待新建的 626 写法副本，建议在同一目录下取名为 `ios16-asc-publickeycredential-selector-guards-626.patch`（该文件目前不存在）。
 
 判据用被守卫文件里 `createNSString` 的出现次数即可分开两棵树：`grep -qF 'createNSString' Source/WebKit/UIProcess/WebAuthentication/Cocoa/AuthenticatorPresenterCoordinator.mm` 在 18.3.1 上计数为 0、在 626 上为 4；对 `WebAuthenticatorCoordinatorProxy.mm` 同样是 0 对 27。18.3.1 是 `operator NSString *()` 的写法，626 是 `createNSString()`，这个差异正好落在同一条被守卫语句上，因此它既是冲突来源，也是最稳的判据。
 
