@@ -37,7 +37,7 @@ src="${entry//\$(${setting_name})/$real_sdk}"
 
 ## 4. 补丁的锚点全在树的文件上，64 个补丁在 27.2 下与在 18.5 下表现相同
 
-在干净 626 树上实测。逐个 `git apply --check --unidiff-zero`：56 个通过，7 个不通过。按 `LC_ALL=C sort` 的顺序依次 `git apply --unidiff-zero`：58 个成功，5 个不通过。两种测法差的两个是 `ios16-spi-audit-legacy-coregraphics-symbols.patch`（依赖 allowlist split 先落地）与 `ios18-xpc-registered-port-helper.patch`（依赖同族补丁先落地），顺序应用时它们成功。
+在干净 626 树上实测。逐个 `git apply --check --unidiff-zero`：57 个通过，7 个不通过。按 `LC_ALL=C sort` 的顺序依次 `git apply --unidiff-zero`：59 个成功，5 个不通过。两种测法差的两个是 `ios16-spi-audit-legacy-coregraphics-symbols.patch`（依赖 allowlist split 先落地）与 `ios18-xpc-registered-port-helper.patch`（依赖同族补丁先落地），顺序应用时它们成功。
 
 按顺序不通过的五个全部是设计上的跳过：
 
