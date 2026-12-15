@@ -3355,12 +3355,12 @@ def case_version_suffix_is_derived_from_the_epoch() -> None:
                  if re.match(r"^\s*export\s+SOURCE_DATE_EPOCH\s*$", line)]
     version_block = [index for index, line in enumerate(lines)
                      if re.match(r"^# ── auto-detect version", line)]
-    for name, found in (("the version suffix assignment", suffix_at),
-                        ("the epoch_stamp helper", stamp_at),
+    for name, found in (("version suffix assignment", suffix_at),
+                        ("epoch_stamp helper", stamp_at),
                         ("`export SOURCE_DATE_EPOCH`", export_at),
-                        ("the version block banner", version_block)):
+                        ("version block banner", version_block)):
         if len(found) != 1:
-            problems.append(f"expected one {name}, found {len(found)}")
+            problems.append(f"expected exactly one {name}, found {len(found)}")
     if problems:
         failures.append(f"{label}: " + "; ".join(problems))
         return

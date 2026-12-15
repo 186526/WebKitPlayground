@@ -112,7 +112,7 @@ M64 的审计（`.tower/comms/inbox/20261125-survey-protocol-divergence-tower-su
 
 这一条包含两层要求，第二层比第一层更容易被漏掉。
 
-**第一层：同一次构建产出。** 打包脚本的必需项保证 `WebKit`、`WebCore`、`JavaScriptCore`、`WebKitLegacy` 一起进包，缺一个就 `exit 1`（`:241-246`）。要注意「同代」指同一次构建产出，不是「同版本号」：设备上曾经出现 `/var/jb` 是 `620.2.4-20261123233945` 的旧字节、而新包已经装上的组合，那时版本号一致但字节不同代。`install-webkit-override.sh` 里只有 `copy_from_source` 做内容比较（它用 `"${CMP_BIN}" -s` 比对源与目标，`CMP_BIN` 由 `find_cmp` 在 `/var/jb/usr/bin/cmp` 或 `/usr/bin/cmp` 里选），而它只被 `LIBRARY_NAMES` 里那两个 dylib 用到；五个 framework 走 `copy_framework_tree`，那是 `mkdir -p` 加 `cp -a "${path_source}/."`，无条件覆盖，不与副本比对。所以框架这一侧的字节是否真的换了，脚本不回答；脚本头「Safe to re-run」那一段说的重跑安全只对那两个 dylib 成立。`cp -a` 只做覆盖，不删除目标里源已不存在的文件，所以重建后重跑覆盖脚本前要先 `rm -rf` 覆盖目录，否则被重新打包时剔除的资源会留在副本里继续生效。
+**第一层：同一次构建产出。** 打包脚本的必需项保证 `WebKit`、`WebCore`、`JavaScriptCore`、`WebKitLegacy` 一起进包，缺一个就 `exit 1`（`required_items` 数组，遍历它的循环以 `log_error` 和 `exit 1` 收尾）。要注意「同代」指同一次构建产出，不是「同版本号」：设备上曾经出现 `/var/jb` 是 `620.2.4-20261123233945` 的旧字节、而新包已经装上的组合，那时版本号一致但字节不同代。`install-webkit-override.sh` 里只有 `copy_from_source` 做内容比较（它用 `"${CMP_BIN}" -s` 比对源与目标，`CMP_BIN` 由 `find_cmp` 在 `/var/jb/usr/bin/cmp` 或 `/usr/bin/cmp` 里选），而它只被 `LIBRARY_NAMES` 里那两个 dylib 用到；五个 framework 走 `copy_framework_tree`，那是 `mkdir -p` 加 `cp -a "${path_source}/."`，无条件覆盖，不与副本比对。所以框架这一侧的字节是否真的换了，脚本不回答；脚本头「Safe to re-run」那一段说的重跑安全只对那两个 dylib 成立。`cp -a` 只做覆盖，不删除目标里源已不存在的文件，所以重建后重跑覆盖脚本前要先 `rm -rf` 覆盖目录，否则被重新打包时剔除的资源会留在副本里继续生效。
 
 **第二层：UI 进程与每一个 helper 同时是新一代。** 这一层没有任何脚本保证，而它正是已确证崩溃的直接成因：两端不同代时，一侧的 `Encoder` 与另一侧的 `Decoder` 对同一个结构体给出不同布局，在 `initializeWebProcess` 处崩。22:39 那批的覆盖目录内容**没有归档**，不能断言它放了什么、缺了什么；能确定的只有崩溃栈顶落在系统 16.1 的 `WebKit` 里，因此**解码侧是 16.1**。编码侧无法从记录推出——那批没有 UI 进程的 `image list`，helper 的 `WebKit` 路径也没有记录（见 1.1 节）。定案要在同一次实验里对 UI 进程跑第 4 步、对 helper 跑第 3b 步。反过来说，UI 落后于 helper 同样会在另一条消息上失败。所以「装上新 deb」不等于满足这条，还要证明 UI 进程也加载了新字节——第四节第 4 步就是为这一层设的。
 
@@ -627,21 +627,21 @@ launchctl print pid/$APP 2>/dev/null | sed -n '/services = {/,/^\t}/p' \
 
 | 组 | 行号 | 内容 | 缺件时 |
 | --- | --- | --- | --- |
-| `required_items` | `:1230-1236` | `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework`、`libwebrtc.dylib` | `log_error` 后 `exit 1`（循环在 `:1274-1282`） |
-| `recommended_items` | `:1241-1251` | `libANGLE-shared.dylib`、`WebGPU.framework`、四个 `.xpc`（`WebContent`、`Networking`、`GPU`、`WebContent.CaptivePortal`），另有两个 `.xpc`（`WebContent.Crashy`、`WebContent.Development`） | `log_warn` 后继续（循环在 `:1323-1331`） |
-| `ondemand_items` | `:1253-1257` | `webpushd`、`adattributiond`、`com.apple.WebKit.WebAuthn.xpc` | `log_note` 后继续（循环在 `:1333-1341`） |
+| `required_items` | `:1233-1239` | `WebKit.framework`、`WebCore.framework`、`WebKitLegacy.framework`、`JavaScriptCore.framework`、`libwebrtc.dylib` | `log_error` 后 `exit 1`（循环在 `for item in "${required_items[@]}"`） |
+| `recommended_items` | `:1244-1254` | `libANGLE-shared.dylib`、`WebGPU.framework`、四个 `.xpc`（`WebContent`、`Networking`、`GPU`、`WebContent.CaptivePortal`），另有两个 `.xpc`（`WebContent.Crashy`、`WebContent.Development`） | `log_warn` 后继续（循环在 `for item in "${recommended_items[@]}"`） |
+| `ondemand_items` | `:1256-1260` | `webpushd`、`adattributiond`、`com.apple.WebKit.WebAuthn.xpc` | `log_note` 后继续（循环在 `for item in "${ondemand_items[@]}"`） |
 
 **注意分组：五个 framework 不在同一个列表里。** `WebKit`、`WebCore`、`WebKitLegacy`、`JavaScriptCore` 是必需项，`WebGPU` 是推荐项。所以「五个 framework 都会被打进包」这句话只在 `WebGPU.framework` 确实存在于构建产物时成立；它缺失时脚本只警告，不中止。
 
 ### 5.3 顶层 `.xpc` 被搬进 `WebKit.framework/XPCServices`
 
-`:1369-1381` 做这件事。三种情况：
+`Move top-level .xpc bundles into WebKit.framework/XPCServices` 那段 `while` 循环做这件事。三种情况：
 
-- `WebKit.framework/XPCServices/<name>` 已存在且是符号链接：删掉链接，把顶层那份移进去（`:1375-1376`）；
-- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`:1378-1379`）；
-- 该位置不存在：直接移入（`:1381`）。
+- `WebKit.framework/XPCServices/<name>` 已存在且是符号链接：删掉链接，把顶层那份移进去（`if [[ -L "${dst}" ]]` 分支）；
+- 该位置已存在实体：删掉顶层那份，保留 framework 内的（`if [[ -e "${dst}" ]]` 分支）；
+- 该位置不存在：直接移入（循环末尾的 `mv`）。
 
-`:1369` 的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 `:351` 的 `PREFIX="/var/jb"` 与 `:364` 的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
+该段落的注释只写了「Move top-level .xpc bundles into WebKit.framework/XPCServices」，没有给出理由。这里补上依据：服务必须落在 `WebKit.framework/XPCServices/` 下，因为 launchd 拉起 helper 时用的是那一层路径。设备实测的旁证在外层仓库 `build-state.md` 的「阻断三：去掉 `XPCServices/` 后 launchd 完全不启动服务」一节（原文「| WeChat `62910` | 7985 | 0 |」）：覆盖目录里删掉 `XPCServices/` 后，launchd 的路径改写仍把服务指向覆盖目录，但那里没有 `.xpc`，于是只做 lookup、从不申请 spawn（WeChat 7985 次、MobileSafari 4645 次，spawn 均为 0）；把 `XPCServices/` 放回去，GPU 立刻能走到 `Successfully spawned`。安装前缀由 rootless 分支里的 `PREFIX="/var/jb"` 与紧随三个模式分支的 `INSTALL_FRAMEWORKS_DIR="${PREFIX}/Library/Frameworks"` 决定，所以这个 deb 装完之后 framework 落在 `/var/jb/Library/Frameworks`——实际落地的是哪几个，取决于 5.2 节三张清单里各自命中了几项，不一定是五个。
 
 ### 5.4 这个 deb 装上之后能避开哪一条
 
