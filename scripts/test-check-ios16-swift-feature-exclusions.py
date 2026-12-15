@@ -1008,6 +1008,21 @@ GUARD_APIARRAY = "#if ENABLE_BACK_FORWARD_LIST_SWIFT"
 GUARD_MESSAGECHECK = "#if ENABLE_BACK_FORWARD_LIST_SWIFT || (ENABLE_IPC_TESTING_API && ENABLE_IPC_TESTING_SWIFT)"
 GUARD_WEBPAGE = "#if ENABLE_SWIFTUI"
 
+# The patch that carries the second class of failure, read from the repository rather than embedded:
+# it is part of this deliverable, so the cases have to run against the text that ships. A case
+# mutates this one to drop a name, remove the note or move the annotation.
+PATCH_NAME = "ios16-swift-availability-at-16.1.patch"
+PATCH_PATH = SCRIPTS.parent / "patches" / PATCH_NAME
+PATCH_TEXT = PATCH_PATH.read_text(encoding="utf-8") if PATCH_PATH.is_file() else None
+# The scoped variable a case edits, spelled the way the patch writes it: the bare name for the
+# aggregate-line case, and the qualified assignment for the cases that read its value.
+SCOPED_NAME = "WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY"
+SCOPED_VALUE = f"{SCOPED_NAME}[sdk=iphone*]"
+EXCLUDED_FILES = ("Shared/Model/WKStageModeOrbitSimulator.swift",
+                  "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift")
+ANNOTATION = "@available(iOS 16.4, *)"
+ANNOTATED_EXTENSION = "extension WebKit.WebPageProxy"
+
 # WebPage.swift with an `#else` arm under the outer guard: the arm compiles once ENABLE_SWIFTUI is 0,
 # so it is the code the exclusion has to drop, not code the exclusion covers. The line number is
 # derived from the mutated text so a fixture edit cannot silently retarget the case.
@@ -1078,8 +1093,13 @@ failures: list[str] = []
 
 
 def run(files: dict[str, str], workflow: str | None,
-        headers: tuple[str, ...] = (PLATFORM_ENABLE_COCOA, PLATFORM_ENABLE)) -> BuildRun:
-    """Run the checker over a tree written from `files`, and a workflow written from `workflow`."""
+        headers: tuple[str, ...] = (PLATFORM_ENABLE_COCOA, PLATFORM_ENABLE),
+        patch: str | None = PATCH_TEXT) -> BuildRun:
+    """Run the checker over a tree written from `files`, and a workflow written from `workflow`.
+
+    The repository holding patches/ is written the same way, so a case can drop or edit the patch
+    without touching the checkout this suite runs in.
+    """
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory) / "WebKit"
         for name, text in files.items():
@@ -1087,7 +1107,12 @@ def run(files: dict[str, str], workflow: str | None,
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         (root / "Source").mkdir(parents=True, exist_ok=True)
-        arguments = [sys.executable, str(SCRIPT), "--source-root", str(root / "Source")]
+        repository = Path(directory) / "repository"
+        (repository / "patches").mkdir(parents=True, exist_ok=True)
+        if patch is not None:
+            (repository / "patches" / PATCH_NAME).write_text(patch, encoding="utf-8")
+        arguments = [sys.executable, str(SCRIPT), "--source-root", str(root / "Source"),
+                     "--repository", str(repository)]
         workflow_path = Path(directory) / "build-webkit.yml"
         workflow_path.write_text(workflow if workflow is not None else WORKFLOW.format(setting=SETTING),
                                  encoding="utf-8")
@@ -1129,12 +1154,62 @@ def case_fixtures_are_the_tree_files() -> None:
 def main() -> int:
     case_fixtures_are_the_tree_files()
 
-    # The reference state: every flag present, every guard in place.
+    # The reference state: every flag present, every guard in place, and the patch wired.
     case("the 626 tree with both flags passes", 0,
          ("Result: PASS", "is guarded by #if ENABLE_SWIFTUI at line 24",
           "is guarded by #if ENABLE_BACK_FORWARD_LIST_SWIFT || "
-          "(ENABLE_IPC_TESTING_API && ENABLE_IPC_TESTING_SWIFT) at line 26"),
+          "(ENABLE_IPC_TESTING_API && ENABLE_IPC_TESTING_SWIFT) at line 26",
+          f"patches/{PATCH_NAME} excludes 2 file(s) and annotates both WebPageProxy declarations "
+          "of UIProcess/WebPageProxy.swift"),
          files=TRACKED, workflow=None)
+
+    # The second class: the patch is the only thing that keeps the three files out of the 16.1 build,
+    # because no macro governs them. Each arm of it is pinned on its own.
+    case("a missing patch fails and names the two files it excludes", 1,
+         (f"patches/{PATCH_NAME} is absent, so nothing excludes WKStageModeOrbitSimulator.swift or "
+          "WKWebsiteDataStore+SwiftOverlay.swift",),
+         files=TRACKED, workflow=None, patch=None)
+    for dropped in ("Shared/Model/WKStageModeOrbitSimulator.swift",
+                    "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift"):
+        case(f"a patch that drops {dropped.rsplit('/', 1)[1]} from the exclusion fails", 1,
+             (f"leaves {dropped} out of the {SCOPED_VALUE} value",),
+             files=TRACKED, workflow=None,
+             patch=PATCH_TEXT.replace(" " + dropped, ""))
+    case("a patch that puts a name after the assignment's semicolon fails", 1,
+         ("leaves UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift out of the "
+          f"{SCOPED_VALUE} value",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace(
+             "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift; //",
+             "; UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift //"))
+    # The two states the scoping exists to prevent, pinned on their own: the names on the line every
+    # platform reads, and the names on a qualified line that the aggregate no longer names.
+    unqualified_line = next(line for line in PATCH_TEXT.splitlines()
+                            if line.startswith(" WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = "))
+    appended = (unqualified_line[1:].rstrip()[:-1] + " " + " ".join(EXCLUDED_FILES) + ";")
+    case("a patch that appends both names to the unqualified list fails", 1,
+         ("also puts Shared/Model/WKStageModeOrbitSimulator.swift on the unqualified "
+          "WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ line",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace(
+             unqualified_line + "\n", "-" + unqualified_line[1:] + "\n+" + appended + "\n", 1))
+    case("a patch whose scoped line the aggregate does not reference fails", 1,
+         (f"rewrites WK_EXCLUDED_SWIFT_IN_FILE_NAMES without naming $({SCOPED_NAME})",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace(f" $({SCOPED_NAME})", "", 1))
+    case("a patch that drops the sdk=iphone* qualifier fails", 1,
+         (f"carries no `{SCOPED_NAME}[sdk=iphone*] = ` line",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace(f"{SCOPED_NAME}[sdk=iphone*] = ", f"{SCOPED_NAME} = ", 1))
+    case("a patch without the reason ENABLE_SWIFTUI=0 cannot reach the simulator file fails", 1,
+         ("carries no comment saying WKStageModeOrbitSimulator.swift guards on canImport(SwiftUI)",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace("canImport(SwiftUI)", "the SwiftUI module"))
+    case("a patch that annotates only one declaration fails", 1,
+         (f"puts {ANNOTATION!r} in front of 1 declaration(s) whose type path starts "
+          "WebKit.WebPageProxy",),
+         files=TRACKED, workflow=None,
+         patch=PATCH_TEXT.replace("+" + ANNOTATION + "\n", "", 1))
 
     # Direction one: the exclusion is missing while a file needs it.
     case("a workflow that omits the setting fails", 1,
@@ -1209,6 +1284,11 @@ def main() -> int:
     case("a tree with none of the three files skips both flags", 0,
          ("SKIP:", "Result: PASS (skipped)"),
          files={}, workflow=None)
+    # The skip covers the two macros only: a tree that holds none of the three files still needs the
+    # patch, because the run fetches the tree after this step runs.
+    case("a skipped tree with a missing patch still fails", 1,
+         (f"patches/{PATCH_NAME} is absent",),
+         files={}, workflow=None, patch=None)
 
     case_fixture_arg_errors()
     case_workflow_without_the_invocation()

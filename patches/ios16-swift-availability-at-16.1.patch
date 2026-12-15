@@ -1,0 +1,35 @@
+diff --git a/Source/WebKit/Configurations/WebKit.xcconfig b/Source/WebKit/Configurations/WebKit.xcconfig
+--- a/Source/WebKit/Configurations/WebKit.xcconfig
++++ b/Source/WebKit/Configurations/WebKit.xcconfig
+@@ -331,8 +331,10 @@ WK_EXCLUDED_WEBPUSHD_SANDBOX = $(WK_EXCLUDED_WEBPUSHD_SANDBOX_$(WK_RELOCATABLE_WEBPUSHD));
+ WK_EXCLUDED_WEBPUSHD_SANDBOX_NO = com.apple.WebKit.webpushd.relocatable.mac.sb
+ WK_EXCLUDED_WEBPUSHD_SANDBOX_YES = com.apple.WebKit.webpushd.mac.sb
+ 
+-WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK));
++WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK)) $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY);
+ WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift AppKitGesturesExtras.swift WKWebView+SystemTextExtraction.swift TestWebKitAPILibraryAdditions.swift GPUProcess/graphics/Model/*.swift;
++WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY = ;
++WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY[sdk=iphone*] = Shared/Model/WKStageModeOrbitSimulator.swift UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift; // 这两行只在 iphone* 上取值，也就是 iphoneos 与 iphonesimulator：16.1 部署目标只在这两个平台上，而 WKStageModeOrbitSimulator.swift 与 WKWebsiteDataStore+SwiftOverlay.swift 在 macosx 与 xros 上仍然要编译。macosx 上 WKWebsiteDataStore+SwiftOverlay.swift 提供 proxyConfigurations 这个 macOS 14.0 属性的 Swift 写法，排除掉等于删掉已发布的 API。xros 上 canImport(SwiftUI) 为真，编译的是第 27 行 #if 臂里第 39 行那个 @implementation，不是第 109 行 #else 臂里第 112 行那七个成员的空实现；这个臂第 36 行引用 UnitCurve，run C 的 build.log:165764 报的就是 'UnitCurve' is only available in iOS 17.0 or newer，排除掉等于删掉这份实现。xros 与 visionOS 都没有在本机实测过，这里按保守处理把 xros 整体留下，这一点未验证。这两个文件在 16.1 部署目标下编不过，且 ENABLE_SWIFTUI=0 管不到它们：前者整体读 canImport(SwiftUI)，后者没有任何特性宏。两个文件在 iphone* 上都没有活的调用方：WebModelPlayer.mm:386 在 #if ENABLE(GPU_PROCESS_MODEL) 里，该宏在 PlatformEnableCocoa.h:217 为 0；另一处调用方 WebKitSwift/StageMode/WKStageMode.swift:58 包在 ENABLE_MODEL_PROCESS 里，该宏在 PlatformEnableCocoa.h:580-585 只对 PLATFORM(VISION) 为 1，与上面的编译臂无关；proxyConfigurations 没有 Swift 调用方。
+ 
+ EXCLUDED_EXTENSION_SOURCE_FILE_NAMES = Shared/AuxiliaryProcessExtensions/*;
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.swift b/Source/WebKit/UIProcess/WebPageProxy.swift
+index a8f68c3..b75f238 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.swift
++++ b/Source/WebKit/UIProcess/WebPageProxy.swift
+@@ -29,6 +29,7 @@ import WebCore_Private
+ 
+ // This is safe because all conformances to the protocol are safe as long as they don't
+ // implement any of the requirements themselves.
++@available(iOS 16.4, *)
+ extension WebKit.WebPageProxy.SelectWithGestureCompletionHandler: @unsafe CxxCompletionHandler {
+     typealias Argument = WebKit.SelectWithGestureResult
+ }
+@@ -41,6 +42,7 @@ extension WebKit.WebPageProxy.RunJavaScriptInFrameCompletionHandler: CxxConsumin
+ }
+ #endif // HAVE_NEW_CODABLE
+ 
++@available(iOS 16.4, *)
+ extension WebKit.WebPageProxy {
+     #if HAVE_NEW_CODABLE
+     @MainActor

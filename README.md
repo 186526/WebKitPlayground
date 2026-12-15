@@ -467,11 +467,11 @@ is not read. A bare `:NNN` stays out of scope. Run this after an edit above a ci
 
 ## Patches
 
-`patches/` holds 63 files: 61 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 64 files: 62 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 40 patches for the runtime differences a 16.1 UI process causes. The two message-number
+`ios16-*` — 41 patches for the runtime differences a 16.1 UI process causes. The two message-number
 translation files share one row because one file serves each tree shape:
 
 | Patch | Fault it prevents |
@@ -506,6 +506,7 @@ translation files share one row because one file serves each tree shape:
 | `ios16-secure-coding-protectionspace-gate` | deletes the `PlatformHave.h:1841-1843` tail block whose `!defined(...) && PLATFORM(COCOA)` condition redefines `HAVE_WK_SECURE_CODING_NSURLPROTECTIONSPACE` for every Cocoa platform after the version clause at `:1240-1246` declines to; the clause then stands alone, and `CoreIPCNSURLProtectionSpace` stops compiling its private-SPI arm at 16.1 |
 | `ios16-spi-audit-legacy-allowlist-split` | moves six names out of the one ungated `[[legacy]]` block in `AllowedSPI-legacy.toml` into four blocks carrying `requires-os = ["iOS >= 17.00"]`; at a 16.1 deployment target the audit sees no import for any of them and stops `PhaseScriptExecution "Audit SPI use"`, which is run 49002233461's failure. The four names it recorded are `PKDisbursementPaymentRequest`, `initWithMediaEnvironment:`, and the two `UIAccessibility` inline-completion symbols; the two privacy selectors join them because the privacy gate turns off their only send sites |
 | `ios16-spi-audit-legacy-coregraphics-symbols` | moves `CGStyleCreateColorMatrix`, `CGStyleCreateGaussianBlur` and `CGPDFPageLayoutGetAreaOfInterestAtPoint` out of the two ungated `[[legacy]]` blocks into blocks carrying `requires-os = ["iOS >= 17.00"]`. Without it the two gates above stop every import and the audit reports `allowed symbol "..." is not used` at `PhaseScriptExecution "Audit SPI use"`. Its hunks are computed against the file the split patch leaves, so it sorts after it |
+| `ios16-swift-availability-at-16.1` | the three Swift files run 49403564801 stopped on that no feature macro governs: `WKStageModeOrbitSimulator.swift` is `#if canImport(SwiftUI)` so `ENABLE_SWIFTUI=0` never reaches it, and `WKWebsiteDataStore+SwiftOverlay.swift` carries no macro at all. Both go into `WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY[sdk=iphone*]`, the two lines the patch inserts after the list at `Source/WebKit/Configurations/WebKit.xcconfig:335`, which the aggregate line above it appends to the list, so the exclusion stops at the iPhone SDKs and neither has a live caller there — `WebModelPlayer.mm:386` sits under `ENABLE(GPU_PROCESS_MODEL)` and `WKStageMode.swift:58` under `ENABLE_MODEL_PROCESS`, both 0. The scope keeps `macosx`, where `proxyConfigurations` is the Swift spelling of a shipped macOS 14.0 property, and `xros`, where `canImport(SwiftUI)` is true so the arm at `:39` compiles — its `UnitCurve` reference at `:36` is what `build.log:165764` reports as iOS 17.0-only — building both files as before; no xros build was measured, so that platform was left alone as a precaution. `WebPageProxy.swift` is annotated instead of excluded, `@available(iOS 16.4, *)` on both of its `extension WebKit.WebPageProxy` blocks, because that file carries `editorState`, an internal member the same-target `WKTextSelectionController.swift` reads; excluding the file would drop it |
 | `ios16-ui-glass-effect-deployment-gate` | turns the 626 tree's unconditional `HAVE_UI_GLASS_EFFECT` into a deployment-target condition, so a 16.1 build stops compiling `WKPDFPageNumberIndicator.mm:80`'s `+[UIButtonConfiguration glassButtonConfiguration]`; the 16.1 UIKit implements `+plainButtonConfiguration` but not this one, which the SDK database dates to `"introduced": "26"` |
 | `ios16-ui-window-scene-geometry-coordinate-space-gate` | puts an `__IPHONE_OS_VERSION_MIN_REQUIRED >= 170000` clause on `HAVE_UI_WINDOW_SCENE_GEOMETRY_COORDINATE_SPACE`, so a 16.1 build takes the `#elif PLATFORM(IOS) || PLATFORM(MACCATALYST)` arm and records `CGSizeZero` instead of sending `coordinateSpace`, which neither `UIWindowSceneGeometry` nor `UIScene` implements on 16.1; it also adds a `respondsToSelector:` test in front of the `isInteractivelyResizing` read at `WKWebViewIOS.mm:1247`, which 16.1 does not implement either |
 | `ios16-uikit-scrollbar-color-spi-deployment-gate` | restores the deployment-target term upstream wrote for `HAVE_UIKIT_SCROLLBAR_COLOR_SPI` and the 626 tree dropped: the block is `b98f504bcb`'s three arms with the `260000` terms `2726e5dbb0` deleted alongside its 26.2 deployment floor, so at 16.1 all fourteen lines across the five UIKit sites compile out, including the six reads of the two indicator-colour getters that no runtime test covers; the same patch also gives the `ScrollingTreeScrollingNodeDelegateIOS.mm` sends the `respondsToSelector:` test `WKWebViewIOS.mm` already carries, inside the exception block that site already had, while `WKWebViewIOS.mm` keeps the test alone because an exception block in `-_updateScrollViewForTransaction:` would swallow unrelated failures |
@@ -558,9 +559,8 @@ proves and why a digest has to move with any edit.
 | `ios27-webgpu-unguarded-availability` | the WebGPU target inherits the same `-Werror=unguarded-availability` through `Source/WebGPU/Configurations/Base.xcconfig:24`, which includes `Configurations/CommonBase.xcconfig`, and the WGSL compile line in the 47862358528 log carries the group before the target's own flags. `Source/WebGPU/WebGPU/Texture.mm` names the same 14 `MTLPixelFormatBC*` constants in both `#if !PLATFORM(WATCHOS)` blocks, so all 28 references are unguarded on iOS; the log never reached them because ANGLE failed first. The patch inserts `OTHER_CFLAGS = $(inherited) -Wno-error=unguarded-availability;` between `SUPPORTED_PLATFORMS = ...;` and `SUPPORTS_MACCATALYST = YES;`, which lands after `WARNING_CFLAGS` on the compile line, so the group is downgraded for the WebGPU project's targets alone; WebKit's own sources keep the error. The workflow's existing `-Wno-error` in `OTHER_CFLAGS` does not cover the group: a group-specific `-Werror=` outranks a later blanket `-Wno-error`, which is why the 19 ANGLE errors occurred at all. The flag goes in `OTHER_CFLAGS` because a second `WARNING_CFLAGS` assignment in the same file would leave this file with two assignments, a shape neither tree contains and whose `$(inherited)` resolution is unverified, so line 96's flag list could silently drop. The hunk is zero-context and matches both the 626 tree and 18.3.1, where the group is never fatal and the patch changes nothing observable |
 
 The two worktree dumps, `webkit_iOS_16.3.1-worktree-20260412-004539.patch` and
-`webkit_iOS_16.4.1-worktree-20260411-143740.patch`, are snapshots of a whole working tree and match
-only their own tag. The apply loop skips them by name, which is why a build from one sets
-`apply_patch=false`.
+`webkit_iOS_16.4.1-worktree-20260411-143740.patch`, are whole-tree snapshots that match only their own
+tag. The apply loop skips both by name, which is why a build from one sets `apply_patch=false`.
 
 `dopamine-basebin/` holds five patches to Dopamine's `BaseBin`, built by
 [`basebin-build.yml`](.github/workflows/basebin-build.yml) from a `dopamine_ref` and a space-separated
@@ -731,10 +731,10 @@ Building (23):
   CoreGraphics, CoreText and IOSurface symbols a 16.1 device does not export and the three
   `PlatformHave.h` switches that have to stay off until 18.0 or 26.0, with the allowlist
   `requires` clauses the same patches add.
-- [`ios16-swift-feature-exclusions.md`](docs/ios16-swift-feature-exclusions.md) — the seven
-  availability errors run 49226264239 stopped the `Build` step on, the two feature macros that own
-  the three Swift files raising them, why `@available` cannot fix either, and how
-  `GCC_PREPROCESSOR_DEFINITIONS` reaches the Swift frontend through the platform-args `.resp`.
+- [`ios16-swift-feature-exclusions.md`](docs/ios16-swift-feature-exclusions.md) — the seven and then
+  the eleven availability errors runs 49226264239 and 49403564801 stopped the `Build` step on, the
+  two feature macros that own the first three Swift files, the one patch the other three need, and
+  how `GCC_PREPROCESSOR_DEFINITIONS` reaches the Swift frontend through the platform-args `.resp`.
 - [`ios16-626-xcode27-build-gates.md`](docs/ios16-626-xcode27-build-gates.md) — which gates can stop
   a 626 build on `Xcode_27.2`, and the three classes whose answer the toolchain changes: the pinned
   `MacOSX27.0.sdk`, the `-Werror=unguarded-availability` diagnostics, and every target after `WebKit`,
