@@ -1739,9 +1739,11 @@ jobs:
           # The scope is not decoration. The list feeds EXCLUDED_SOURCE_FILE_NAMES, which every
           # platform in SUPPORTED_PLATFORMS reads, and two of those platforms have live uses for the
           # files: macosx ships WKWebsiteDataStore+SwiftOverlay.swift's proxyConfigurations as the
-          # Swift spelling of a macOS 14.0 property, and xros is the only platform where
-          # WKStageModeOrbitSimulator.swift's canImport(SwiftUI) #else arm is a live implementation,
-          # because ENABLE_MODEL_PROCESS is 1 only under PLATFORM(VISION).
+          # Swift spelling of a macOS 14.0 property, and on xros canImport(SwiftUI) is true, so the
+          # arm under #if at :27 compiles there — @implementation at :39, which references UnitCurve
+          # at :36, the symbol build.log:165764 reports as "only available in iOS 17.0 or newer".
+          # Excluding the file on xros removes that implementation. No xros or visionOS build was
+          # measured here, so xros was left alone as a precaution and that is unverified.
           #
           # Whether a ref needs it is read from the three files, never from the ref name, because
           # each is absent from some tag. WKStageModeOrbitSimulator.swift guards on canImport(SwiftUI)

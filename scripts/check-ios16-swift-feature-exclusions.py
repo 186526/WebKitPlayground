@@ -92,10 +92,12 @@ EXCLUDED = (SWIFTUI, BACK_FORWARD)
 # The scope is what keeps the other platforms building: the value feeds EXCLUDED_SOURCE_FILE_NAMES
 # on every platform in SUPPORTED_PLATFORMS and two of those platforms have live uses for the files:
 # macosx ships the Swift spelling of the `proxyConfigurations` property in
-# WKWebsiteDataStore+SwiftOverlay.swift, and xros is where WKStageModeOrbitSimulator.swift's
-# `#else` arm is the only implementation, because ENABLE_MODEL_PROCESS is 1 only under
-# PLATFORM(VISION). Both names therefore sit behind `[sdk=iphone*]`, which is iphoneos and
-# iphonesimulator alone, in a variable of their own that leaves the original list untouched.
+# WKWebsiteDataStore+SwiftOverlay.swift, and on xros canImport(SwiftUI) is true, so the arm under
+# `#if` at :27 compiles — `@implementation` at :39, which references UnitCurve at :36, the symbol
+# build.log:165764 reports as only available in iOS 17.0 or newer. Both names therefore sit behind
+# `[sdk=iphone*]`, which is iphoneos and iphonesimulator alone, in a variable of their own that
+# leaves the original list untouched. No xros or visionOS build was measured; xros was left alone as
+# a precaution.
 PATCH = "ios16-swift-availability-at-16.1.patch"
 EXCLUDED_FILES = (
     "Shared/Model/WKStageModeOrbitSimulator.swift",
@@ -103,7 +105,7 @@ EXCLUDED_FILES = (
 )
 # The variable the patch adds, the suffix that scopes it to the iPhone SDKs, and the aggregate line
 # the patch extends so the two names reach EXCLUDED_SOURCE_FILE_NAMES. The variable is empty on every
-# other SDK, which is what leaves the shipped macOS and visionOS members alone.
+# other SDK, which is what leaves the macosx and xros builds alone.
 SCOPED = "WK_EXCLUDED_SWIFT_IN_FILE_NAMES_IPHONE_ONLY"
 SDK_SCOPE = "[sdk=iphone*]"
 AGGREGATE = "WK_EXCLUDED_SWIFT_IN_FILE_NAMES"
@@ -431,8 +433,8 @@ def patch_report(repository: Path) -> tuple[list[str], list[str]]:
             f"patches/{PATCH} carries no `{SCOPED}{SDK_SCOPE} = ` line, so the exclusion is either "
             f"absent or unqualified; unqualified it also drops WKWebsiteDataStore+SwiftOverlay.swift "
             f"on macosx, where its proxyConfigurations is the Swift spelling of a shipped macOS 14.0 "
-            f"property, and WKStageModeOrbitSimulator.swift on xros, where the #else arm of its "
-            f"canImport(SwiftUI) guard is the only implementation"
+            f"property, and WKStageModeOrbitSimulator.swift on xros, where canImport(SwiftUI) is true "
+            f"so the arm at :39 with its UnitCurve reference at :36 compiles"
         )
     else:
         value = scoped[len(scoped_prefix):].split(";")[0]
