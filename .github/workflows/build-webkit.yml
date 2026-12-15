@@ -3887,16 +3887,61 @@ jobs:
           df -h /
           du -sh WebKit/WebKitBuild 2>/dev/null || true
           ls -la WebKit/WebKitBuild/Release-iphoneos 2>/dev/null | head -40 || echo "no Release-iphoneos"
-          echo "=== link commands carrying -dyld_env"
-          found=0
-          while IFS= read -r f; do
-            if grep -q 'dyld_env' "$f"; then
-              echo "LINKFLAG: $f"
-              found=1
+          echo "=== link commands carrying -Xlinker -dyld_env"
+          build_log="$GITHUB_WORKSPACE/diagnostics/build.log"
+          # A -dyld_env value reaches the binary only through a link, and the link command line is the
+          # one place it is visible: it carries `-Xlinker -dyld_env -Xlinker <value>` and names its
+          # product after `-o`. A .LinkFileList lists object file paths and never a linker argument, so
+          # no LinkFileList can answer this. The value is printed with the product because the tree
+          # sets one of these flags itself on jsc and mya, and only the value separates that from a
+          # flag a patch put into OTHER_LDFLAGS.
+          #
+          # xcodebuild escapes a space in a path as `\ `, so the line is unescaped before it is split
+          # into fields. Splitting first would end a spaced `-o` product at its backslash, and no sed
+          # after the split could put back what the split dropped. A U+0001 sentinel stands in for the
+          # space across the split and is restored before printing.
+          dyld_env_awk='
+            BEGIN { sentinel = sprintf("%c", 1) }
+            /-Xlinker -dyld_env/ {
+              line = $0
+              gsub(/\\ /, sentinel, line)
+              count = split(line, field, /[ \t]+/)
+              product = ""; values = ""
+              for (i = 1; i < count; i++) {
+                if (field[i] == "-o") product = field[i + 1]
+                if (field[i] == "-dyld_env" && field[i + 1] == "-Xlinker" && i + 2 <= count)
+                  values = values (values == "" ? "" : " ") field[i + 2]
+              }
+              if (product == "") next
+              gsub(sentinel, " ", product)
+              gsub(sentinel, " ", values)
+              print product " <- " values
+            }'
+          # One function so the fixture below reads its expected answer out of the same awk the scan
+          # runs; a second copy of this program would drift from the one being pinned.
+          scan_dyld_env_links() {
+            awk "$dyld_env_awk" | sed 's/\\=/=/g'
+          }
+          # No scripts/test-*.py suite executes a run: block, so the escaped-space fixture lives here,
+          # where it costs one line of input and no build output.
+          fixture_line='Ld normal arm64e /usr/bin/clang -Xlinker -dyld_env -Xlinker DYLD_FRAMEWORK_PATH\=/var/jb/Library/WebKit\ Override:/var/jb/Library/Frameworks -o /Users/runner/My\ Test\ Tree/Release-iphoneos/With\ Space'
+          fixture_want='/Users/runner/My Test Tree/Release-iphoneos/With Space <- DYLD_FRAMEWORK_PATH=/var/jb/Library/WebKit Override:/var/jb/Library/Frameworks'
+          if [ "$(printf '%s\n' "$fixture_line" | scan_dyld_env_links)" != "$fixture_want" ]; then
+            echo "::error::the -dyld_env scan truncates a product or value that carries an escaped space"
+            exit 1
+          fi
+          echo "self-check: an escaped space survives the scan"
+          if [ ! -f "$build_log" ]; then
+            echo "no diagnostics/build.log to read; the link command lines were not captured"
+          elif [ ! -s "$build_log" ]; then
+            echo "diagnostics/build.log is present but empty; the build wrote nothing to it"
+          else
+            links=$(scan_dyld_env_links < "$build_log" | sort -u)
+            if [ -n "$links" ]; then
+              printf '%s\n' "$links" | sed 's/^/DYLD_ENV LINK: /'
+            else
+              echo "no Ld command line carries -Xlinker -dyld_env"
             fi
-          done < <(find WebKit/WebKitBuild/Release-iphoneos -name '*.LinkFileList' 2>/dev/null)
-          if [ "$found" = 0 ]; then
-            echo "no LinkFileList mentions dyld_env"
           fi
           echo "=== XPC services carrying an LC_DYLD_ENVIRONMENT load command"
           for b in WebKit/WebKitBuild/Release-iphoneos/*.xpc/* WebKit/WebKitBuild/Release-iphoneos/WebKit.framework/XPCServices/*.xpc/*; do
@@ -3926,10 +3971,12 @@ jobs:
           # 9.4 GiB for the archive, a 6.0 GiB shortfall. actions/cache only warns when tar
           # fails, so the step would stay green and the whole generation would be lost. After
           # this rm the same run had 30 GiB free, which is 26.3 GiB once the larger cache is
-          # counted, leaving 16.9 GiB of headroom. Nothing Inspect scans lives here: its
-          # LinkFileList search is rooted at WebKitBuild/Release-iphoneos, while every
-          # LinkFileList xcodebuild writes sits under *.build/Release-iphoneos/*.build
-          # (build.log has 68 distinct paths, all under *.build).
+          # counted, leaving 16.9 GiB of headroom. Inspect does read the build log, which sits in
+          # diagnostics/ outside WebKitBuild, so this rm removes nothing it reads. The LinkFileLists
+          # it no longer reads all live here: unescaping xcodebuild's `\ ` and de-duplicating by full
+          # absolute path gives 97 distinct paths in run 49226264239's build.log, 97 in run
+          # 49144090972's, and 93 in run 49386428831's (the Xcode_16.4 run), every one under
+          # *.build/Release-iphoneos/*.build and none directly under Release-iphoneos.
           rm -rf WebKit/WebKitBuild/*.build 2>/dev/null || true
           # Kept so the next run's log shows the headroom Save had, which is the number that
           # decides whether a larger max_size is affordable.
