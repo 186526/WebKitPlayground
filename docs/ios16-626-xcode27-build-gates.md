@@ -2,7 +2,7 @@
 
 本文回答一个问题：用 `Xcode_27.2` 构建 WebKit 626 树，工作流里哪些门禁可能拦住这次构建。基线是 commit `2c78fb2b073dfc40602c0080f4707063b543b8d0`；部署目标与架构是作业级变量，声明在 `.github/workflows/build-webkit.yml:77-78`（`WK_BUILD_DEPLOYMENT_TARGET: '16.1'` 与 `WK_BUILD_ARCH: arm64e`）。additions 树的目录名由 `.github/workflows/build-webkit.yml:21-24` 的 `additions_sdk_tree` 输入声明，本次运行取 27.0 那一棵。
 
-结论先说：63 个补丁全部锚在树的文件上，与 SDK 版本无关；20 个 `--needs-*` 检查器读的也是树文件，因此换工具链不改变它们的答案。真正随 Xcode 版本变化的只有三类：一是 additions 树钉住的 macOS SDK 名在 27.2 上不存在，二是 `-Werror=unguarded-availability` 这个警告组在 27.2 SDK 上命中的诊断变多，三是从 WebCore 编译并链接完成之后、也就是 `WebKit` target 往后的全部 target 从未在 27.2 上完整编译过。树声明的 Xcode 下界由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 在 `Build` 之前比较；只有一处构造看起来是门禁、实际永远不会触发。两者都见第 9 节。
+结论先说：63 个补丁全部锚在树的文件上，与 SDK 版本无关；20 个 `--needs-*` 检查器读的也是树文件，因此换工具链不改变它们的答案。真正随 Xcode 版本变化的只有三类：一是 additions 树钉住的 macOS SDK 名在 27.2 上不存在，二是 `-Werror=unguarded-availability` 这个警告组在 27.2 SDK 上命中的诊断变多，三是从 WebCore 编译并链接完成之后、也就是 `WebKit` target 往后的全部 target 从未在 27.2 上完整编译过。树声明的 Xcode 下界由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 在 `Build` 之前比较；`Inspect build output` 是诊断步骤，连阳性结果都不拦构建。两者都见第 9 节。
 
 ## 1. Xcode 27.2 能产出 minos=16.1 的二进制，这条不再是风险
 
@@ -155,9 +155,9 @@ command -v dpkg-deb
 
 `:3507-3532` 的 actool 探针带 `--minimum-deployment-target 18.5`（`:3529`）。这个字面量不随 `WK_BUILD_DEPLOYMENT_TARGET` 变化，在 27.2 下仍是 18.5。它 `continue-on-error: true`，所以探针失败不拦构建，只是日志里少一段读数。同样的 18.5 硬编码还出现在 Build 步骤的注释里（`:3570` 附近），那些注释描述的是 18.5 SDK 下的行为，与 27.2 的实际情况可能不符，但不参与判定。
 
-## 9. Xcode 版本下界由工作流在 `Build` 之前比较，LinkFileList 一半永远不会触发
+## 9. Xcode 版本下界由工作流在 `Build` 之前比较，`Inspect build output` 的读数不参与判定
 
-这两处的答案不同：选中的 Xcode 与树声明的下界由工作流在 `Build` 之前比较，见 9.1；下面 9.2 的 LinkFileList 一半是唯一看起来是门禁、实际不拦任何东西的构造。
+这两处的答案不同：选中的 Xcode 与树声明的下界由工作流在 `Build` 之前比较，见 9.1；9.2 的 `Inspect build output` 是诊断步骤，`continue-on-error: true` 让它连阳性结果都不拦构建。
 
 ### 9.1 选中的 Xcode 与树声明的下界由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 比较
 
@@ -176,20 +176,28 @@ command -v dpkg-deb
 
 `49386402332` 的 `build.log:24089` 显示这条参数来自 `WK_SWIFT_MEMORY_SAFETY_FLAGS=-strict-memory-safety -enable-experimental-feature Lifetimes ...`，`:23739` 显示它被拼进 `OTHER_SWIFT_FLAGS`。这个参数从 Swift 6.2 起才存在（`swiftlang/swift` 的 `release/6.2` 分支 `include/swift/Option/Options.td:1017` 定义它，`release/6.1` 的同名文件零命中），Xcode 16.4 的 Swift 6.1 driver 在解析自身参数时就退出，不产生任何诊断。同一份日志的 `:119030` 是 `** BUILD FAILED **`，`CompileC` 只到 3450 条。这个失败与可用性警告无关，与 27.2 也无关，是「缺省输入配 626 树」这个组合本身的失败。
 
-补这条缺口的步骤在 `feat/m167-refuse-a-build-whose-swift-driver-r` 分支上（提交 `e94cfa7`，步骤名 `Refuse a build whose Swift driver rejects a flag the tree sets`）。它放在 `Fetch WebKit source` 之后，读树里 `Configurations/CommonBase.xcconfig` 的 `WK_SWIFT_MEMORY_SAFETY_FLAGS`，逐个参数问选中的 `swiftc` 是否接受，树里没有这个赋值时打印 SKIP。该分支尚未合入本文所用的树，所以本文描述的 626 构建路径上仍然没有这道预检。
+补这条缺口的步骤是 `Refuse a build whose Swift driver rejects a flag the tree sets`（`:452`，提交 `e94cfa7`），它已经合入 main，位置就在 `Fetch WebKit source` 之后、`Refuse a dispatch whose Xcode is older than the fetched tree requires`（`:428`）之后。`:468` 调 `scripts/check-swift-driver-accepts-tree-flags.sh`，该脚本读树里 `Configurations/CommonBase.xcconfig` 的 `WK_SWIFT_MEMORY_SAFETY_FLAGS`，逐个参数问选中的 `swiftc` 是否接受，树里没有这个 xcconfig 或没有这条赋值时打印 SKIP。
 
-### 9.2 `Inspect build output` 的 LinkFileList 一半永远匹配不到
+### 9.2 `Inspect build output` 的两半：读链接命令行的一半证明范围很窄，`otool` 一半读产物
 
-`:3840-3866` 的 `Inspect build output` 是 `if: always()` 加 `continue-on-error: true`，它的任何失败都不拦构建。它有两半：一半找 `.LinkFileList` 里的 `dyld_env`，一半用 `otool -l` 找 `LC_DYLD_ENVIRONMENT`。第一半不可能命中，两个独立原因：
+`:3882-3954` 的 `Inspect build output` 是 `if: always()`（`:3883`）加 `continue-on-error: true`（`:3884`），它的任何失败都不拦构建。它有两半：一半读 `diagnostics/build.log` 里的链接命令行，另一半用 `otool -l` 找 `LC_DYLD_ENVIRONMENT`。
 
-- 根目录错。`:3855` 的 `find WebKit/WebKitBuild/Release-iphoneos -name '*.LinkFileList'` 在 `Release-iphoneos` 下找，而 xcodebuild 写出的 `.LinkFileList` 全部在 `*.build/Release-iphoneos/*.build` 下。`49226264239` 的 `build.log` 里有 97 条互不相同的绝对 `.LinkFileList` 路径，全部落在 `*.build/` 下，直接落在 `Release-iphoneos` 下的为 0 条；`49144090972` 同样是 97 条，`49386428831` 是 93 条，后两份也全部在 `*.build/` 下。计数规则：xcodebuild 把路径里的空格转义成 `\ `（例如 `ANGLE\ (dynamic).build`），必须先还原转义再按完整绝对路径去重；在 `\ ` 处截断的模式会漏掉 17 / 17 / 14 条含空格的路径，得出 80 / 80 / 79。所以 `:3857` 的 `no LinkFileList mentions dyld_env` 是这一半唯一的输出。
+读链接命令行的那一半是现在的形态。`:3890` 先打标题 `=== link commands carrying -Xlinker -dyld_env`，`:3891` 把 `$GITHUB_WORKSPACE/diagnostics/build.log` 赋给 `build_log`。`:3903-3919` 是一段 awk：逐行匹配 `-Xlinker -dyld_env`，把 `-o` 后面的 token 当产物、把 `-dyld_env -Xlinker` 后面的 token 当取值，打印成 `DYLD_ENV LINK: <product> <- <value>`（`:3941`）。xcodebuild 把路径里的空格转义成 `\ `，所以 `:3907` 先把转义换成一个 U+0001 哨兵再分词，`:3916-3917` 再换回空格，带空格的产物或取值不会在反斜杠处截断。`:3927-3932` 是这一半的自检：它把一条同时带空格产物和空格取值的固定行喂给同一个函数（`:3922-3924`），对不上就以 `::error::` 退出 1；`scripts/` 下没有任何套件执行 `run:` 块，所以这段自检是这种块唯一的自动化测试。
+
+`:3934-3945` 读 `$build_log`，四种情形各有一句输出：文件不存在打 `no diagnostics/build.log to read; the link command lines were not captured`（`:3935`），存在但为零字节打 `diagnostics/build.log is present but empty; the build wrote nothing to it`（`:3937`），有内容但没有匹配行打 `no Ld command line carries -Xlinker -dyld_env`（`:3943`），有匹配行则每条一行 `DYLD_ENV LINK: …`。
+
+它证明的范围很窄，与 README.md 的 `Inspect build output` 那条（`README.md:796-815`）一致：它证明的是哪些产物的链接命令行上带着这个 flag、带的是什么取值。它不证明这个 flag 到达了任何 `.xpc`：在打出 `.xpc` 链接之前就停下的运行，日志里没有那条命令行。它也不证明运行期效果，那只有 `otool -l` 那一半读回的产物能说明。取值必须随产物一起打印，因为树自己在 `jsc` 和 `mya` 上设了这个 flag（`DYLD_FRAMEWORK_PATH=@executable_path/../../../..`），只看产物分不出它和补丁放进 `OTHER_LDFLAGS` 的那个。
+
+`otool` 那一半没变（`:3946-3953`）。它扫 `Release-iphoneos` 下的 `.xpc` 二进制，命中就打 `DYLD_ENV FOUND` 并跟三行加载命令；这段与换掉 LinkFileList 之前的同一段逐字节相同。run `47389090388`（18.3.1，success）打印 13 次。这 13 条不是缺陷：`docs/dopamine-basebin-webkit-override.md:340` 写明五个 WebKit `.xpc` 的 `LC_DYLD_ENVIRONMENT` 里有一条 library 路径，来自 `patches/ios18-public-sdk-xpc-main.patch` 的 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES`，是链接期常量，按设计存在。
+
+第一半原来的形态是错的，已经删掉。`8e7f387`（`Read the link command lines instead of LinkFileLists in Inspect build output`）把它换成了上面的读日志形态，该提交是 main 的祖先，所以这一步里不再有 `find`，也不再读任何 `.LinkFileList`，`no LinkFileList mentions dyld_env` 这条字符串在整个工作流里已经不存在，`.LinkFileList` 这个词只留在两处注释里（`:3894-3895` 说明它答不了这个问题，`:3975` 说明这些文件住在 `*.build` 下）。删掉的原因有两条，彼此独立：
+
+- 根目录错。旧形态的 `find WebKit/WebKitBuild/Release-iphoneos -name '*.LinkFileList'` 在 `Release-iphoneos` 下找，而 xcodebuild 写出的 `.LinkFileList` 全部在 `*.build/Release-iphoneos/*.build` 下。`49226264239` 的 `build.log` 里有 97 条互不相同的绝对路径，全部落在 `*.build/` 下，直接落在 `Release-iphoneos` 下的为 0 条；`49144090972` 同样是 97 条，`49386428831` 是 93 条，后两份也全部在 `*.build/` 下。计数规则：xcodebuild 把路径里的空格转义成 `\ `（例如 `ANGLE\ (dynamic).build`），必须先还原转义再按完整绝对路径去重；在 `\ ` 处截断的模式会漏掉 17 / 17 / 14 条含空格的路径，得出 80 / 80 / 79。
 - 文件类型错。`.LinkFileList` 装的是目标文件路径，不是链接器参数，即便根目录正确也不会出现 `dyld_env` 这个词。
 
-仓库自己在 `:3886-3890` 的 `Prune build intermediates` 注释里写了第一条：`its LinkFileList search is rooted at WebKitBuild/Release-iphoneos, while every LinkFileList xcodebuild writes sits under *.build/Release-iphoneos/*.build (build.log has 68 distinct paths, all under *.build)`。这段注释的结论成立，但它引的 68 条是旧日志的读数，与 `49226264239` 的 97 条不符，属于单独的陈旧数字缺陷。
+`Prune build intermediates`（`:3956`）的注释在 `:3965-3979` 记下了这次替换。它先说明 `Inspect` 读的日志在 `diagnostics/` 下、不在 `WebKitBuild` 里，所以这一步的 `rm -rf` 删不掉它读的东西；接着写明 `The LinkFileLists it no longer reads` 都住在这里，并按还原转义、按完整绝对路径去重的口径给出三个读数：`49226264239` 的 `build.log` 有 97 条，`49144090972` 有 97 条，`49386428831`（`Xcode_16.4` 那次）有 93 条，全部在 `*.build/Release-iphoneos/*.build` 下，没有一条直接落在 `Release-iphoneos` 下。注释里给出的就是这三个读数。
 
-起作用的是 `otool` 那一半（`:3859-3866`）。它扫 `Release-iphoneos` 下的 `.xpc` 二进制，命中就打 `DYLD_ENV FOUND` 并跟三行加载命令。run `47389090388`（18.3.1，success）打印 13 次。这 13 条不是缺陷：`docs/dopamine-basebin-webkit-override.md:340` 写明五个 WebKit `.xpc` 的 `LC_DYLD_ENVIRONMENT` 里有一条 library 路径，来自 `patches/ios18-public-sdk-xpc-main.patch` 的 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES`，是链接期常量，按设计存在。
-
-所以这一步是诊断用的，不参与判定，它的失败分支在 626 树上永远不会触发。它不构成 27.2 的风险，也不构成任何工具链的风险。
+所以这一步不构成 27.2 的风险，也不构成任何工具链的风险。它读的是 `diagnostics/build.log` 和产物本身，两者都与 Xcode 版本无关；`continue-on-error: true` 意味着它连阳性结果都不拦构建，只留下可读的读数。
 
 ## 10. 剩下的门禁按「读什么」分类，只有一类受工具链影响
 
@@ -213,7 +221,7 @@ command -v dpkg-deb
 | `Assert iOS 16.1 deployment gates` | `:3776-3785` | 读构建产物的 minos 与架构 | 未验证 |
 | 打包与验证尾部 | `:3904-4057` | llvm-objdump 的选项兼容性 | 未验证，见第 7 节 |
 
-另一个构造不随工具链变化、也不构成风险，因为它永远不会触发：`Inspect build output` 的 LinkFileList 一半匹配不到，见第 9.2 节。选中的 Xcode 与树声明的下界已由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 在 Build 之前比较，见第 9.1 节。
+另一个构造不随工具链变化、也不构成风险，因为它不参与判定：`Inspect build output` 的两半都是诊断，`continue-on-error: true` 让它们连阳性结果都不拦构建。它读的 `diagnostics/build.log` 与产物本身和 Xcode 版本无关，见第 9.2 节。选中的 Xcode 与树声明的下界已由 `Refuse a dispatch whose Xcode is older than the fetched tree requires` 在 Build 之前比较，见第 9.1 节。
 
 ## 11. 尚未证实的门禁，以及各自的证明方式
 
