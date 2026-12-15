@@ -467,11 +467,11 @@ is not read. A bare `:NNN` stays out of scope. Run this after an edit above a ci
 
 ## Patches
 
-`patches/` holds 63 files: 61 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 64 files: 62 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 40 patches for the runtime differences a 16.1 UI process causes. The two message-number
+`ios16-*` — 41 patches for the runtime differences a 16.1 UI process causes. The two message-number
 translation files share one row because one file serves each tree shape:
 
 | Patch | Fault it prevents |
@@ -515,6 +515,7 @@ translation files share one row because one file serves each tree shape:
 | `ios16-webcore-unguarded-availability-downgrade` | appends `-Wno-error=unguarded-availability` to `Source/WebCore/Configurations/Base.xcconfig:90`, the same downgrade the two `ios27-*` patches make for ANGLE and WebGPU; 626 hands the group to every target as an error through `Configurations/CommonBase.xcconfig:119`, while 18.3.1 sets no such group at `:62` and logs 2839 diagnostics across 114 file:line sites with no error; the eight sites this patch is written for (`CoreMLSoftLink.h:32`/`:33`, `PassKitSoftLink.h:81`, `AVFoundationSPI.h:257`, `CDMInstanceFairPlayStreamingAVFObjC.mm:1637`, `GradientRendererCG.cpp:693`, `IOSurface.mm:620`, `VideoMediaSampleRenderer.mm:59`) all fire inside WebCore-target compilations at 18.3.1 and those WebCore instances are covered by the WebCore flag list; `PassKitSoftLink.h:81` also fires under `WebKit`, `WebKitPlatform` and `TestIPC`, and `AVFoundationSPI.h:257` under `PAL` and `WebKit`, and those non-WebCore instances are not covered because each target sets its own `WARNING_CFLAGS`; on 626 target `PAL` reports none of these diagnostics; the four soft-link headers wrap their declarations in `#if !__has_feature(modules)` and every PAL unit carries `-fmodules`, but a local clang drops `-fmodules` when `-fno-cxx-modules` appears on the same command line (626 PAL carries both), so the counts are recorded here without a confirmed cause |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
 | `ios16-xpc-service-bundle-identifier` | drops the `.Service` suffix from the three service bundle identifiers, without which launchd never selects the service the UI process asks for |
+| `ios16-swift-availability-at-16.1` | the three Swift files run 49403564801 stopped on that no feature macro governs: `WKStageModeOrbitSimulator.swift` is `#if canImport(SwiftUI)` so `ENABLE_SWIFTUI=0` never reaches it, and `WKWebsiteDataStore+SwiftOverlay.swift` carries no macro at all. Both are appended to `WK_EXCLUDED_SWIFT_IN_FILE_NAMES_` in `Source/WebKit/Configurations/WebKit.xcconfig:335` (path-qualified, inside the assignment) since neither has a live caller at 16.1 — `WebModelPlayer.mm:386` sits under `ENABLE(GPU_PROCESS_MODEL)` and `WKStageMode.swift:58` under `ENABLE_MODEL_PROCESS`, both 0; `WebPageProxy.swift` is annotated instead of excluded, `@available(iOS 16.4, *)` on both of its `extension WebKit.WebPageProxy` blocks, because `editorState` is public API on the configurations where `HAVE_APPKIT_GESTURES_SUPPORT` is on |
 
 `ios18-public-sdk-*` — 17 patches for building an 18.3 or 626 tree against the public SDK at deployment
 target 16.1:
@@ -558,9 +559,8 @@ proves and why a digest has to move with any edit.
 | `ios27-webgpu-unguarded-availability` | the WebGPU target inherits the same `-Werror=unguarded-availability` through `Source/WebGPU/Configurations/Base.xcconfig:24`, which includes `Configurations/CommonBase.xcconfig`, and the WGSL compile line in the 47862358528 log carries the group before the target's own flags. `Source/WebGPU/WebGPU/Texture.mm` names the same 14 `MTLPixelFormatBC*` constants in both `#if !PLATFORM(WATCHOS)` blocks, so all 28 references are unguarded on iOS; the log never reached them because ANGLE failed first. The patch inserts `OTHER_CFLAGS = $(inherited) -Wno-error=unguarded-availability;` between `SUPPORTED_PLATFORMS = ...;` and `SUPPORTS_MACCATALYST = YES;`, which lands after `WARNING_CFLAGS` on the compile line, so the group is downgraded for the WebGPU project's targets alone; WebKit's own sources keep the error. The workflow's existing `-Wno-error` in `OTHER_CFLAGS` does not cover the group: a group-specific `-Werror=` outranks a later blanket `-Wno-error`, which is why the 19 ANGLE errors occurred at all. The flag goes in `OTHER_CFLAGS` because a second `WARNING_CFLAGS` assignment in the same file would leave this file with two assignments, a shape neither tree contains and whose `$(inherited)` resolution is unverified, so line 96's flag list could silently drop. The hunk is zero-context and matches both the 626 tree and 18.3.1, where the group is never fatal and the patch changes nothing observable |
 
 The two worktree dumps, `webkit_iOS_16.3.1-worktree-20260412-004539.patch` and
-`webkit_iOS_16.4.1-worktree-20260411-143740.patch`, are snapshots of a whole working tree and match
-only their own tag. The apply loop skips them by name, which is why a build from one sets
-`apply_patch=false`.
+`webkit_iOS_16.4.1-worktree-20260411-143740.patch`, are whole-tree snapshots that match only their own
+tag. The apply loop skips both by name, which is why a build from one sets `apply_patch=false`.
 
 `dopamine-basebin/` holds five patches to Dopamine's `BaseBin`, built by
 [`basebin-build.yml`](.github/workflows/basebin-build.yml) from a `dopamine_ref` and a space-separated
@@ -731,10 +731,10 @@ Building (23):
   CoreGraphics, CoreText and IOSurface symbols a 16.1 device does not export and the three
   `PlatformHave.h` switches that have to stay off until 18.0 or 26.0, with the allowlist
   `requires` clauses the same patches add.
-- [`ios16-swift-feature-exclusions.md`](docs/ios16-swift-feature-exclusions.md) — the seven
-  availability errors run 49226264239 stopped the `Build` step on, the two feature macros that own
-  the three Swift files raising them, why `@available` cannot fix either, and how
-  `GCC_PREPROCESSOR_DEFINITIONS` reaches the Swift frontend through the platform-args `.resp`.
+- [`ios16-swift-feature-exclusions.md`](docs/ios16-swift-feature-exclusions.md) — the seven and then
+  the eleven availability errors runs 49226264239 and 49403564801 stopped the `Build` step on, the
+  two feature macros that own the first three Swift files, the one patch the other three need, and
+  how `GCC_PREPROCESSOR_DEFINITIONS` reaches the Swift frontend through the platform-args `.resp`.
 - [`ios16-626-xcode27-build-gates.md`](docs/ios16-626-xcode27-build-gates.md) — which gates can stop
   a 626 build on `Xcode_27.2`, and the three classes whose answer the toolchain changes: the pinned
   `MacOSX27.0.sdk`, the `-Werror=unguarded-availability` diagnostics, and every target after `WebKit`,

@@ -869,6 +869,8 @@ jobs:
           ref_needs_imageio_hdr_gate=0
           ref_needs_avaudioapplication_gate=0
           ref_needs_passkit_deferred_payments_gate=0
+          ref_needs_swift_availability_at_16_1=0
+          ref_has_swift_exclusion_list=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
           # patches/ios16-ipc-message-number-translation.patch exists in one place only.
           ref_needs_message_name_translation="${REF_NEEDS_MESSAGE_NAME_TRANSLATION:-0}"
@@ -1728,6 +1730,38 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-swift-availability-at-16.1.patch is for the three Swift files that failed
+          # run 49403564801's Build step at exit 65 with eleven errors: WKStageModeOrbitSimulator
+          # .swift:36:32, WKWebsiteDataStore+SwiftOverlay.swift:34,35,36 and WebPageProxy.swift:32:18
+          # and :44:18. Two of them are appended to WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ so they stop
+          # compiling, and the third gets an @available on each extension.
+          #
+          # Whether a ref needs it is read from the three files, never from the ref name, because
+          # each is absent from some tag. WKStageModeOrbitSimulator.swift guards on canImport(SwiftUI)
+          # at :27 rather than on ENABLE(SWIFTUI), so a ref whose file still holds that guard is the
+          # shape the patch was written for whatever its tag says. The two 18.3.1 trees measured for
+          # this workflow carry none of the three files, so they answer 0 and skip the patch.
+          #
+          # A tree that holds the simulator file but no WebPageProxy.swift arrives at the same
+          # answer, because the patch is one file: both of its hunks have to apply or neither can,
+          # and the apply loop reports the one that did not. That is the shape this git history has
+          # whenever the two files arrive in different commits, and it is a stale patch rather than a
+          # skip, which is why the flag is raised on the presence of either file.
+          for swift_source in \
+              WebKit/Source/WebKit/Shared/Model/WKStageModeOrbitSimulator.swift \
+              WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift \
+              WebKit/Source/WebKit/UIProcess/WebPageProxy.swift; do
+            if [ -f "$swift_source" ]; then
+              ref_needs_swift_availability_at_16_1=1
+            fi
+          done
+          # The xcconfig arm the patch appends to exists only while the line carries the entry the
+          # patch anchors on. A ref whose WebKit.xcconfig was rewritten around that list has nothing
+          # for the hunk to land on, so the read is the same fact the hunk's context encodes.
+          if grep -qF 'GPUProcess/graphics/Model/*.swift;' \
+              "WebKit/Source/WebKit/Configurations/WebKit.xcconfig" 2>/dev/null; then
+            ref_has_swift_exclusion_list=1
+          fi
           # patches/ios16-ipc-message-number-translation.patch is keyed by the job environment, and
           # the full explanation of that gate lives with the decision in the step above. Here the
           # value is only consumed: the loop has to stop when the patch stops applying to a ref the
@@ -1747,6 +1781,8 @@ jobs:
           echo "the XPC bootstrap compat patch is required in ${WEBKIT_REF}: ${ref_needs_xpc_bootstrap_compat}"
           echo "unguarded ExtensionKit termination watchdog in ${WEBKIT_REF}: ${ref_needs_extensionkit_termination_guard}"
           echo "the PlatformHave deployment-target gate patch is required in ${WEBKIT_REF}: ${ref_needs_platform_have_deployment_gates}"
+          echo "the Swift 16.1 availability patch is required in ${WEBKIT_REF}: ${ref_needs_swift_availability_at_16_1}"
+          echo "WebKit.xcconfig carries the Swift exclusion list the patch appends to in ${WEBKIT_REF}: ${ref_has_swift_exclusion_list}"
           echo "bare AVFoundation soft-link declarations in ${WEBKIT_REF}: ${ref_needs_avfoundation_softlink_availability}"
           echo "unguarded iOS 17 CoreMedia tag declarations below a 17.0 deployment target in ${WEBKIT_REF}: ${ref_needs_cmtag_decode_gates}"
           echo "the public Vector::data patch is required in ${WEBKIT_REF}: ${ref_needs_vector_data_gates}"
@@ -2346,6 +2382,39 @@ jobs:
                     exit 1
                   else
                     echo "${WEBKIT_REF} does not take the message number translation: $(git -C WebKit apply --check --unidiff-zero "$PWD/$p" 2>&1 | head -1)"
+                  fi
+                  ;;
+                ios16-swift-availability-at-16.1.patch)
+                  # Two skip shapes are correct and one is not, and only the tree can tell them
+                  # apart. A ref that holds none of the three files has no Swift availability
+                  # problem to solve: the 18.3.1 tree measured for this workflow carries none of
+                  # them and no WK_EXCLUDED_SWIFT_IN_FILE_NAMES key either, which is why the
+                  # refusal below tests presence first rather than the hunk's anchor. A ref that
+                  # holds the files through a backport of this same patch already excludes both and
+                  # annotates both extensions, which the two greps below read from the tree, so that
+                  # state takes the second arm instead of the generic refusal.
+                  #
+                  # What must not pass silently is a ref that holds the files in their original
+                  # shape: its Build step fails with the eleven errors run 49403564801 recorded, so
+                  # the patch stopping applying there is stale rather than inapplicable.
+                  if [ "$ref_needs_swift_availability_at_16_1" != 1 ]; then
+                    echo "${WEBKIT_REF} holds none of the three Swift files the 16.1 availability patch edits: $p"
+                  elif grep -qF '@available(iOS 16.4, *)' \
+                      "WebKit/Source/WebKit/UIProcess/WebPageProxy.swift" 2>/dev/null && \
+                      grep -qF 'Shared/Model/WKStageModeOrbitSimulator.swift' \
+                      "WebKit/Source/WebKit/Configurations/WebKit.xcconfig" 2>/dev/null; then
+                    echo "already excludes both Swift files and annotates both extensions: $p"
+                  elif [ "$ref_has_swift_exclusion_list" != 1 ]; then
+                    # The exclusion hunk's context is the assignment's tail, so an absent list fails
+                    # the check below with nothing said about why. The anchor is read before the
+                    # apply so that reason is the one printed: the annotation hunk alone would land,
+                    # leaving the seven exclusion errors in the build.
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    echo "  ${WEBKIT_REF} holds Swift sources this patch annotates, but its WebKit.xcconfig carries no WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ list for the exclusion hunk to append to, so only the annotation would land"
+                    exit 1
+                  elif ! git -C WebKit apply --check --unidiff-zero "$PWD/$p" 2>/dev/null; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
                   fi
                   ;;
                 *)

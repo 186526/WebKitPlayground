@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Require the three Swift sources that cannot compile at iOS 16.1 to be switched off.
+"""Require the Swift sources that cannot compile at iOS 16.1 to be switched off.
 
 The device deb is built with IPHONEOS_DEPLOYMENT_TARGET=16.1 against the SDK the job selects.
-Three Swift files in the WebKit target reference types that the SDK annotates above that target, and
-Swift evaluates such an annotation against the deployment target, so each reference is a hard error:
+Swift files in the WebKit target reference types that the SDK annotates above that target, and
+Swift evaluates such an annotation against the deployment target, so each reference is a hard error.
+Run 49226264239 recorded seven of them in three files that a build setting can switch off:
 
   Source/WebKit/Shared/API/APIArray.swift:28:15, :31:35, :37:20
       'API.Object'/'API.VectorRefPtrAPIObject'/'API.RefPtrAPIObject' is only available in iOS 16.4.0
@@ -14,8 +15,13 @@ Swift evaluates such an annotation against the deployment target, so each refere
 
 (build.log of run 49226264239, step "Build", exit 65.)
 
-Each file already carries a feature guard of its own, so the exclusion is a build setting rather than
-a patch: the Build step passes
+Run 49403564801 recorded eleven more in three further files that no build setting reaches:
+WKStageModeOrbitSimulator.swift guards on `#if canImport(SwiftUI)`, so zeroing ENABLE_SWIFTUI leaves
+it compiling, and WKWebsiteDataStore+SwiftOverlay.swift and WebPageProxy.swift carry no feature macro
+at all. Those three are the patch this script reads; the paragraphs below describe the setting.
+
+Each file of the first class already carries a feature guard of its own, so the exclusion is a build
+setting rather than a patch: the Build step passes
 
     GCC_PREPROCESSOR_DEFINITIONS='$(inherited) ENABLE_SWIFTUI=0 ENABLE_BACK_FORWARD_LIST_SWIFT=0'
 
@@ -26,7 +32,7 @@ comes out truthy. A macro that is 0 is simply absent from that file, so `#if ENA
 false in Swift. The C++ side reads the same -D through `ENABLE(F)` in Source/WTF/wtf/PlatformEnable.h,
 so both languages see one switch.
 
-This script checks both directions, on the files and on the workflow:
+This script checks all four, on the files, on the workflow and on the patch:
 
   * the workflow's Tools/Scripts/build-webkit --ios-device invocation still passes both macros as 0,
     still passes $(inherited), and still drops neither one;
@@ -38,13 +44,21 @@ This script checks both directions, on the files and on the workflow:
     arms that compile once the macro is 0, so a presence-only test would bless exactly the state
     the setting exists to prevent;
   * with --platform-enable, each macro is still defined only behind `#if !defined(MACRO)`, which is
-    what lets a -D on the command line override the header's default at all.
+    what lets a -D on the command line override the header's default at all;
+  * the patch that carries the second class is still wired: patches/ios16-swift-availability-at-16.1
+    .patch appends both excludable files to WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ inside the assignment,
+    annotates both WebPageProxy declarations in WebPageProxy.swift, and records why the two macros
+    cannot reach WKStageModeOrbitSimulator.swift.
 
-A tree that holds none of the three files (the 16.x tags) needs neither flag, so it prints SKIP and
-answers 0. A tree that holds some of them is judged on the ones it holds.
+A tree that holds none of the three files the setting switches off (the 16.x tags) needs neither
+flag, so it prints SKIP and answers 0. A tree that holds some of them is judged on the ones it
+holds. The patch is read as text, so it runs against a checkout of this repository rather than
+against the tree it edits, and it is judged even when the tree skips: the run fetches that tree
+afterwards, so a skip does not mean the patch is unused.
 
 Usage:
   scripts/check-ios16-swift-feature-exclusions.py \\
+    --repository . \\
     --workflow .github/workflows/build-webkit.yml \\
     --source-root WebKit/Source \\
     --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \\
@@ -66,6 +80,21 @@ SETTING = "GCC_PREPROCESSOR_DEFINITIONS"
 SWIFTUI = "ENABLE_SWIFTUI"
 BACK_FORWARD = "ENABLE_BACK_FORWARD_LIST_SWIFT"
 EXCLUDED = (SWIFTUI, BACK_FORWARD)
+
+# The one patch that carries the second class of failure. Run 49403564801 recorded eleven errors in
+# three further Swift files, and none of the two macros above governs them: WKStageModeOrbitSimulator
+# .swift guards on `#if canImport(SwiftUI)` rather than on `ENABLE(SWIFTUI)`, so zeroing the macro
+# leaves the file compiling, and the other two files carry no feature macro at all. That patch
+# therefore appends the two excludable files to the target's own exclusion list and annotates the two
+# extensions in the third, which has to keep compiling for the configurations where its members are
+# live.
+PATCH = "ios16-swift-availability-at-16.1.patch"
+EXCLUDED_FILES = (
+    "Shared/Model/WKStageModeOrbitSimulator.swift",
+    "UIProcess/API/Cocoa/WKWebsiteDataStore+SwiftOverlay.swift",
+)
+ANNOTATED = "UIProcess/WebPageProxy.swift"
+ANNOTATION = "@available(iOS 16.4, *)"
 
 # The API each file needs above the shipped deployment target, so a failure names the diagnostic
 # rather than only the file.
@@ -346,6 +375,84 @@ def invocation(workflow: Path) -> tuple[list[str], list[str]]:
     return failures, [f"{workflow}:{start} passes {SETTING}={value}"]
 
 
+def patch_report(repository: Path) -> tuple[list[str], list[str]]:
+    """Return (failures, notes) for the one patch that carries the second class of failure.
+
+    The patch is read as text rather than applied, because this repository does not hold the tree it
+    edits: the 626 checkout is fetched at run time. What the text has to show is that both channels
+    are still wired — the two excludable files appended to the target's own exclusion list inside the
+    assignment that ends in a semicolon, and the annotation in front of each of the two extensions —
+    so a patch edited to drop one of them fails here in a second instead of after a 90-minute build.
+    """
+    path = repository / "patches" / PATCH
+    if not path.is_file():
+        return (
+            [f"patches/{PATCH} is absent, so nothing excludes WKStageModeOrbitSimulator.swift or "
+             f"WKWebsiteDataStore+SwiftOverlay.swift from the 16.1 build; the two macros "
+             f"{SWIFTUI}=0 and {BACK_FORWARD}=0 do not govern either file, and run 49403564801's "
+             f"Build step failed on their eleven references"],
+            [],
+        )
+    text = path.read_text(encoding="utf-8")
+    failures: list[str] = []
+    # A comment recording WHY the two macros cannot reach these files, so a later reader does not
+    # re-derive the answer from the guard styles. `canImport(SwiftUI)` is the fact that makes
+    # ENABLE_SWIFTUI=0 the wrong lever, so its absence is the finding rather than a missing word.
+    if "canImport(SwiftUI)" not in text:
+        failures.append(
+            f"patches/{PATCH} carries no comment saying WKStageModeOrbitSimulator.swift guards on "
+            f"canImport(SwiftUI) rather than on ENABLE(SWIFTUI), which is the reason {SWIFTUI}=0 "
+            f"cannot switch the file off"
+        )
+    # The exclusion has to sit inside the assignment. A line whose names follow an earlier semicolon
+    # are not part of the value, which is the failure a grep for the file name alone would bless.
+    assignment = next(
+        (line for line in text.splitlines()
+         if line.startswith("+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = ")),
+        None,
+    )
+    if assignment is None:
+        failures.append(
+            f"patches/{PATCH} does not rewrite the WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ assignment, so "
+            f"the two files keep compiling at 16.1"
+        )
+    else:
+        value = assignment[len("+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = "):]
+        value = value.split(";")[0] + ";"
+        for name in EXCLUDED_FILES:
+            if name not in value:
+                failures.append(
+                    f"patches/{PATCH} leaves {name} out of the WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ "
+                    f"value, so that file keeps compiling at 16.1 and its availability errors stop "
+                    f"the Build step"
+                )
+    # Every declaration whose type path starts `WebKit.WebPageProxy` needs its own annotation:
+    # Swift evaluates the type's availability at each enclosing declaration, and both sites raised
+    # the run's error — the nested `SelectWithGestureCompletionHandler` extension names the parent
+    # type in its path, and the diagnostic's column points into that path. The extension lines
+    # themselves are context in the diff, so the pairing is what decides: a `+@available` line whose
+    # next line is not such an extension annotates something else, and an extension that no
+    # `+@available` line precedes keeps raising its error.
+    hunk = [line for line in text.splitlines()
+            if line[:1] in (" ", "+", "-") and not line.startswith(("+++", "---"))]
+    annotations = 0
+    for index, line in enumerate(hunk[:-1]):
+        if not line.startswith("+") or line[1:].strip() != ANNOTATION:
+            continue
+        if hunk[index + 1][1:].lstrip().startswith("extension WebKit.WebPageProxy"):
+            annotations += 1
+    if annotations != 2:
+        failures.append(
+            f"patches/{PATCH} puts {ANNOTATION!r} in front of {annotations} declaration(s) whose "
+            f"type path starts WebKit.WebPageProxy in {ANNOTATED}, so the site this count misses "
+            f"still raises 'WebPageProxy is only available in iOS 16.4.0 or newer'"
+        )
+    return failures, [
+        f"patches/{PATCH} excludes {len(EXCLUDED_FILES)} file(s) and annotates both WebPageProxy "
+        f"declarations of {ANNOTATED}"
+    ]
+
+
 def default_report(path: Path, macro: str) -> tuple[list[str], list[str]] | None:
     """Return (failures, notes) that `macro` is still defined behind `#if !defined(macro)`.
 
@@ -381,10 +488,13 @@ def default_report(path: Path, macro: str) -> tuple[list[str], list[str]] | None
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Require the three Swift sources that need API above iOS 16.1 to be switched off by "
-            f"{SETTING} on the Tools/Scripts/build-webkit --ios-device invocation."
+            "Require the Swift sources that need API above iOS 16.1 to be switched off by "
+            f"{SETTING} or by {PATCH} on the Tools/Scripts/build-webkit --ios-device invocation."
         )
     )
+    parser.add_argument("--repository", type=Path, default=Path("."),
+                        help="the checkout holding patches/, read as text because the tree the "
+                             "patch edits is fetched at run time")
     parser.add_argument("--workflow", required=True, type=Path,
                         help="the workflow that invokes Tools/Scripts/build-webkit")
     parser.add_argument("--source-root", required=True, type=Path,
@@ -393,6 +503,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="a PlatformEnable header, to check the macro still yields to a -D")
     args = parser.parse_args(argv)
 
+    if not args.repository.is_dir():
+        print(f"FAIL: {args.repository} does not exist, so patches/{PATCH} cannot be read",
+              file=sys.stderr)
+        return 1
     if not args.workflow.is_file():
         print(f"FAIL: {args.workflow} does not exist", file=sys.stderr)
         return 1
@@ -401,16 +515,29 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 1
 
+    # The patch stands on its own: the files it excludes may be absent from this tree while it is
+    # still the only thing that keeps them out of the build.
+    patch_failures, patch_notes = patch_report(args.repository)
+
     present = [(entry, args.source_root.parent / entry.path) for entry in TRACKED]
     present = [(entry, path) for entry, path in present if path.is_file()]
     missing = [entry.path for entry in TRACKED if entry not in [entry for entry, _ in present]]
     if not present:
         print(f"SKIP: {args.source_root} holds none of the {len(TRACKED)} Swift files this setting "
               f"excludes, so this ref needs neither {SWIFTUI}=0 nor {BACK_FORWARD}=0")
+        if patch_failures:
+            for failure in patch_failures:
+                print(f"FAIL: {failure}", file=sys.stderr)
+            print(f"\nResult: FAIL ({len(patch_failures)} finding(s))", file=sys.stderr)
+            return 1
+        for note in patch_notes:
+            print(f"   {note}")
         print("\nResult: PASS (skipped)")
         return 0
 
-    failures, notes = invocation(args.workflow)
+    invocation_failures, notes = invocation(args.workflow)
+    failures = patch_failures + invocation_failures
+    notes.extend(patch_notes)
     for entry, path in present:
         file_failures, file_notes = guard_report(path, entry.macro)
         failures.extend(file_failures)
@@ -445,8 +572,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FAIL: {failure}", file=sys.stderr)
         print(f"\nResult: FAIL ({len(failures)} finding(s))", file=sys.stderr)
         return 1
-    print(f"OK: the build step zeroes {SWIFTUI} and {BACK_FORWARD}, and every file it has to "
-          f"exclude still carries the guard that reads them")
+    print(f"OK: the build step zeroes {SWIFTUI} and {BACK_FORWARD}, every file it has to "
+          f"exclude still carries the guard that reads them, and patches/{PATCH} excludes the two "
+          f"files no macro reaches and annotates the third")
     print("\nResult: PASS")
     return 0
 
