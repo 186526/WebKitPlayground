@@ -55,16 +55,31 @@
 # the xcconfig states it conditionally: the condition decides whether a build receives
 # the flag, so a refusal here would reject a build the condition never reaches.
 #
-# No SDK is passed to swiftc. The driver parses these arguments before it resolves an
-# SDK or a module, which is why the failure above arrived as a driver error rather than
-# as a compile error, so a plain file is enough to observe the answer.
+# The probe is compiled against the iPhoneOS SDK the build itself compiles against, named by --sdk
+# or, when that is not passed, resolved with `xcrun --sdk iphoneos --show-sdk-path`. The Swift 6.1
+# failure above arrives while the driver parses its own arguments, but a later driver gets further
+# before it gives up, and its Swift standard library is the one in the SDK it was pointed at. CI run
+# 49471934664 passed no SDK, so swiftc took the host target arm64-apple-macosx27.0.0, printed
+#
+#   <unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'
+#
+# once per flag and exited non-zero, and this script read all four flags as rejected. No line named
+# a flag, because the probe never reached one.
+#
+# A baseline run with no tree flag therefore goes first:
+# `swiftc -sdk <path> -typecheck <probe>`. When it fails, the probe itself does not compile with
+# this driver and SDK, which is a question about the environment rather than about the tree, so the
+# script names and quotes that run and exits 1 without reporting any flag.
 #
 # Usage:
-#   scripts/check-swift-driver-accepts-tree-flags.sh --worktree <WebKit checkout> [--swiftc <path>]
+#   scripts/check-swift-driver-accepts-tree-flags.sh --worktree <WebKit checkout> \
+#       [--swiftc <path>] [--sdk <path>]
 #
 # --swiftc defaults to the swiftc that `xcrun -f swiftc` resolves, which is the one the
 # selected Xcode installs; the argument exists so a suite can substitute a recording
-# stub, and so a caller can name a driver directly.
+# stub, and so a caller can name a driver directly. --sdk exists for the same reason: a
+# suite passes a directory in place of an installed SDK, and a caller can pin the SDK a
+# probe should use.
 #
 # Exit status is 0 when every flag is accepted or the tree sets none, 1 when a flag is
 # rejected or the invocation cannot decide, and 2 on a usage error.
@@ -74,13 +89,17 @@ script_name="$(basename "$0")"
 
 usage() {
     cat <<EOF
-Usage: ${script_name} --worktree <WebKit checkout> [--swiftc <path>]
+Usage: ${script_name} --worktree <WebKit checkout> [--swiftc <path>] [--sdk <path>]
 
   --worktree  the fetched WebKit tree whose Configurations/CommonBase.xcconfig
               names the flags (a tree without that file, or without the assignment,
               prints SKIP and exits 0)
   --swiftc    the Swift driver to ask; defaults to \`xcrun -f swiftc\`
+  --sdk       the SDK to compile the probe against; defaults to
+              \`xcrun --sdk iphoneos --show-sdk-path\`, which is the SDK the build uses
 
+Always runs the probe once with no flag first, and stops with an error naming that run
+when it does not compile, because a probe that cannot compile says nothing about a flag.
 Prints OK or FAIL per flag, naming the driver and the flag on failure.
 EOF
 }
@@ -92,6 +111,7 @@ fail() {
 
 worktree=""
 swiftc=""
+sdk=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -101,6 +121,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --swiftc)
             swiftc="${2:?missing value for --swiftc}"
+            shift 2
+            ;;
+        --sdk)
+            sdk="${2:?missing value for --sdk}"
             shift 2
             ;;
         -h|--help)
@@ -195,6 +219,16 @@ if [ -z "$swiftc" ]; then
 fi
 [ -x "$swiftc" ] || fail "${swiftc} is not executable, so the Swift driver cannot be asked"
 
+# Resolved here rather than beside --swiftc, so a tree that sets no flag needs neither xcrun nor an
+# SDK: the SKIP paths above return before this line.
+sdk_command="xcrun --sdk iphoneos --show-sdk-path"
+if [ -z "$sdk" ]; then
+    sdk="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)" \
+        || fail "\`${sdk_command}\` named no SDK, so the SDK the build compiles against cannot be resolved and the probe cannot decide whether ${xcconfig}'s flags are accepted; pass --sdk"
+fi
+[ -d "$sdk" ] || fail "${sdk} is not a directory, so it cannot be the SDK the probe compiles against; pass --sdk with the path \`${sdk_command}\` prints"
+sdk_name="$(basename "$sdk")"
+
 # The path names the bundle that was selected, and --version names the driver inside it;
 # both go into the failure so a reader sees which toolchain rejected which flag.
 bundle="$(printf '%s\n' "$swiftc" | sed -n 's|.*/\([^/]*\.app\)/.*|\1|p' | head -1)"
@@ -214,11 +248,27 @@ printf 'let flagProbe = 1\n' > "$probe"
 echo "tree: ${xcconfig}"
 echo "driver: ${swiftc}"
 [ -z "$driver_version" ] || echo "driver version: ${driver_version}"
+echo "sdk: ${sdk}"
+
+# The probe carries no tree flag here, so a failure is the environment's answer rather than the
+# tree's: run 49471934664 read four rejected flags out of a probe that never compiled, because
+# every one of its driver lines was this same standard-library line and none named a flag.
+baseline_command="${swiftc} -sdk ${sdk} -typecheck ${probe}"
+if ! baseline_output="$("$swiftc" -sdk "$sdk" -typecheck "$probe" 2>&1)"; then
+    echo "::error::the probe ${probe} does not typecheck with ${swiftc} against the SDK ${sdk_name}, so this script cannot decide whether ${xcconfig}'s WK_SWIFT_MEMORY_SAFETY_FLAGS are accepted; no flag was tested"
+    echo "baseline command: ${baseline_command}"
+    if [ -n "$baseline_output" ]; then
+        printf '%s\n' "$baseline_output" | sed 's/^/  | /'
+    else
+        echo "  | (the driver printed nothing and exited non-zero)"
+    fi
+    exit 1
+fi
 
 rejected=()
 for group in "${groups[@]}"; do
     read -r -a arguments <<< "$group"
-    if output="$("$swiftc" ${arguments[@]+"${arguments[@]}"} -typecheck "$probe" 2>&1)"; then
+    if output="$("$swiftc" -sdk "$sdk" ${arguments[@]+"${arguments[@]}"} -typecheck "$probe" 2>&1)"; then
         echo "OK: ${group}"
     else
         rejected+=("$group")

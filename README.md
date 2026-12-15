@@ -377,13 +377,13 @@ Gates worth knowing before changing a patch, in the order a run meets them:
 - `Refuse a build whose Swift driver rejects a flag the tree sets` — runs
   `scripts/check-swift-driver-accepts-tree-flags.sh`, which reads `WK_SWIFT_MEMORY_SAFETY_FLAGS` out
   of the fetched tree's `Configurations/CommonBase.xcconfig` and asks the selected Xcode's `swiftc`
-  to type-check a one-line Swift file once per flag. The 626 tree sets `-strict-memory-safety` and
-  three `-enable-experimental-feature` arguments there; the Swift 6.1 driver in Xcode 16.4 parses no
-  `-strict-memory-safety` and exits before any frontend runs, which is what run 49386402332 hit
-  after 44m32s of Build with the default `xcode` input. A tree that sets no such flag, or sets it
-  only behind a condition, prints `SKIP` and the build continues. The step sits immediately after
-  `Fetch WebKit source`, the first point where the tree and the selected toolchain both exist, so a
-  mismatch fails in about a minute.
+  to type-check a one-line Swift file once per flag against the iPhoneOS SDK `xcrun --sdk iphoneos
+  --show-sdk-path` names, or the `--sdk` a caller passes. It type-checks that file with no flag
+  first, and a failure there says the probe does not compile with this driver and SDK and names no
+  flag: run 49471934664 read four host-target standard-library lines as four rejected flags. The
+  Swift 6.1 driver in Xcode 16.4 parses no `-strict-memory-safety` and exits before any frontend
+  runs, which run 49386402332 hit after 44m32s of Build; a tree that sets no such flag, or sets it
+  only behind a condition, prints `SKIP` without resolving an SDK, and the build continues.
 - `Refuse a package that names a private address or a credential` — runs `packaging/scan-secrets.py`
   over `packaging`, `pages`, `scripts` and `docs` on the checkout. The same run is the last step of
   `packaging/build-override-deb.sh`. It sits after `Fetch WebKit source`, so it costs seconds rather

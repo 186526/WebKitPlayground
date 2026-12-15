@@ -73,6 +73,24 @@ The cases, all against stub drivers because this host has no swiftc at all:
   A mistyped checkout must not read as a tree that sets nothing, and a driver that is not there
   must not read as a driver that accepts everything.
 
+  `case_baseline_failure` pins CI run 49471934664. That run's probe passed no SDK, so swiftc took the
+  host target `arm64-apple-macosx27.0.0`, printed
+  `<unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'`, and
+  exited non-zero; the gate then reported all four flags as rejected on lines that named no flag. The
+  case runs a driver that fails the run carrying no tree flag and succeeds on every flag, and
+  requires exit 1, the cannot-decide sentence quoting the driver's own line, the baseline command, and
+  no per-flag rejection: exactly one `::error::`, none of them naming a flag or the word `rejects`.
+
+  `case_sdk_in_argv` requires every recorded invocation to carry `-sdk` and the path the case passed,
+  ahead of `-typecheck` and the probe file, so the probe cannot fall back to the host target again.
+
+  `case_sdk_unresolvable` runs a tree that does set flags with no `--sdk` and a `PATH` holding no
+  `xcrun`, and requires exit 1 naming the command it tried and no accusation of a flag. It overrides
+  `PATH` rather than assuming this host lacks `xcrun`, so the case means the same thing on macOS.
+
+  `case_no_assignment` runs that same `PATH` as well: a tree that sets no flag must reach SKIP without
+  resolving an SDK, or a tag older than the setting would fail wherever xcrun is absent.
+
 Usage: python3 scripts/test-check-swift-driver-accepts-tree-flags.py
 """
 from __future__ import annotations
@@ -170,8 +188,18 @@ DRIVER_UNKNOWN_ARGUMENT = (
     "error: Driver threw unknown argument: '-strict-memory-safety' without emitting errors."
 )
 
+# The line every CI run 49471934664 probe printed. It names no flag: the probe was compiled for the
+# host target because no SDK was passed, and the runner has no macOS 27 standard library.
+HOST_LIBRARY_MISSING = (
+    "<unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.0.0'"
+)
+
 # A driver that writes its argv to $SWIFT_FLAG_PROBE_ARGV and then answers with the exit status
 # and stderr named by its own environment, one flag per line so a case can compare the groups.
+#
+# An invocation carrying no tree flag is the baseline. SWIFT_FLAG_PROBE_BASELINE_STATUS makes the
+# stub refuse that run alone, which is how a case reproduces a driver that cannot compile the probe
+# at all: -sdk and -typecheck belong to every invocation, so a bare argument list is the baseline.
 STUB_TEMPLATE = """\
 #!/usr/bin/env bash
 set -uo pipefail
@@ -185,6 +213,16 @@ if [ -n "${SWIFT_FLAG_PROBE_ARGV:-}" ]; then
 fi
 if [ -n "${SWIFT_FLAG_PROBE_STDOUT:-}" ]; then
     printf '%s\\n' "${SWIFT_FLAG_PROBE_STDOUT}"
+fi
+tree_flag=0
+for argument in "$@"; do
+    if [ "$argument" != "-sdk" ] && [ "$argument" != "-typecheck" ] && [ "${argument#-}" != "$argument" ]; then
+        tree_flag=1
+    fi
+done
+if [ "$tree_flag" = 0 ] && [ -n "${SWIFT_FLAG_PROBE_BASELINE_STATUS:-}" ]; then
+    printf '%s\\n' "${SWIFT_FLAG_PROBE_BASELINE_STDERR:-}" >&2
+    exit "${SWIFT_FLAG_PROBE_BASELINE_STATUS}"
 fi
 # A rejected flag is matched on its own spelling and on the argument after
 # -enable-experimental-feature, so a stub can refuse `-enable-experimental-feature Lifetimes` as a
@@ -200,6 +238,10 @@ for argument in "$@"; do
 done
 exit 0
 """
+
+# A sentinel for a case that wants the script to resolve the SDK itself, which is how
+# case_sdk_unresolvable reaches the xcrun fallback.
+NO_SDK = "no --sdk"
 
 failures: list[str] = []
 
@@ -234,8 +276,32 @@ def make_stub(root: Path) -> tuple[Path, Path]:
     return driver, recorded
 
 
+def make_sdk(root: Path) -> Path:
+    """Stand a directory in for an installed SDK, so no case needs xcrun or an Xcode install."""
+    sdk = root / "iPhoneOS62.4.sdk"
+    sdk.mkdir(parents=True, exist_ok=True)
+    return sdk
+
+
+def path_in_front_of_xcrun(root: Path) -> str:
+    """A `PATH` whose first entry holds an xcrun that fails, whatever this host has installed.
+
+    Removing the directory that holds the real xcrun would take `awk`, `sed` and `mktemp` with it on
+    macOS, so the run would die before it reached the SDK. Shadowing the command instead keeps the
+    rest of the toolchain and makes the case mean the same thing on both hosts.
+    """
+    shadow = root / "no-xcrun"
+    shadow.mkdir(parents=True, exist_ok=True)
+    write_file(shadow / "xcrun", "#!/usr/bin/env bash\nexit 1\n")
+    make_executable(shadow / "xcrun")
+    return os.pathsep.join([str(shadow), os.environ.get("PATH", "")])
+
+
 def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
-        reject: str = "", status: int = 1, stderr: str = "") -> subprocess.CompletedProcess[str]:
+        reject: str = "", status: int = 1, stderr: str = "",
+        sdk: Path | str | None = None, baseline_status: int | None = None,
+        baseline_stderr: str = "", path: str | None = None,
+        ) -> subprocess.CompletedProcess[str]:
     environment = dict(os.environ)
     environment["SWIFT_FLAG_PROBE_ARGV"] = str(recorded)
     environment["SWIFT_FLAG_PROBE_REJECT"] = reject
@@ -244,6 +310,20 @@ def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
     # driver's one-line diagnostic is written by the caller through a file instead when it holds
     # more than one line.
     environment["SWIFT_FLAG_PROBE_STDERR"] = stderr
+    if baseline_status is None:
+        environment.pop("SWIFT_FLAG_PROBE_BASELINE_STATUS", None)
+    else:
+        environment["SWIFT_FLAG_PROBE_BASELINE_STATUS"] = str(baseline_status)
+    environment["SWIFT_FLAG_PROBE_BASELINE_STDERR"] = baseline_stderr
+    if path is not None:
+        environment["PATH"] = path
+    # The script resolves an SDK whenever the tree sets a flag, and the fixture driver answers any
+    # path, so the default here is a directory beside the stub rather than the host's real SDK.
+    sdk_arguments: tuple[str, ...] = ()
+    if sdk is NO_SDK:
+        pass
+    else:
+        sdk_arguments = ("--sdk", str(sdk if sdk is not None else make_sdk(recorded.parent)))
     return subprocess.run(
         [
             "bash",
@@ -252,6 +332,7 @@ def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
             str(worktree),
             "--swiftc",
             str(driver),
+            *sdk_arguments,
             *extra,
         ],
         capture_output=True,
@@ -262,6 +343,7 @@ def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
 
 
 def recorded_groups(recorded: Path) -> list[list[str]]:
+    """Every invocation the driver received, the baseline one first."""
     if not recorded.exists():
         return []
     groups: list[list[str]] = []
@@ -273,6 +355,28 @@ def recorded_groups(recorded: Path) -> list[list[str]]:
         else:
             current.append(line)
     return groups
+
+
+def carries_tree_flag(group: list[str]) -> bool:
+    """Whether an invocation holds a flag the tree sets, rather than the baseline's own -sdk."""
+    return any(member.startswith("-") and member not in ("-sdk", "-typecheck") for member in group)
+
+
+def flag_groups(recorded: Path) -> list[list[str]]:
+    """The per-flag invocations, dropping the baseline run, which carries no tree flag."""
+    return [group for group in recorded_groups(recorded) if carries_tree_flag(group)]
+
+
+def flag_spelling(group: list[str]) -> list[str]:
+    """What is left of a group once -sdk, its path, -typecheck and the probe file are removed."""
+    spelled: list[str] = []
+    for index, member in enumerate(group):
+        if member in ("-sdk", "-typecheck") or member.endswith(".swift"):
+            continue
+        if index > 0 and group[index - 1] == "-sdk":
+            continue
+        spelled.append(member)
+    return spelled
 
 
 def check(label: str, result: subprocess.CompletedProcess[str], expected_status: int,
@@ -299,18 +403,13 @@ def case_stub_records_argv() -> None:
         worktree = make_worktree(root, COMMON_BASE_626)
         driver, recorded = make_stub(root)
         result = run(worktree, driver, recorded)
-        groups = recorded_groups(recorded)
+        groups = flag_groups(recorded)
         driver_path = str(driver)
     combined = result.stdout + result.stderr
     if result.returncode != 0 or driver_path not in combined:
         failures.append(f"the accepting driver did not run: exit {result.returncode}\n{combined}")
         return
-    # The probe path and -typecheck sit after each group, so they are dropped before comparing:
-    # what is under test is the flag spelling, one invocation per flag.
-    counted = [
-        [member for member in group if member != "-typecheck" and not member.endswith(".swift")]
-        for group in groups
-    ]
+    counted = [flag_spelling(group) for group in groups]
     wanted = [
         ["-strict-memory-safety"],
         ["-enable-experimental-feature", "Lifetimes"],
@@ -389,16 +488,13 @@ def case_continuation_lines() -> None:
         worktree = make_worktree(root, COMMON_BASE_CONTINUED)
         driver, recorded = make_stub(root)
         result = run(worktree, driver, recorded)
-        groups = recorded_groups(recorded)
+        groups = flag_groups(recorded)
     combined = result.stdout + result.stderr
     label = "an assignment split by backslash continuation tests every flag"
     if result.returncode != 0 or "accepts every flag" not in combined:
         failures.append(f"{label}: exit {result.returncode}\n{combined}")
         return
-    counted = [
-        [member for member in group if member != "-typecheck" and not member.endswith(".swift")]
-        for group in groups
-    ]
+    counted = [flag_spelling(group) for group in groups]
     wanted = [
         ["-strict-memory-safety"],
         ["-enable-experimental-feature", "Lifetimes"],
@@ -467,18 +563,23 @@ def case_183_tree_skips() -> None:
 
 
 def case_no_assignment() -> None:
+    """A tree that sets no flag must skip without resolving an SDK either.
+
+    The `PATH` here holds no xcrun and no `--sdk` is passed, so a gate that resolved the SDK before
+    its SKIP decisions would fail a tag that predates the setting.
+    """
     with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
         root = Path(directory)
         worktree = make_worktree(root, COMMON_BASE_CONDITIONAL)
         driver, recorded = make_stub(root)
-        result = run(worktree, driver, recorded)
+        result = run(worktree, driver, recorded, sdk=NO_SDK, path=path_in_front_of_xcrun(root))
     label = "a tree that sets the flag only conditionally skips"
     if check(label, result, 0, ("SKIP:", "CommonBase.xcconfig"),
-             absent=("FAIL", "::error::")):
+             absent=("FAIL", "::error::", "xcrun --sdk iphoneos")):
         if recorded.exists():
             failures.append(f"{label}: the driver was invoked anyway\n{recorded.read_text()}")
         else:
-            print("PASS the skipping tree invoked no driver")
+            print("PASS the skipping tree invoked no driver and resolved no SDK")
 
 
 def case_no_xcconfig() -> None:
@@ -501,7 +602,7 @@ def case_ignores_error_flags_and_conditionals() -> None:
         worktree = make_worktree(root, COMMON_BASE_626 + COMMON_BASE_CONDITIONAL)
         driver, recorded = make_stub(root)
         result = run(worktree, driver, recorded)
-        groups = recorded_groups(recorded)
+        groups = flag_groups(recorded)
     combined = result.stdout + result.stderr
     if result.returncode != 0 or "accepts every flag" not in combined:
         failures.append(f"the accepting driver did not run: exit {result.returncode}\n{combined}")
@@ -538,7 +639,7 @@ def case_unresolvable_token() -> None:
         worktree = make_worktree(root, COMMON_BASE_UNRESOLVED)
         driver, recorded = make_stub(root)
         result = run(worktree, driver, recorded)
-        groups = recorded_groups(recorded)
+        groups = flag_groups(recorded)
     combined = result.stdout + result.stderr
     if result.returncode != 0 or "note: $(WK_SWIFT_FUTURE_FLAGS)" not in combined \
             or "accepts every flag" not in combined:
@@ -552,6 +653,97 @@ def case_unresolvable_token() -> None:
         failures.append(f"the unresolved variable reached the driver: {groups}")
         return
     print("PASS the two flags beside the variable were tested and the literal never reached the driver")
+
+
+def case_baseline_failure() -> None:
+    """CI run 49471934664: a probe that cannot compile must not read as four rejected flags.
+
+    Every driver line that run produced was the same host-target standard-library line, and none
+    named a flag. The stub here fails only the invocation that carries no tree flag, which is the
+    probe's own baseline, and accepts every flag: a gate that read the exit code as a verdict would
+    report four rejections and name a flag.
+    """
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded, baseline_status=1,
+                     baseline_stderr=HOST_LIBRARY_MISSING)
+        groups = flag_groups(recorded)
+    combined = result.stdout + result.stderr
+    label = "a probe that does not compile reports cannot-decide rather than a rejected flag"
+    if result.returncode != 1:
+        failures.append(f"{label}: exit {result.returncode}, expected 1\n{combined}")
+        return
+    for fragment in ("does not typecheck", "baseline command:", HOST_LIBRARY_MISSING,
+                     "-sdk ", "-typecheck"):
+        if fragment not in combined:
+            failures.append(f"{label}: {fragment!r} missing from output\n{combined}")
+            return
+    for fragment in ("rejects", "FAIL:", "accepts every flag"):
+        if fragment in combined:
+            failures.append(f"{label}: {fragment!r} should not be in the output\n{combined}")
+            return
+    errors = [line for line in combined.splitlines() if line.startswith("::error::")]
+    if len(errors) != 1:
+        failures.append(f"{label}: {len(errors)} ::error:: lines, expected exactly the baseline one"
+                        f"\n{combined}")
+        return
+    if groups:
+        failures.append(f"{label}: a flag reached the driver despite the failed baseline: {groups}")
+        return
+    print(f"PASS {label}")
+
+
+def case_sdk_in_argv() -> None:
+    """Every invocation must name the SDK, so the probe cannot fall back to the host target."""
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        sdk = make_sdk(root)
+        result = run(worktree, driver, recorded, sdk=sdk)
+        groups = recorded_groups(recorded)
+        sdk_path = str(sdk)
+    combined = result.stdout + result.stderr
+    label = "every invocation carries -sdk with the path the caller passed"
+    if result.returncode != 0 or "accepts every flag" not in combined:
+        failures.append(f"{label}: exit {result.returncode}\n{combined}")
+        return
+    if len(groups) != 5:
+        failures.append(f"{label}: {len(groups)} invocations, expected the baseline and four flags"
+                        f": {groups}")
+        return
+    for group in groups:
+        if "-sdk" not in group:
+            failures.append(f"{label}: an invocation carries no -sdk: {group}")
+            return
+        sdk_at = group.index("-sdk")
+        if group[sdk_at + 1:sdk_at + 2] != [sdk_path]:
+            failures.append(f"{label}: -sdk is not followed by {sdk_path}: {group}")
+            return
+        if "-typecheck" not in group or group.index("-typecheck") < sdk_at + 2:
+            failures.append(f"{label}: -sdk does not precede -typecheck: {group}")
+            return
+        if not group[-1].endswith(".swift"):
+            failures.append(f"{label}: the probe file is not the last argument: {group}")
+            return
+    if carries_tree_flag(groups[0]):
+        failures.append(f"{label}: the baseline invocation carries a tree flag: {groups[0]}")
+        return
+    print(f"PASS {label}")
+
+
+def case_sdk_unresolvable() -> None:
+    """No --sdk and no xcrun: the gate cannot decide, and says so without accusing a flag."""
+    with tempfile.TemporaryDirectory(prefix="swift-flag-gate-test-") as directory:
+        root = Path(directory)
+        worktree = make_worktree(root, COMMON_BASE_626)
+        driver, recorded = make_stub(root)
+        result = run(worktree, driver, recorded, sdk=NO_SDK, path=path_in_front_of_xcrun(root))
+    check("an SDK that cannot be resolved fails naming the command it tried", result, 1,
+          ("::error::", "xcrun --sdk iphoneos --show-sdk-path", "cannot be resolved", "pass --sdk"),
+          absent=("rejects", "accepts every flag"))
 
 
 def case_missing_worktree() -> None:
@@ -581,8 +773,9 @@ def case_usage() -> None:
     check("a call with no --worktree is a usage error", result, 2, "--worktree is required")
     result = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True,
                             check=False)
-    check("--help documents both arguments", result, 0,
-          ("--worktree", "--swiftc", "xcrun -f swiftc"))
+    check("--help documents every argument", result, 0,
+          ("--worktree", "--swiftc", "--sdk", "xcrun -f swiftc",
+           "xcrun --sdk iphoneos --show-sdk-path"))
 
 
 def main() -> int:
@@ -598,6 +791,9 @@ def main() -> int:
     case_ignores_error_flags_and_conditionals()
     case_skips_with_no_flag()
     case_unresolvable_token()
+    case_baseline_failure()
+    case_sdk_in_argv()
+    case_sdk_unresolvable()
     case_missing_worktree()
     case_missing_driver()
     case_usage()
