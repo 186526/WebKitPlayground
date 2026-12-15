@@ -101,6 +101,13 @@ Options:
   --id      <bundle-id>   Debian package identifier  (default: ${PACKAGE_ID})
   --name    <name>        Debian package display name (default: ${PACKAGE_NAME})
   --version <ver>         Debian package version      (default: auto from WebKit Version.xcconfig)
+                          Auto-detection appends the resolved SOURCE_DATE_EPOCH as a
+                          YYYYMMDDHHMMSS UTC suffix, so one checkout packs one Version.
+                          Two builds at one epoch share it, and dpkg then treats the
+                          second as the same version rather than an upgrade.
+                          Without SOURCE_DATE_EPOCH the epoch is the checkout's commit time,
+                          so packing an older ref gives a Version dpkg reads as a downgrade;
+                          export a later epoch to publish a rebuild the device reads as newer.
                           Required with --payload: that mode has no Version.xcconfig to read,
                           and a default here once produced a version lower than the installed
                           one, which makes the install a downgrade.
@@ -254,6 +261,52 @@ if [[ "${MODE}" != verify && ! "${MINIMUM_FIRMWARE}" =~ '^[0-9]+(\.[0-9]+){0,2}$
     exit 1
 fi
 
+# ── reproducible epoch ───────────────────────────────────────
+# Two runs over one unchanged staging tree used to make two packages.  Measured on
+# this host with SOURCE_DATE_EPOCH unset: 6854 and 6848 bytes two seconds apart,
+# with 26 differing data.tar entries that differed in their mtime field and in
+# nothing else, and control.tar.gz differing the same way.
+# dpkg-deb 1.23.12 documents this variable as "used to clamp the mtime in the tar
+# file entries", and clamping is not enough on its own: an entry already older than
+# the epoch keeps its own mtime and that value lands in the header verbatim.  That
+# is why the staged tree is stamped with this epoch rather than left to the clamp.
+# The default is the checkout's HEAD commit time, so repeated packaging of one
+# checkout gives one artifact.  The auto-detected version carries the same epoch as
+# a YYYYMMDDHHMMSS suffix, so the version is a function of this value and not a
+# second input.  A caller that sets the variable still pins every staged entry to
+# the time it names.  0 is the fallback for a tree that is not a git checkout; it is
+# a constant, so two builds agree there too.
+SOURCE_DATE_EPOCH_FALLBACK=0
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+    if epoch_from_git="$(git -C "${ROOT_DIR}" log -1 --format=%ct 2>/dev/null)" && [[ -n "${epoch_from_git}" ]]; then
+        SOURCE_DATE_EPOCH="${epoch_from_git}"
+    else
+        SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH_FALLBACK}"
+        log_note "No commit time in ${ROOT_DIR}; SOURCE_DATE_EPOCH falls back to ${SOURCE_DATE_EPOCH}"
+    fi
+fi
+# A non-numeric value would reach dpkg-deb and the stamping step as a literal, and the
+# package would then carry whatever they make of it.  Rejecting it here names the value
+# instead.
+case "${SOURCE_DATE_EPOCH}" in
+    ''|*[!0-9]*)
+        log_error "SOURCE_DATE_EPOCH must be a whole number of seconds, got: ${SOURCE_DATE_EPOCH}"
+        exit 1
+        ;;
+esac
+export SOURCE_DATE_EPOCH
+
+# The version suffix stamps a UTC calendar rendering of the resolved epoch.
+# `date -u -r <epoch>` is BSD-only and `date -u -d @<epoch>` is GNU-only, so the
+# formatting goes through python3, which this script already requires.  UTC rather
+# than local time is what makes the same epoch give the same string on the macOS
+# runner and in the Debian container.
+epoch_stamp() {
+    python3 -c 'import datetime, sys
+stamp = datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc)
+print(stamp.strftime("%Y%m%d%H%M%S"))' "$1"
+}
+
 # ── auto-detect version ─────────────────────────────────────
 if [[ -z "${PACKAGE_VERSION}" ]]; then
     # Probe candidate paths in priority order:
@@ -282,8 +335,13 @@ if [[ -z "${PACKAGE_VERSION}" ]]; then
         PACKAGE_VERSION="0.0.1"
         log_warn "Version.xcconfig not found; falling back to ${PACKAGE_VERSION}"
     fi
-    # Append a timestamp suffix to distinguish rebuild iterations.
-    PACKAGE_VERSION="${PACKAGE_VERSION}-$(date +%Y%m%d%H%M%S)"
+    # Append the epoch as a YYYYMMDDHHMMSS suffix.  dpkg reads everything after the
+    # last hyphen as a revision, so the suffix has to start with a hyphen and carry
+    # no hyphen of its own.  Two builds at one epoch therefore share a Version, which
+    # is what makes them byte-identical; dpkg then reads the second as the same
+    # version rather than an upgrade, and a package manager will not offer it.  Raise
+    # SOURCE_DATE_EPOCH to publish a rebuild the device reads as newer.
+    PACKAGE_VERSION="${PACKAGE_VERSION}-$(epoch_stamp "${SOURCE_DATE_EPOCH}")"
 fi
 
 # ── determine install prefixes ───────────────────────────────
@@ -337,45 +395,7 @@ if not (override == installer == prefix + basebin == xpc
 PY
 fi
 
-# ── reproducible epoch ───────────────────────────────────────
-# Two runs over one unchanged staging tree used to make two packages.  Measured on
-# this host with SOURCE_DATE_EPOCH unset: 6854 and 6848 bytes two seconds apart,
-# with 26 differing data.tar entries that differed in their mtime field and in
-# nothing else, and control.tar.gz differing the same way.
-# dpkg-deb 1.23.12 documents this variable as "used to clamp the mtime in the tar
-# file entries", and clamping is not enough on its own: an entry already older than
-# the epoch keeps its own mtime and that value lands in the header verbatim.  That
-# is why the staged tree is stamped with the epoch below rather than left to the
-# clamp.
-# The default is the checkout's HEAD commit time, so repeated packaging of one
-# checkout at the same --version gives one artifact.  The version is part of that
-# condition: without --version the run appends the wall clock to it above, and the
-# package then differs in control.tar.gz whatever this epoch does.  A caller that
-# sets the variable still pins every staged entry to the time it names.  0 is the
-# fallback for a tree that is not a git checkout; it is a constant, so two builds
-# agree there too.
-SOURCE_DATE_EPOCH_FALLBACK=0
-if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
-    if epoch_from_git="$(git -C "${ROOT_DIR}" log -1 --format=%ct 2>/dev/null)" && [[ -n "${epoch_from_git}" ]]; then
-        SOURCE_DATE_EPOCH="${epoch_from_git}"
-    else
-        SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH_FALLBACK}"
-        log_note "No commit time in ${ROOT_DIR}; SOURCE_DATE_EPOCH falls back to ${SOURCE_DATE_EPOCH}"
-    fi
-fi
-# A non-numeric value would reach dpkg-deb and the stamping step as a literal, and the
-# package would then carry whatever they make of it.  Rejecting it here names the value
-# instead.
-case "${SOURCE_DATE_EPOCH}" in
-    ''|*[!0-9]*)
-        log_error "SOURCE_DATE_EPOCH must be a whole number of seconds, got: ${SOURCE_DATE_EPOCH}"
-        exit 1
-        ;;
-esac
-export SOURCE_DATE_EPOCH
-
 # ── output path ──────────────────────────────────────────────
-timestamp="$(date +%Y%m%d-%H%M%S)"
 if [[ -z "${OUTPUT_DEB}" ]]; then
     OUTPUT_PKG_DIR="${ROOT_DIR}/packages"
     mkdir -p "${OUTPUT_PKG_DIR}"

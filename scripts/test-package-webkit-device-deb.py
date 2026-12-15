@@ -56,7 +56,10 @@ umasks to catch.
 
   `case_unset_epoch` builds twice with SOURCE_DATE_EPOCH dropped from the environment and requires
   one sha256 and every data.tar mtime to equal the checkout's commit time.  This is the shape the
-  defect was measured in, and it is the case a run that kept the wall clock cannot pass.
+  defect was measured in, and what it pins is the artifact: with the variable absent the default
+  still has to reach the headers and both builds have to agree.  The version is pinned by
+  `run_reproducible`, so control.tar.gz matching here says nothing about the suffix;
+  `case_version_follows_the_epoch` is the case for that.
 
   `case_umask` builds the same product tree under umask 022, 077 and 002 and requires one sha256.
 
@@ -89,6 +92,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 # The shared runner sits beside this suite, which `runpy.run_path` does not put on sys.path.
@@ -2680,6 +2684,186 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def utc_stamp(epoch: int) -> str:
+    """The YYYYMMDDHHMMSS rendering the script's epoch_stamp produces, in UTC."""
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y%m%d%H%M%S")
+
+
+def control_field(deb: Path, field: str) -> str:
+    """One control field of a built package, as dpkg-deb reads it back."""
+    return checked_output(["dpkg-deb", "-f", str(deb), field], timeout=10).strip()
+
+
+def write_version_xcconfig(product: Path, version: tuple[str, str, str] = ("620", "2", "4")) -> Path:
+    """Write the Version.xcconfig the script probes, beside the product's build directory.
+
+    --product points SOURCE_DIR at the directory two levels above the product, so that is where the
+    script looks for Configurations/Version.xcconfig.  Without it the run falls back to 0.0.1, which
+    would let the case pass while the real composition went untested.
+    """
+    configurations = product.parent.parent / "Configurations"
+    configurations.mkdir(parents=True, exist_ok=True)
+    major, minor, tiny = version
+    path = configurations / "Version.xcconfig"
+    path.write_text(f"MAJOR_VERSION = {major};\nMINOR_VERSION = {minor};\nTINY_VERSION = {tiny};\n",
+                    encoding="utf-8")
+    return path
+
+
+def run_auto_version(product: Path, output: Path, bin_dir: Path, epoch: int | None) -> BuildRun:
+    """Build with no --version, so the script auto-detects it, at the epoch the caller names.
+
+    run_reproducible pins --version, which is exactly what hides the defect these cases are about.
+    This entry point leaves it off and lets the script compose the version itself.
+    """
+    environment = dict(os.environ)
+    environment.pop("SOURCE_DATE_EPOCH", None)
+    if epoch is not None:
+        environment["SOURCE_DATE_EPOCH"] = str(epoch)
+    environment["PATH"] = f"{bin_dir}:{environment['PATH']}"
+    return BuildRun.run(["zsh", str(SCRIPT), "--product", str(product), "--output", str(output),
+                         "--rootless"], env=environment, timeout=180)
+
+
+def case_version_follows_the_epoch() -> None:
+    """With no --version and no epoch, two builds must agree on one Version and one sha256.
+
+    This is the production shape: .github/workflows/build-webkit.yml's "Package rootless deb" step
+    passes neither --version nor SOURCE_DATE_EPOCH, so the suffix used to come from
+    `date +%Y%m%d%H%M%S` and two runs a couple of seconds apart wrote two control files.  The tower
+    measured that pair at epoch 1600000000 as differing only in Version.  The suffix now renders the
+    resolved epoch, which without the variable is the checkout's HEAD commit time, so the Version is
+    a function of the tree rather than of when the run started.
+    """
+    label = "with no --version two builds share one Version and one sha256"
+    epoch = commit_time()
+    if epoch is None:
+        failures.append(f"{label}: {REPO} has no git commit time to default to")
+        return
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        write_version_xcconfig(product)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        built: list[Path | None] = []
+        details: list[str] = []
+        for name in ("first", "second"):
+            output = root / name
+            output.mkdir()
+            package = output / "webkit.deb"
+            result = run_auto_version(product, package, bin_dir, None)
+            details.append(result.detail())
+            built.append(package if result.returncode == 0 and package.is_file() else None)
+        if any(package is None for package in built):
+            failures.append(f"{label}: a build exited non-zero or wrote no package:\n"
+                            + "\n".join(details))
+            return
+        one, two = built[0], built[1]
+        expected = f"620.2.4-{utc_stamp(epoch)}"
+        problems = []
+        versions = []
+        for name, package in (("first", one), ("second", two)):
+            version = control_field(package, "Version")
+            versions.append(version)
+            if version != expected:
+                problems.append(f"the {name} Version is {version!r}, expected {expected!r}")
+        if not re.fullmatch(r"\d+\.\d+\.\d+-\d{14}", versions[0] if versions else ""):
+            problems.append(f"the Version {versions[0] if versions else ''!r} does not carry a "
+                            f"14-digit suffix after a hyphen")
+        if sha256(one) != sha256(two):
+            problems.append(f"sha256 differs: {sha256(one)} and {sha256(two)}")
+        if not problems:
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: " + "; ".join(problems))
+
+
+def case_version_differs_per_epoch() -> None:
+    """Two different epochs must give two different Versions, the later one sorting higher.
+
+    Sharing a Version is only safe because the suffix is the epoch: a caller that needs a rebuild the
+    device will accept as an upgrade raises SOURCE_DATE_EPOCH, and this case requires that to move
+    the Version.  The comparison is lexicographic on the fixed-width stamp, which matches the order
+    dpkg reads for a one-syllable revision.  A variable-width stamp would break that: the lengths
+    differ, so two stamps of different width cannot be compared as strings at all, which is why the
+    width is part of the requirement rather than a formatting detail.
+    """
+    label = "two epochs give two Versions, and the later one sorts higher"
+    later = FIXED_EPOCH + 86400
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        write_version_xcconfig(product)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        versions: list[str] = []
+        for name, epoch in (("earlier", FIXED_EPOCH), ("later", later)):
+            output = root / name
+            output.mkdir()
+            package = output / "webkit.deb"
+            result = run_auto_version(product, package, bin_dir, epoch)
+            if result.returncode != 0 or not package.is_file():
+                failures.append(f"{label}: the {name} build exited non-zero or wrote no package:\n"
+                                f"{result.detail()}")
+                return
+            versions.append(control_field(package, "Version"))
+        earlier_version, later_version = versions
+        problems = []
+        if earlier_version == later_version:
+            problems.append(f"both epochs give the Version {earlier_version!r}")
+        if earlier_version != f"620.2.4-{utc_stamp(FIXED_EPOCH)}":
+            problems.append(f"the earlier Version is {earlier_version!r}, expected "
+                            f"620.2.4-{utc_stamp(FIXED_EPOCH)}")
+        if later_version != f"620.2.4-{utc_stamp(later)}":
+            problems.append(f"the later Version is {later_version!r}, expected "
+                            f"620.2.4-{utc_stamp(later)}")
+        if not later_version > earlier_version:
+            problems.append(f"{later_version!r} does not sort above {earlier_version!r}, so dpkg "
+                            f"would read the rebuild as a downgrade")
+        if not problems:
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: " + "; ".join(problems))
+
+
+def case_explicit_version_is_untouched() -> None:
+    """An explicit --version must reach the control file exactly, with no suffix added.
+
+    The epoch block now runs above the version block so the suffix can read it, which puts the suffix
+    assignment inside a branch that --version skips.  This case pins that boundary: the same build
+    that appends a stamp when the version is detected must leave a stated one alone, because the
+    caller passing --version is the one that needs a version it chose.
+    """
+    label = "an explicit --version reaches the control file with no suffix"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        product = build_product(root)
+        write_version_xcconfig(product)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        write_shims(bin_dir)
+        output = root / "explicit"
+        output.mkdir()
+        package = output / "webkit.deb"
+        result = BuildRun.run(["zsh", str(SCRIPT), "--product", str(product), "--output",
+                               str(package), "--rootless", "--version", "620.2.4-rc1"],
+                              env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                                   "SOURCE_DATE_EPOCH": str(FIXED_EPOCH)}, timeout=180)
+        if result.returncode != 0 or not package.is_file():
+            failures.append(f"{label}: the build exited non-zero or wrote no package:\n"
+                            f"{result.detail()}")
+            return
+        version = control_field(package, "Version")
+        if version == "620.2.4-rc1":
+            print(f"PASS {label}")
+            return
+        failures.append(f"{label}: the control file carries Version {version!r}, expected "
+                        f"'620.2.4-rc1'")
+
+
 def ar_members(deb: Path) -> dict[str, bytes]:
     """Split a deb's ar container into name -> member bytes, skipping the even-byte padding."""
     data = deb.read_bytes()
@@ -2707,9 +2891,12 @@ def run_reproducible(product: Path, output: Path, bin_dir: Path, epoch: int | No
                      umask: int | None = None) -> BuildRun:
     """Build with SOURCE_DATE_EPOCH set to epoch, or dropped from the environment entirely.
 
-    The version is pinned because the script otherwise appends the wall clock to it, which alone
-    would make two runs different whatever the epoch does.  The umask is applied by a shell around
-    the build: it is a shell builtin with no environment form.
+    The version is pinned so that these builds answer one question only: whether the staged tree and
+    the archive it lands in are byte-identical.  Leaving it to the auto-detection would make each
+    case also a test of the Version, and a Version difference would be reported as an artifact
+    difference.  `case_version_follows_the_epoch` covers the auto-detected Version with the pin
+    removed.  The umask is applied by a shell around the build: it is a shell builtin with no
+    environment form.
 
     This is a separate entry point from run_script because the other cases run through that one
     with whatever environment the suite was started in, and this one has to control the epoch and
@@ -3142,6 +3329,75 @@ def case_reproducibility_structure() -> None:
     failures.append(f"{label}: " + "; ".join(problems))
 
 
+def case_version_suffix_is_derived_from_the_epoch() -> None:
+    """The auto-detected version suffix has to come from the epoch, not from the clock.
+
+    The reproducibility cases pin the artifact, and a behavioural case cannot pin this one: the
+    production call site passes neither --version nor SOURCE_DATE_EPOCH, so the suffix it writes
+    used to be the wall clock and the two builds it makes differ in control.tar.gz while every
+    data.tar entry agrees.  That is invisible in a suite whose reproducibility cases pin --version,
+    so the text is read here.  The assignment has to call the UTC stamp helper, the helper has to
+    format with python3 rather than a `date` spelling that is GNU-only or BSD-only, and the helper
+    has to be defined above the assignment: zsh resolves a function when it is called, so a helper
+    that drifted below the version block stops the run at the assignment.  Every packaging case would
+    then fail on that crash rather than on the property, which is why the position is required here.
+    """
+    label = "the auto-detected version suffix is derived from the resolved epoch"
+    text = SCRIPT.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    problems = []
+
+    suffix_at = [index for index, line in enumerate(lines)
+                 if re.match(r'^\s*PACKAGE_VERSION="\$\{PACKAGE_VERSION\}-', line)]
+    stamp_at = [index for index, line in enumerate(lines)
+                if re.match(r'^\s*epoch_stamp\(\)\s*\{', line)]
+    export_at = [index for index, line in enumerate(lines)
+                 if re.match(r"^\s*export\s+SOURCE_DATE_EPOCH\s*$", line)]
+    version_block = [index for index, line in enumerate(lines)
+                     if re.match(r"^# ── auto-detect version", line)]
+    for name, found in (("version suffix assignment", suffix_at),
+                        ("epoch_stamp helper", stamp_at),
+                        ("`export SOURCE_DATE_EPOCH`", export_at),
+                        ("version block banner", version_block)):
+        if len(found) != 1:
+            problems.append(f"expected exactly one {name}, found {len(found)}")
+    if problems:
+        failures.append(f"{label}: " + "; ".join(problems))
+        return
+
+    suffix_line = lines[suffix_at[0]]
+    if "epoch_stamp" not in suffix_line or "${SOURCE_DATE_EPOCH}" not in suffix_line:
+        problems.append(f"the version suffix does not read the resolved epoch: {suffix_line!r}")
+    # A wall clock in this assignment is the defect itself, and `date +%Y%m%d%H%M%S` is the
+    # spelling it used.  Any `date` invocation on the line is refused, not only that one.
+    if re.search(r"(?<![\w-])date\s", suffix_line):
+        problems.append(f"the version suffix still invokes date: {suffix_line!r}")
+    if not export_at[0] < stamp_at[0] < version_block[0] < suffix_at[0]:
+        problems.append("the epoch is not resolved, exported and rendered above the version "
+                        f"suffix (export at line {export_at[0] + 1}, epoch_stamp helper at "
+                        f"{stamp_at[0] + 1}, version block at {version_block[0] + 1}, suffix at "
+                        f"{suffix_at[0] + 1})")
+    # The helper's portability: the shape that works on both hosts is python3, and the two `date`
+    # spellings are the ones that do not.  `date -u -r @<epoch>` is BSD-only and `date -u -d
+    # @<epoch>` is GNU-only, so either one on the helper's own lines is the mix this refuses.
+    helper_start = stamp_at[0]
+    helper_end = next((index for index in range(helper_start + 1, len(lines))
+                       if lines[index].rstrip() == "}" or lines[index].startswith("}")), None)
+    if helper_end is None:
+        problems.append("the epoch_stamp helper has no closing brace")
+    else:
+        helper = "\n".join(lines[helper_start:helper_end + 1])
+        if "python3" not in helper:
+            problems.append("the epoch_stamp helper does not format through python3")
+        if "timezone.utc" not in helper:
+            problems.append("the epoch_stamp helper does not format in UTC, so the macOS runner "
+                            "and the Debian container would disagree")
+    if not problems:
+        print(f"PASS {label}")
+        return
+    failures.append(f"{label}: " + "; ".join(problems))
+
+
 def commit_time() -> int | None:
     """The checkout's HEAD commit time, read the way the script reads it."""
     result = BuildRun.run(["git", "-C", str(REPO), "log", "-1", "--format=%ct"])
@@ -3149,6 +3405,13 @@ def commit_time() -> int | None:
         return None
     stamp = result.stdout.strip()
     return int(stamp) if stamp.isdigit() else None
+
+
+def report_failures() -> None:
+    """Print the collected failures in the one shape every exit path uses."""
+    print(f"\n{len(failures)} failure(s):", file=sys.stderr)
+    for failure in failures:
+        print(f"- {failure}", file=sys.stderr)
 
 
 def main() -> int:
@@ -3167,6 +3430,18 @@ def main() -> int:
     if missing:
         print(f"missing required tool(s): {', '.join(missing)}", file=sys.stderr)
         return 1
+
+    # The epoch_stamp helper is called before any other work, so a helper that drifted below the
+    # assignment stops every later packaging case at `command not found`.  This case reads the text
+    # and runs first, and its failure is printed at once: a later case dies on that crash with a
+    # traceback, which would otherwise be the only thing a reader sees for a misplacement the text
+    # has already named.  The run then continues, so the cases below still report their own answers;
+    # the flag keeps this failure in the exit code after the list is emptied.
+    case_version_suffix_is_derived_from_the_epoch()
+    structural_failed = bool(failures)
+    if structural_failed:
+        report_failures()
+        failures.clear()
 
     case_device_contract()
     case_override_lifecycle()
@@ -3235,6 +3510,9 @@ exec {CP} "$@"''',
     case_reproducibility_structure()
     case_fixed_epoch()
     case_unset_epoch()
+    case_version_follows_the_epoch()
+    case_version_differs_per_epoch()
+    case_explicit_version_is_untouched()
     case_umask()
     case_payload_umask()
     case_epoch_is_validated()
@@ -3245,9 +3523,9 @@ exec {CP} "$@"''',
         case_archive_failure(package_type, "archive", stale=False)
 
     if failures:
-        print(f"\n{len(failures)} failure(s):", file=sys.stderr)
-        for failure in failures:
-            print(f"- {failure}", file=sys.stderr)
+        report_failures()
+        return 1
+    if structural_failed:
         return 1
     print("\nall cases pass")
     return 0

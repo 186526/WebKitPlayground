@@ -19,7 +19,7 @@
 | 解包产物 | `.tmp/deb-45874174324/x/`；命令见第 10 节 |
 | payload 文件数 | 88；连 `DEBIAN/` 下 3 个控制文件共 91 个普通文件（`dpkg-deb -c` 的 120 行含目录） |
 
-版本号里的时间戳不是构建时间，是打 deb 那一刻的时间。`scripts/package-webkit-device-deb.sh:286` 写的是 `PACKAGE_VERSION="${PACKAGE_VERSION}-$(date +%Y%m%d%H%M%S)"`，位于 `--payload` 之外的分支，正常打包路径必走这一行。所以 `20261126231806` 是 runner 本地时间（UTC）`23:18:06`，比 job 完成早 81 秒。这条把 deb 与 run 绑在一起，与被检查的二进制无关。
+版本号里的时间戳不是构建时间，是打 deb 那一刻的时间。`scripts/package-webkit-device-deb.sh` 的自动检测分支把 `PACKAGE_VERSION` 拼成 `<版本>-<YYYYMMDDHHMMSS>`；`66879e8` 上那版用的是 `$(date +%Y%m%d%H%M%S)`，位于 `--payload` 之外的分支，正常打包路径必走这一行。所以 `20261126231806` 是 runner 本地时间（UTC）`23:18:06`，比 job 完成早 81 秒。这条把 deb 与 run 绑在一起，与被检查的二进制无关。当前脚本已改为把解析后的 `SOURCE_DATE_EPOCH` 按 UTC 渲染成同样的 14 位后缀，同一 epoch 两次打包给出同一个版本号。
 
 ### 1.2 旧包，用于 A/B
 
