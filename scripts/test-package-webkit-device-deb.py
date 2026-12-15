@@ -56,7 +56,10 @@ umasks to catch.
 
   `case_unset_epoch` builds twice with SOURCE_DATE_EPOCH dropped from the environment and requires
   one sha256 and every data.tar mtime to equal the checkout's commit time.  This is the shape the
-  defect was measured in, and it is the case a run that kept the wall clock cannot pass.
+  defect was measured in, and what it pins is the artifact: with the variable absent the default
+  still has to reach the headers and both builds have to agree.  The version is pinned by
+  `run_reproducible`, so control.tar.gz matching here says nothing about the suffix;
+  `case_version_follows_the_epoch` is the case for that.
 
   `case_umask` builds the same product tree under umask 022, 077 and 002 and requires one sha256.
 
@@ -2888,9 +2891,12 @@ def run_reproducible(product: Path, output: Path, bin_dir: Path, epoch: int | No
                      umask: int | None = None) -> BuildRun:
     """Build with SOURCE_DATE_EPOCH set to epoch, or dropped from the environment entirely.
 
-    The version is pinned because the script otherwise appends the wall clock to it, which alone
-    would make two runs different whatever the epoch does.  The umask is applied by a shell around
-    the build: it is a shell builtin with no environment form.
+    The version is pinned so that these builds answer one question only: whether the staged tree and
+    the archive it lands in are byte-identical.  Leaving it to the auto-detection would make each
+    case also a test of the Version, and a Version difference would be reported as an artifact
+    difference.  `case_version_follows_the_epoch` covers the auto-detected Version with the pin
+    removed.  The umask is applied by a shell around the build: it is a shell builtin with no
+    environment form.
 
     This is a separate entry point from run_script because the other cases run through that one
     with whatever environment the suite was started in, and this one has to control the epoch and
@@ -3331,8 +3337,10 @@ def case_version_suffix_is_derived_from_the_epoch() -> None:
     used to be the wall clock and the two builds it makes differ in control.tar.gz while every
     data.tar entry agrees.  That is invisible in a suite whose reproducibility cases pin --version,
     so the text is read here.  The assignment has to call the UTC stamp helper, the helper has to
-    format with python3 rather than a `date` spelling that is GNU-only or BSD-only, and the epoch
-    block has to resolve before the version block because the suffix reads the resolved value.
+    format with python3 rather than a `date` spelling that is GNU-only or BSD-only, and the helper
+    has to be defined above the assignment: zsh resolves a function when it is called, so a helper
+    that drifted below the version block stops the run at the assignment.  Every packaging case would
+    then fail on that crash rather than on the property, which is why the position is required here.
     """
     label = "the auto-detected version suffix is derived from the resolved epoch"
     text = SCRIPT.read_text(encoding="utf-8")
@@ -3364,10 +3372,11 @@ def case_version_suffix_is_derived_from_the_epoch() -> None:
     # spelling it used.  Any `date` invocation on the line is refused, not only that one.
     if re.search(r"(?<![\w-])date\s", suffix_line):
         problems.append(f"the version suffix still invokes date: {suffix_line!r}")
-    if not export_at[0] < version_block[0] < suffix_at[0]:
-        problems.append("the epoch is not resolved and exported above the version suffix "
-                        f"(export at line {export_at[0] + 1}, version block at "
-                        f"{version_block[0] + 1}, suffix at {suffix_at[0] + 1})")
+    if not export_at[0] < stamp_at[0] < version_block[0] < suffix_at[0]:
+        problems.append("the epoch is not resolved, exported and rendered above the version "
+                        f"suffix (export at line {export_at[0] + 1}, epoch_stamp helper at "
+                        f"{stamp_at[0] + 1}, version block at {version_block[0] + 1}, suffix at "
+                        f"{suffix_at[0] + 1})")
     # The helper's portability: the shape that works on both hosts is python3, and the two `date`
     # spellings are the ones that do not.  `date -u -r @<epoch>` is BSD-only and `date -u -d
     # @<epoch>` is GNU-only, so either one on the helper's own lines is the mix this refuses.
@@ -3398,6 +3407,13 @@ def commit_time() -> int | None:
     return int(stamp) if stamp.isdigit() else None
 
 
+def report_failures() -> None:
+    """Print the collected failures in the one shape every exit path uses."""
+    print(f"\n{len(failures)} failure(s):", file=sys.stderr)
+    for failure in failures:
+        print(f"- {failure}", file=sys.stderr)
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--sign":
         # The signer stand-ins call back into this module so the fixtures carry seals the packaging
@@ -3414,6 +3430,18 @@ def main() -> int:
     if missing:
         print(f"missing required tool(s): {', '.join(missing)}", file=sys.stderr)
         return 1
+
+    # The epoch_stamp helper is called before any other work, so a helper that drifted below the
+    # assignment stops every later packaging case at `command not found`.  This case reads the text
+    # and runs first, and its failure is printed at once: a later case dies on that crash with a
+    # traceback, which would otherwise be the only thing a reader sees for a misplacement the text
+    # has already named.  The run then continues, so the cases below still report their own answers;
+    # the flag keeps this failure in the exit code after the list is emptied.
+    case_version_suffix_is_derived_from_the_epoch()
+    structural_failed = bool(failures)
+    if structural_failed:
+        report_failures()
+        failures.clear()
 
     case_device_contract()
     case_override_lifecycle()
@@ -3480,7 +3508,6 @@ exec {CP} "$@"''',
     case_verify_deb_prefix_guard()
     case_tar_replaces_old_output()
     case_reproducibility_structure()
-    case_version_suffix_is_derived_from_the_epoch()
     case_fixed_epoch()
     case_unset_epoch()
     case_version_follows_the_epoch()
@@ -3496,9 +3523,9 @@ exec {CP} "$@"''',
         case_archive_failure(package_type, "archive", stale=False)
 
     if failures:
-        print(f"\n{len(failures)} failure(s):", file=sys.stderr)
-        for failure in failures:
-            print(f"- {failure}", file=sys.stderr)
+        report_failures()
+        return 1
+    if structural_failed:
         return 1
     print("\nall cases pass")
     return 0

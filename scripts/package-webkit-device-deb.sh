@@ -105,6 +105,9 @@ Options:
                           YYYYMMDDHHMMSS UTC suffix, so one checkout packs one Version.
                           Two builds at one epoch share it, and dpkg then treats the
                           second as the same version rather than an upgrade.
+                          Without SOURCE_DATE_EPOCH the epoch is the checkout's commit time,
+                          so packing an older ref gives a Version dpkg reads as a downgrade;
+                          export a later epoch to publish a rebuild the device reads as newer.
                           Required with --payload: that mode has no Version.xcconfig to read,
                           and a default here once produced a version lower than the installed
                           one, which makes the install a downgrade.
