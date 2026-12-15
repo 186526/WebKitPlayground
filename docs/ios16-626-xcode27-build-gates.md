@@ -182,11 +182,11 @@ command -v dpkg-deb
 
 `:3882-3954` 的 `Inspect build output` 是 `if: always()`（`:3883`）加 `continue-on-error: true`（`:3884`），它的任何失败都不拦构建。它有两半：一半读 `diagnostics/build.log` 里的链接命令行，另一半用 `otool -l` 找 `LC_DYLD_ENVIRONMENT`。
 
-读链接命令行的那一半是现在的形态。`:3890` 先打标题 `=== link commands carrying -Xlinker -dyld_env`，`:3891` 把 `$GITHUB_WORKSPACE/diagnostics/build.log` 赋给 `build_log`。`:3903-3919` 是一段 awk：逐行匹配 `-Xlinker -dyld_env`，把 `-o` 后面的 token 当产物、把 `-dyld_env -Xlinker` 后面的 token 当取值，打印成 `DYLD_ENV LINK: <product> <- <value>`（`:3941`）。xcodebuild 把路径里的空格转义成 `\ `，所以 `:3907` 先把转义换成一个 U+0001 哨兵再分词，`:3916-3917` 再换回空格，带空格的产物或取值不会在反斜杠处截断。`:3927-3932` 是这一半的自检：它把一条同时带空格产物和空格取值的固定行喂给同一个函数（`:3922-3924`），对不上就以 `::error::` 退出 1；`scripts/` 下的任何套件都不执行 `run:` 块，所以这段自检是全仓唯一跑到这一半的测试。
+读链接命令行的那一半是现在的形态。`:3890` 先打标题 `=== link commands carrying -Xlinker -dyld_env`，`:3891` 把 `$GITHUB_WORKSPACE/diagnostics/build.log` 赋给 `build_log`。`:3903-3919` 是一段 awk：逐行匹配 `-Xlinker -dyld_env`，把 `-o` 后面的 token 当产物、把 `-dyld_env -Xlinker` 后面的 token 当取值，打印成 `DYLD_ENV LINK: <product> <- <value>`（`:3941`）。xcodebuild 把路径里的空格转义成 `\ `，所以 `:3907` 先把转义换成一个 U+0001 哨兵再分词，`:3916-3917` 再换回空格，带空格的产物或取值不会在反斜杠处截断。`:3927-3932` 是这一半的自检：它把一条同时带空格产物和空格取值的固定行喂给同一个函数（`:3922-3924`），对不上就以 `::error::` 退出 1；`scripts/` 下没有任何套件执行 `run:` 块，所以这段自检是这种块唯一的自动化测试。
 
 `:3934-3945` 读 `$build_log`，四种情形各有一句输出：文件不存在打 `no diagnostics/build.log to read; the link command lines were not captured`（`:3935`），存在但为零字节打 `diagnostics/build.log is present but empty; the build wrote nothing to it`（`:3937`），有内容但没有匹配行打 `no Ld command line carries -Xlinker -dyld_env`（`:3943`），有匹配行则每条一行 `DYLD_ENV LINK: …`。
 
-它证明到哪一步，README.md 的 `Inspect build output` 那条（`README.md:796-815`）说的是同一件事。它证明的是哪些产物的链接命令行上带着这个 flag、带的是什么取值。它不证明这个 flag 到达了任何 `.xpc`：在打出 `.xpc` 链接之前就停下的运行，日志里没有那条命令行。它也不证明运行期效果，那只有 `otool -l` 那一半读回的产物能说明。取值必须随产物一起打印，因为树自己在 `jsc` 和 `mya` 上设了这个 flag（`DYLD_FRAMEWORK_PATH=@executable_path/../../../..`），只看产物分不出它和补丁放进 `OTHER_LDFLAGS` 的那个。
+它证明的范围很窄，与 README.md 的 `Inspect build output` 那条（`README.md:796-815`）一致：它证明的是哪些产物的链接命令行上带着这个 flag、带的是什么取值。它不证明这个 flag 到达了任何 `.xpc`：在打出 `.xpc` 链接之前就停下的运行，日志里没有那条命令行。它也不证明运行期效果，那只有 `otool -l` 那一半读回的产物能说明。取值必须随产物一起打印，因为树自己在 `jsc` 和 `mya` 上设了这个 flag（`DYLD_FRAMEWORK_PATH=@executable_path/../../../..`），只看产物分不出它和补丁放进 `OTHER_LDFLAGS` 的那个。
 
 `otool` 那一半没变（`:3946-3953`）。它扫 `Release-iphoneos` 下的 `.xpc` 二进制，命中就打 `DYLD_ENV FOUND` 并跟三行加载命令；这段与换掉 LinkFileList 之前的同一段逐字节相同。run `47389090388`（18.3.1，success）打印 13 次。这 13 条不是缺陷：`docs/dopamine-basebin-webkit-override.md:340` 写明五个 WebKit `.xpc` 的 `LC_DYLD_ENVIRONMENT` 里有一条 library 路径，来自 `patches/ios18-public-sdk-xpc-main.patch` 的 `WK_ROOTLESS_FRAMEWORKS_LDFLAGS_YES`，是链接期常量，按设计存在。
 
