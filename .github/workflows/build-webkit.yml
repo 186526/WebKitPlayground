@@ -425,6 +425,30 @@ jobs:
           du -sh .git || true
           df -h / || true
 
+      - name: Refuse a dispatch whose Xcode is older than the fetched tree requires
+        env:
+          XCODE_INPUT: ${{ inputs.xcode }}
+        run: |
+          set -euo pipefail
+          # Tools/Scripts/webkitdirs.pm in the 626 tree states its own Xcode floor at :2432 and
+          # checkRequiredSystemConfig() only prints it: it never dies and never sets an exit code, so
+          # Tools/Scripts/build-webkit:53 calls it and carries on. A dispatch that omits the xcode
+          # input therefore selects the default Xcode_16.4 for a tree that asks for 26.2 or later,
+          # and runs 49386402332 (44m32s) and 49386428831 (65m04s) both built for that long before
+          # JavaScriptCore died on a Swift flag the 16.4 driver cannot parse. The sentence naming the
+          # real cause never reached the job log.
+          #
+          # The floor belongs to the fetched tree, not to this repository, so the script reads it
+          # out at run time: a later tag that raises it is answered by the same reading, and a
+          # tree that states none prints SKIP and the build continues.
+          #
+          # This step sits immediately after Fetch WebKit source, beside the Swift driver gate,
+          # because that is the first point where the tree and the selected toolchain both exist.
+          # Select Xcode has already run, so xcodebuild -version is the toolchain the build uses.
+          bash scripts/check-xcode-meets-tree-floor.sh \
+            --worktree "$GITHUB_WORKSPACE/WebKit" \
+            --xcode-app "$XCODE_INPUT"
+
       - name: Refuse a build whose Swift driver rejects a flag the tree sets
         run: |
           set -euo pipefail
