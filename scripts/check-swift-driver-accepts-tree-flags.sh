@@ -58,8 +58,8 @@
 # The probe is compiled against the iPhoneOS SDK and target triple the build itself compiles for.
 # Both are needed and neither is a substitute for the other: in swiftlang/swift's
 # lib/Frontend/CompilerInvocation.cpp the constructor sets the triple from
-# llvm::sys::getDefaultTargetTriple() (:61), only `-target` overrides it (:1747, applied :1866), and
-# `-sdk` sets nothing but the search path (:2781, Opts.setSDKPath into SearchPathOpts). A probe
+# llvm::sys::getDefaultTargetTriple() (:59), only `-target` overrides it (:1745, applied :1864), and
+# `-sdk` sets nothing but the search path (:2779, Opts.setSDKPath into SearchPathOpts). A probe
 # given `-sdk` alone therefore still compiles for the host triple, finds no standard library there,
 # and answers a question nobody asked.
 #

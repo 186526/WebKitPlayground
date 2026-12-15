@@ -349,7 +349,7 @@ def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
         reject: str = "", status: int = 1, stderr: str = "",
         sdk: Path | str | None = None, baseline_status: int | None = None,
         baseline_stderr: str = "", path: str | None = None,
-        enforce_target: bool = True, xcrun_sdk: Path | None = None,
+        xcrun_sdk: Path | None = None,
         ) -> subprocess.CompletedProcess[str]:
     environment = dict(os.environ)
     environment["SWIFT_FLAG_PROBE_ARGV"] = str(recorded)
@@ -365,13 +365,10 @@ def run(worktree: Path, driver: Path, recorded: Path, *extra: str,
         environment["SWIFT_FLAG_PROBE_BASELINE_STATUS"] = str(baseline_status)
     environment["SWIFT_FLAG_PROBE_BASELINE_STDERR"] = baseline_stderr
     environment["SWIFT_FLAG_PROBE_HOST_LINE"] = HOST_LIBRARY_MISSING
-    # The real driver's rule is on by default: without -target it compiles for the host triple and
-    # cannot load a standard library. case_target_absent turns it off to show that the rest of the
-    # suite would have passed a gate that omitted -target.
-    if enforce_target:
-        environment["SWIFT_FLAG_PROBE_ENFORCE_TARGET"] = "1"
-    else:
-        environment.pop("SWIFT_FLAG_PROBE_ENFORCE_TARGET", None)
+    # The stub always applies the real driver's rule: without -target it compiles for the host
+    # triple and cannot load a standard library. There is no switch to turn that off, so a gate
+    # that omits -target cannot pass here for a reason other than the one under test.
+    environment["SWIFT_FLAG_PROBE_ENFORCE_TARGET"] = "1"
     if path is not None:
         environment["PATH"] = path
     if xcrun_sdk is not None:
