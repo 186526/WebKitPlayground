@@ -275,19 +275,19 @@ cd /home/real186/project/ipad-pro-m2/.tmp183/wk183 && git apply --check --unidif
 
 ## 10. README 与索引
 
-`README.md:470` 说 `patches/` 有 65 个文件（63 张增量补丁加 2 份 worktree dump），`README.md:474` 说 `ios16-*` 有 42 个，这两个数与本文所在的树一致：
+`README.md:470` 说 `patches/` 有 66 个文件（64 张增量补丁加 2 份 worktree dump），`README.md:474` 说 `ios16-*` 有 43 个，这两个数与本文所在的树一致：
 
 ```bash
 cd <仓库根>
-git ls-tree --name-only HEAD patches/ | wc -l                                # 65
-git ls-tree --name-only HEAD patches/ | grep '\.patch$' | grep -vc worktree   # 63
+git ls-tree --name-only HEAD patches/ | wc -l                                # 66
+git ls-tree --name-only HEAD patches/ | grep '\.patch$' | grep -vc worktree   # 64
 git ls-tree --name-only HEAD patches/ | grep -c worktree                     # 2
-git ls-tree --name-only HEAD patches/ | grep -c ios16-                       # 42
+git ls-tree --name-only HEAD patches/ | grep -c ios16-                       # 43
 ```
 
 本补丁自己的文件 `patches/ios16-webcore-unguarded-availability-downgrade.patch` 计入上面 `patches/` 的三个计数。它在补丁表里的那一行是 `README.md:516`，也就是 `ios16-webcore-unguarded-availability-downgrade` 那一项，按字母序排在 `ios16-vector-data-private-callers` 与 `ios16-xpc-bootstrap-compat` 两项之间。
 
-`docs/` 索引那行的声明在 `README.md:582`，写的是 `56 records`；本文在索引里的条目是 `README.md:693-695`，即 `ios16-webcore-unguarded-availability-downgrade.md` 那一项。下面这段按声明数字、磁盘上的文件数与索引里的链接条数三处核对：
+`docs/` 索引那行的声明在 `README.md:582`，写的是 `57 records`；本文在索引里的条目是 `README.md:693-695`，即 `ios16-webcore-unguarded-availability-downgrade.md` 那一项。下面这段按声明数字、磁盘上的文件数与索引里的链接条数三处核对：
 
 ```bash
 cd <仓库根>
@@ -303,4 +303,4 @@ print("extra", sorted(set(linked) - set(on_disk)))
 PY
 ```
 
-读数是 `declared 56 on_disk 56 linked 56`，缺失与多余两组都是空列表。
+读数是 `declared 57 on_disk 57 linked 57`，缺失与多余两组都是空列表。
