@@ -45,19 +45,23 @@ CI 运行 49838223356 走到 `Build` 步骤后停止，clang 以 `-target arm64e
 | `-Wno-error -Werror=unguarded-availability` | 1 |
 | `-Werror=unguarded-availability -Wno-error` | 1 |
 
-要让它们退回警告只能传 `-Wno-error=unguarded-availability`，这与配方里「忽略所有警告」的意图相同，但等于把该诊断整条关掉，也不改变这些名字在 16.1 上不可用的事实。
+要让它们退回警告，传 `-Wno-error=unguarded-availability` 或 `-Wno-error=unguarded-availability-new` 都行：在上表第三、四行那两条命令后再加这两个参数中的任一个，退出码都回到 0。实测两者效果相同，提升与降级指向的是同一条诊断。这与配方里「忽略所有警告」的意图相同，但等于把该诊断整条关掉，也不改变这些名字在 16.1 上不可用的事实。
 
 ## 3. `__IPHONE_OS_VERSION_MAX_ALLOWED` 挡不住，必须用 `MIN_REQUIRED`
 
 任务原本要求照 18.3.1 的写法用 `__IPHONE_OS_VERSION_MAX_ALLOWED >= 180000`。实测这个写法在 16.1 目标上无效。
 
-本机一次最小复现，用 `clang -target arm64e-apple-ios16.1 -Wunguarded-availability-new` 编译一个只引用 `UIWritingToolsBehavior` 的 `.m` 文件：
+本机一次最小复现：一个 `.m` 文件声明 `typedef long UIWritingToolsBehavior __attribute__((availability(ios,introduced=18.0)));`，把这个名字的引用包在 `#if COND` 里，编译命令是 `clang -target arm64e-apple-ios16.1 -Wunguarded-availability-new -Werror=unguarded-availability -DCOND='<条件>' -c`（与 626 树的 xcconfig 一致，那一行带 `-Werror=unguarded-availability`）：
 
-| 定义 | 退出码 |
-| --- | --- |
-| `-D__IPHONE_OS_VERSION_MAX_ALLOWED=270200 -D__IPHONE_OS_VERSION_MIN_REQUIRED=160100` | 1，仍报 `is only available on iOS 18.0 or newer` |
-| `-D__IPHONE_OS_VERSION_MIN_REQUIRED=160100` | 0 |
-| `-D__IPHONE_OS_VERSION_MIN_REQUIRED=180000` | 0 |
+| `COND` | 定义 | `-target` | 退出码 |
+| --- | --- | --- | --- |
+| `__IPHONE_OS_VERSION_MAX_ALLOWED >= 180000` | `-D__IPHONE_OS_VERSION_MAX_ALLOWED=270200 -D__IPHONE_OS_VERSION_MIN_REQUIRED=160100` | `arm64e-apple-ios16.1` | 1，仍报 `is only available on iOS 18.0 or newer` |
+| `__IPHONE_OS_VERSION_MIN_REQUIRED >= 180000` | `-D__IPHONE_OS_VERSION_MIN_REQUIRED=160100` | `arm64e-apple-ios16.1` | 0 |
+| `__IPHONE_OS_VERSION_MIN_REQUIRED >= 180000` | `-D__IPHONE_OS_VERSION_MIN_REQUIRED=180000` | `arm64e-apple-ios18.0` | 0 |
+
+第三行把 `-target` 一并换成 `ios18.0`。只把部署宏写成 180000 而 `-target` 仍是 `ios16.1` 时，同一条件算出的仍是 1，clang 判定越界用的是 `-target` 给定的部署目标，不是命令行上的宏；那一形状不属于本表要比较的两条臂。
+
+把表头那条命令去掉 `-Werror=unguarded-availability`，三行都退出 0；第一行那次编译仍打印一条 `[-Wunguarded-availability-new]` warning，构建是否停下来取决于 xcconfig 里有没有把这个诊断提升成 error，见第 2 节。
 
 原因是两者的语义不同。`MAX_ALLOWED` 回答「这套 SDK 里有没有这个符号」，Xcode 27.2 的 SDK 有全部十个名字，所以它恒为真；clang 用来判定越界的量是部署目标 `MIN_REQUIRED`。18.3.1 自己那行 `MAX_ALLOWED` 在 18.3.1 的构建配置下能通过，是因为它的 xcconfig 根本不把这组警告当错误（见第 2 节），不是因为那个条件算出了正确结果。
 
@@ -73,10 +77,10 @@ tower 已在 mission Notes 里把这条字面要求改判为「用能真正消�
 
 消费者清单是对 626 树做 frame 审计得到的，逐处确认在宏块内：
 
-- `WKWebViewInternal.h:639-644`，`CocoaWritingToolsResultOptions` 的声明与 `writingToolsResultOptions` 属性。
-- `WKContentViewInteraction.mm:14247`，`CocoaWritingToolsBehavior` 的使用点。
-- `WKWebView.mm:2662`，整个 Writing Tools API 段落。
-- `WKWebViewConfiguration.mm:618`，`writingToolsBehavior` 的设置方法与读取方法。
+- `WKWebViewInternal.h:644`，`- (CocoaWritingToolsResultOptions)allowedWritingToolsResultOptions` 的声明（宏块自 `:639` 起）。
+- `WKContentViewInteraction.mm:14352` 与 `:14357`，`allowedWritingToolsResultOptions` 与 `writingToolsBehavior` 的实现（宏块自 `:14247` 起）。这个文件里 `CocoaWritingToolsBehavior` 出现 0 次。
+- `WKWebView.mm:2693-2695`，`-writingToolsBehavior` 的实现及其对 `convertToCocoaWritingToolsBehavior` 的调用（宏块自 `:2662` 起）。
+- `WKWebViewConfiguration.mm:630` 与 `:635`，`-setWritingToolsBehavior:` 与 `-writingToolsBehavior`（宏块自 `:618` 起）。
 - `WKWebViewConfiguration.h:244` 的那一个声明是唯一在宏块外的消费者，它单独改（见 4.3）。
 
 所以恢复 18.3.1 的条件形状，把 `PlatformEnableCocoa.h` 的宏改成带版本项：

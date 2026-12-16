@@ -3662,13 +3662,15 @@ jobs:
           #
           # ENABLE_WRITING_TOOLS is the seam for the ten Writing Tools names, not a gate on the nine
           # constants: CocoaWritingToolsTypes.h opens with that macro and so does every consumer of
-          # the two aliases (WKWebViewInternal.h:639-644, WKContentViewInteraction.mm:14247,
-          # WKWebView.mm:2662, WKWebViewConfiguration.mm:618). Closing the macro alone would also
-          # delete two public properties their headers declare with no guard, so the patch hoists
-          # -isWritingToolsActive and -setSupportsAdaptiveImageGlyph:/supportsAdaptiveImageGlyph out
-          # of the block first. A 16.1 build that lost either would not fail: clang would
-          # auto-synthesise the property and return 0 silently. The checker requires both to sit
-          # outside the block, which is what keeps that from returning.
+          # the two aliases. WKWebViewInternal.h:644 declares allowedWritingToolsResultOptions;
+          # WKContentViewInteraction.mm:14352 and :14357 implement that and writingToolsBehavior;
+          # WKWebView.mm:2693-2695 implements writingToolsBehavior; WKWebViewConfiguration.mm:630 and
+          # :635 set and read it. Closing the macro alone would also delete two public properties
+          # their headers declare with no guard, so the patch hoists -isWritingToolsActive and
+          # -setSupportsAdaptiveImageGlyph:/supportsAdaptiveImageGlyph out of the block first. A 16.1
+          # build that lost either would not fail: clang would auto-synthesise the property and
+          # return 0 silently. The checker requires both to sit outside the block, which is what
+          # keeps that from returning.
           #
           # This step runs whenever apply_patch is true, including a run whose apply loop skipped a
           # patch, because that run skips the post-apply check too.
