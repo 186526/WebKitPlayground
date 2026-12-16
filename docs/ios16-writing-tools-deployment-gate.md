@@ -199,17 +199,77 @@ python3 scripts/check-writing-tools-gate.py \
 
 - 打上补丁后没有跑过任何构建。本机没有 Xcode 与 iOS SDK，十四个错误是否消失只有 CI 用打过补丁的树构建才能证明。
 - 预处理矩阵证明的是三个宏在 19 个配置下的取值，不是编译结果。它替代不了第 4.3 节与第 5 节那些条件在真实 `-Wunguarded-availability-new` 下的表现，只证明条件算得对。
-- 全量叠加测试在仓库根的 `.tmp/m180/verify` 重建：从 626 树按 `patches/*.patch` 里出现的 `--- a/` 路径复制 103 个文件、提交成基线，再按 glob 顺序逐个 `git apply --unidiff-zero` 两份 worktree dump 之外的补丁。`patches/` 的 68 个补丁文件里，两份 worktree dump（`webkit_iOS_16.3.1-worktree-20260412-004539.patch`、`webkit_iOS_16.4.1-worktree-20260411-143740.patch`）不参与循环，其余 66 张增量补丁 63 个应用、3 个跳过。跳过的是 `ios16-ipc-message-number-translation.patch`、`ios16-xpc-bootstrap-compat.patch`、`ios18-public-sdk-text-extraction-availability.patch`。前两份是因为上下文对不上被 `git apply` 拒绝：`ios16-ipc-message-number-translation.patch` 在 `Connection.cpp:30` 与 `Connection.h:452` 匹配不到，它另有一份 `-626.patch` 按树形状二选一；`ios16-xpc-bootstrap-compat.patch` 在 `AuxiliaryProcess.h:213` 与 `XPCServiceEntryPoint.h:93` 匹配不到。第三份要的 `Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 树里不存在。
+- 全量叠加测试在 `.tmp/m180/verify` 重建：从 626 树按 `patches/*.patch` 里出现的 `--- a/` 路径复制文件、提交成基线，再按 glob 顺序逐个 `git apply --unidiff-zero` 两份 worktree dump 之外的补丁。`patches/` 的 68 个补丁文件里，两份 worktree dump（`webkit_iOS_16.3.1-worktree-20260412-004539.patch`、`webkit_iOS_16.4.1-worktree-20260411-143740.patch`）不参与循环，其余 66 张增量补丁 63 个应用、3 个跳过。跳过的是 `ios16-ipc-message-number-translation.patch`、`ios16-xpc-bootstrap-compat.patch`、`ios18-public-sdk-text-extraction-availability.patch`。前两份是因为上下文对不上被 `git apply` 拒绝：`ios16-ipc-message-number-translation.patch` 在 `Connection.cpp:30` 与 `Connection.h:452` 匹配不到，它另有一份 `-626.patch` 按树形状二选一；`ios16-xpc-bootstrap-compat.patch` 在 `AuxiliaryProcess.h:213` 与 `XPCServiceEntryPoint.h:93` 匹配不到。第三份要的 `Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 树里不存在。
+
+下面这段脚本重建同一棵全量树，落在 `.tmp/m180/attrib/full`，与 `.tmp/m180/verify` 用 `diff -rq --exclude=.git` 比对为空；同时从同一个基线建一棵只打本文两张补丁的树 `.tmp/m180/attrib/solo`，用于归因。
 
 ```sh
-W=.tmp/m180/verify
-mkdir -p "$W" && git -C "$W" init -q .
-# 把 patches/*.patch 里每个 --- a/<path> 对应的 .tmp626/<path> 复制进 $W，然后提交成基线
-git -C "$W" add -A -f && git -C "$W" -c user.name=b -c user.email=b@b commit -q -m baseline
-for p in "$PWD"/patches/*.patch; do
-  case "$(basename "$p")" in webkit_iOS_*-worktree-*) continue;; esac
-  git -C "$W" apply --unidiff-zero "$p" || echo "skip $(basename "$p")"
+# 在任意目录执行；三处路径都写成绝对变量。
+# R 指向同时含有本文两张补丁的树：合并前用分支工作树，合并后改回仓库根。
+R=/home/real186/project/ipad-pro-m2/WebKitPlayground/.tower/worktrees/wt-180
+T=/home/real186/project/ipad-pro-m2/.tmp/m180/attrib
+B=/home/real186/project/ipad-pro-m2/.tmp626
+rm -rf "$T"; mkdir -p "$T/base" "$T/full" "$T/solo"
+# 1) 基线：patches/*.patch 里每个 --- a/<path> 对应的 626 树文件
+python3 - "$T" "$B" "$R" <<'PY'
+import glob,re,os,sys,shutil
+T,B,R=sys.argv[1:4]
+paths=set()
+for f in sorted(glob.glob(os.path.join(R,'patches/*.patch'))):
+    for m in re.finditer(r'^--- a/(\S+)', open(f,encoding='utf-8',errors='replace').read(), re.M):
+        paths.add(m.group(1))
+for p in sorted(paths):
+    src=os.path.join(B,p)
+    if os.path.exists(src):
+        dst=os.path.join(T,'base',p)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+PY
+cp -a "$T/base/." "$T/full/"; cp -a "$T/base/." "$T/solo/"
+for d in full solo; do
+  git -C "$T/$d" init -q .
+  git -C "$T/$d" add -A -f
+  git -C "$T/$d" -c user.name=b -c user.email=b@b commit -q -m baseline
 done
+# 2) full 按 glob 顺序逐个打，两份 worktree dump 不参与
+for p in "$R"/patches/*.patch; do
+  case "$(basename "$p")" in webkit_iOS_*-worktree-*) continue;; esac
+  git -C "$T/full" apply --unidiff-zero "$p" || echo "skip $(basename "$p")"
+done
+# 3) solo 只打本文两个补丁，任一张失败即中止
+for b in ios16-writing-tools-deployment-gate.patch \
+         ios16-text-cursor-and-conversation-context-gate.patch; do
+  git -C "$T/solo" apply --unidiff-zero "$R/patches/$b" || { echo "apply failed: $b"; exit 1; }
+done
+test -n "$(git -C "$T/solo" diff --name-only)" || { echo "solo 未被修改"; exit 1; }
+git -C "$T/solo" diff --stat
+# 4) 归因：只出现在 full、不出现在 solo 的行，按 glob 顺序归属到第一张新增它的补丁
+python3 - "$T" "$R" <<'PY'
+import glob,re,os,sys
+T,R=sys.argv[1:3]
+def lines(p): return set(l for l in open(p,encoding='utf-8',errors='replace').read().split('\n') if l.strip())
+target='Source/WTF/wtf/PlatformHave.h'
+need=lines(f'{T}/full/{target}') - lines(f'{T}/solo/{target}')
+print('lines only in full:', len(need))
+covered=set(); n=0
+for f in sorted(glob.glob(os.path.join(R,'patches/*.patch'))):
+    if re.match(r'webkit_iOS_.*-worktree-', os.path.basename(f)): continue
+    txt=open(f,encoding='utf-8',errors='replace').read()
+    cur=None; added=set()
+    for line in txt.split('\n'):
+        if line.startswith('diff --git '): cur=line.split(' b/')[-1] if ' b/' in line else None
+        elif line.startswith('+++ b/'): cur=line[6:]
+        elif cur==target and line.startswith('+') and not line.startswith('+++'): added.add(line[1:])
+    new = added & need - covered
+    if new: n+=1; covered |= new
+print('patches:', n, 'unaccounted:', len(need-covered))
+PY
 ```
 
-单独应用的结果与这一份全量叠加逐文件比对：`PlatformEnableCocoa.h`、`WKWebViewConfiguration.h`、`WKWebViewConfiguration.mm` 三份逐字节相同；`WKWebView.mm` 的差异只有 `ios16-liquid-glass-deployment-gate.patch` 的四行（两处 `#else` 改成 `#elif HAVE(LIQUID_GLASS)`、一处加 `#if HAVE(LIQUID_GLASS)` 与 `#endif`）；`PlatformHave.h` 里本文那两个宏块与单独应用的结果完全相同，其余差异来自 `ios16-iosurface-alpha-channel-mode-gate.patch` 与 `ios16-passkit-deferred-payment-gate.patch`。没有在 626 树上直接打补丁（那棵树只读）。
+`R` 必须指向同时含有这两张补丁的树。合并之前主检出的 `patches/` 只有 66 张，缺 `ios16-writing-tools-deployment-gate.patch` 与 `ios16-text-cursor-and-conversation-context-gate.patch`：在那里跑，两处 `git apply` 都会失败，`full` 照常跑完而 `solo` 停在裸基线，归因结果失去前提。脚本对两处 `apply` 都写了 `|| exit 1`，并在打完后要求 `git -C "$T/solo" diff --name-only` 非空，缺少补丁时以退出码 1 中止。合并之后把 `R` 改回 `/home/real186/project/ipad-pro-m2/WebKitPlayground` 即可，断言无需改动。
+
+单独应用的结果与这一份全量叠加逐文件比对：两棵树共 104 份文件，其中 103 份两边都有，25 份逐字节相同、78 份不同；另一份 `Source/WebKit/Platform/IPC/MessageNumberTranslation.h` 只出现在全量树，由 `ios16-ipc-message-number-translation-626.patch` 新建。本文改的五份里，`PlatformEnableCocoa.h`、`WKWebViewConfiguration.h`、`WKWebViewConfiguration.mm` 三份逐字节相同；`WKWebView.mm` 有 `ios16-liquid-glass-deployment-gate.patch` 带来的改动，`diff -u` 数到 4 行新增、2 行删除、3 个 hunk（两处 `#else` 改成 `#elif HAVE(LIQUID_GLASS)`，一处加 `#if HAVE(LIQUID_GLASS)` 与 `#endif`，两处 `#else` 是被替换的旧行）；`PlatformHave.h` 里本文那两个宏块与单独应用的结果完全相同。
+
+`PlatformHave.h` 其余部分与单独应用不同，差异来自 20 张增量补丁。上面第 4 步按「只出现在全量叠加树、不出现在单独应用树的行」统计，输出 `lines only in full: 200` 与 `patches: 20 unaccounted: 0`，也就是这个文件有 200 行这样的内容，逐个归属到补丁时 20 张各认领一部分、剩余 0 行无归属：`ios16-advanced-privacy-protections-deployment-gate` 10 行、`ios16-avaudioapplication-deployment-gate` 11 行、`ios16-avsamplebuffer-video-renderer-gate` 6 行、`ios16-cg-path-continuous-rounded-rect-gate` 11 行、`ios16-cgstyle-colormatrix-blur-gate` 6 行、`ios16-cm-tagged-buffer-group-gate` 2 行、`ios16-content-swipe-gesture-recognizer-deployment-gate` 11 行、`ios16-corecrypto-curve25519-inline` 11 行、`ios16-coregraphics-pdf-area-of-interest-gate` 5 行、`ios16-ctfontmanager-memory-safe-gate` 12 行、`ios16-imageio-hdr-surface-gate` 26 行、`ios16-iosurface-alpha-channel-mode-gate` 8 行、`ios16-material-hosting-deployment-gate` 17 行、`ios16-nsurl-encoding-invalid-characters-gate` 5 行、`ios16-passkit-deferred-payment-gate` 8 行、`ios16-platform-have-deployment-gates` 23 行、`ios16-secure-coding-nsurlrequest-gate` 3 行、`ios16-ui-glass-effect-deployment-gate` 7 行、`ios16-ui-window-scene-geometry-coordinate-space-gate` 9 行、`ios16-uitouch-rollangle-deployment-gate` 9 行。统计按行去重后计一次，同一行被多张补丁新增时只归给 glob 顺序里第一张；同一张补丁内重复出现的同一行也只计一次。
+
+没有在 626 树上直接打补丁（那棵树只读）。
