@@ -209,6 +209,10 @@ def main() -> int:
     # every error the patch removes. Both readings are pinned here in one case: plain must fail
     # naming the sites, and --needs-gate must answer 0, because either one reading "nothing to do"
     # sends the reworded tree to Build with the same four errors.
+    # The reworded fixture names the iOS 17 types on these three lines. They are the fixture's own
+    # numbers, not the real file's; what is pinned is that every site is reported once per 16.1
+    # configuration, which a name-only assertion could not express.
+    REWORDED_SITES = (13, 15, 20)
     reworded = replace_once(
         "reworded", UNPATCHED, "primaryActionForTextItem:", "primaryActionForItem:")
     reworded = replace_once(
@@ -221,13 +225,17 @@ def main() -> int:
             f"a reworded selector: exits {plain.returncode}/{precheck.returncode}, expected 1/0\n"
             f"{combined}"
         )
-    elif not all(name in plain.stdout for name in
-                 ("UITextItemContentTypeLink", "UITextItemMenuConfiguration", "UITextItem ")):
-        # The sites are pinned against the plain run alone. The precheck prints every one of them
-        # too, so a union of both outputs would pass even if the plain run named only the first;
-        # and the fixture is synthetic, so the assertion is on the three names rather than on line
-        # numbers the fixture does not share with the real file.
-        failures.append(f"a reworded selector: plain does not name every site\n{plain.stdout}")
+    elif not all(
+        plain.stdout.count(f"compiled into the {configuration} build: line {line}:") == 1
+        for configuration in ("iOS 16.1", "macCatalyst 16.1")
+        for line in REWORDED_SITES
+    ):
+        # Each 16.1 configuration must report every site exactly once, anchored to its line number.
+        # Names alone were not enough twice over: the two configurations share the same three names,
+        # so a run that fully reported one of them carried every name; and the checker's own failure
+        # prose contains "UITextItem name", so a bare-name fragment matched any single finding. The
+        # fixture is synthetic, so the anchor is the fixture's own line rather than the real file's.
+        failures.append(f"a reworded selector: plain does not report every site once\n{plain.stdout}")
     elif "needed: " not in precheck.stdout:
         failures.append(f"a reworded selector: --needs-gate does not ask for the patch\n{precheck.stdout}")
     elif "SKIP" in plain.stdout:
