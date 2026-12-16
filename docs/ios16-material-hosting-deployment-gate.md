@@ -35,7 +35,7 @@ macOS 一支带 16.0 判定，iOS 与 macCatalyst 两支只有平台名。`PLATF
 
 最严格的 API 决定阈值。`CAHostingLayer` 只要 iOS 18.0，而 `_glass` 与 `materialEffect(_:in:)` 要 iOS 26.0。把宏写成 `__IPHONE_OS_VERSION_MIN_REQUIRED >= 180000` 会让 18.4 的构建仍然为 1，那六个 iOS 26.0 站点照旧报错。所以判定取 260000，一个门覆盖三类 API。
 
-这条方向由检查脚本的用例表钉住：`iOS 18.4` 一行要求宏为 0。把同一个块改成 180000 后，`scripts/test-check-material-hosting-gate.py` 的用例 `a 180000 gate fails the iOS 18.4 case` 失败，其余用例照旧通过，说明这个版本单独决定 18.4 的答案。
+这条方向由检查脚本的用例表钉住：`iOS 18.4` 一行要求宏为 0。`scripts/test-check-material-hosting-gate.py` 里的 `WEAKER` 夹具就是这个块写成 180000 的形状，两条用例钉住它的答案：`a 180000 gate passes iOS 16.1`（`:287-289`）要求退出码 1、输出含 `FAIL iOS 18.4: HAVE_MATERIAL_HOSTING is 1, expected 0` 且不含 `FAIL iOS 16.1`；`a 180000 gate needs the patch`（`:290`）要求 `--needs-gate` 报 `needed: iOS 18.4`。两条合起来说明 18.0 能过 16.1、只在 18.4 被拦下，所以这一版的门取 26.0 而不是 18.0。
 
 ## 3. 关掉宏之后没有任何悬空引用
 
@@ -151,14 +151,12 @@ macOS 一行 15 取 0、16 取 1，钉住补丁没有动上游给 macOS 的 16.0
 
 独立步骤的条件是 `success()`，不随 `apply_patch` 跳过，所以 `apply_patch=false` 的运行里它仍然回答同一个问题。18.3.1 树没有这个宏也没有这个 Swift 文件，checker 在那里打印 `SKIP` 并以 0 退出。
 
-## 8. 没有一并修改的宏
-
-## 9. 补丁表行与索引条目的位置
+## 8. 补丁表行与索引条目的位置
 
 `README.md` 的补丁表按名字字母序排列，本文这一行却放在 `ios16-*` 表的最后，排在 `ios16-xpc-service-bundle-identifier` 之后，而不是字母序应在的 `ios16-local-current-trait-collection-guard` 之后。原因是那张表里有两行被其他文档按行号引用，`ios16-avsamplebuffer-video-renderer-gate` 与 `ios16-webcore-unguarded-availability-downgrade` 各被一篇文档引到固定行号。表格每行是一条记录，不能折行，所以在这两行之间找不到可以少写一行的位置来抵消插入；把新行放到表尾，只有它之后的引用会动。表尾插入多出的一行由 `ios18-public-sdk-*` 的引言行折成一行抵消。
 
 `docs/` 索引里的条目插在 `Building` 组内，四条索引条目因此被重排为各少一行，`README.md` 的总行数保持 815，`ios16-avsamplebuffer-video-renderer-gate.md`、`ios16-webcore-unguarded-availability-downgrade.md` 与 `ios16-626-xcode27-build-gates.md` 三篇文档里的 README 引用都不用改。
 
-## 10. 没有一并修改的宏
+## 9. 没有一并修改的宏
 
 `HAVE_LIQUID_GLASS`（`PlatformHave.h:1769`）与 `HAVE_UI_GLASS_EFFECT`（`:1740`）在这个头文件里同样只有平台判定，但它们不属于本次修复。原因在 `Source/WebKit/UIProcess/PDF/WKDefaultPDFHUDView.swift`：那里的 `HAVE_LIQUID_GLASS` 只包住 macOS 的 `NSGlassEffectView` 代码，iOS 分支落到 `#else`，所以 16.1 构建不报错，运行 49618991221 的十六行错误里也没有它们。这两处是否需要单独的判定要另行判断，本文与补丁都不动它们。

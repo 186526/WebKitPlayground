@@ -15,7 +15,7 @@ diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
 +   surface in WKMaterialHostingSupport.h:31-73 is wrapped in #if HAVE(MATERIAL_HOSTING), and both
 +   callers sit in the same block -- RemoteLayerTreePropertyApplier.mm:67, :346, :651, :675 and :727,
 +   and RemoteLayerTreeHost.mm:482-489 -- so the host process never asks for a symbol the Swift file
-+   would have provided. AppleVisualEffect.h:46-53 defines its five glass cases under this macro too,
++   would have provided. AppleVisualEffect.h:46-52 defines its five glass cases under this macro too,
 +   so the switch arms that name them preprocess out with it; the one in
 +   RemoteLayerTreePropertyApplier.mm:173-179 at most loses cases. The test goes on the iOS and
 +   macCatalyst arm together, because HAVE_MATERIAL_HOSTING was the macro for both; the macOS arm
