@@ -1,0 +1,47 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1477,7 +1477,22 @@
+ #define HAVE_UISCROLLVIEW_ALLOWS_KEYBOARD_SCROLLING 1
+ #endif
+ 
+-#if !PLATFORM(APPLETV) && !PLATFORM(WATCHOS) && __has_include(<UIKit/UITextCursorDropPositionAnimator.h>)
++// UITextCursorView is iOS 17.0 and UITextCursorDropPositionAnimator is iOS 17.4. The two names reach
++// WKContentViewInteraction.h:662-663 as ivar types, so clang fails the declaration at a 16.1
++// deployment target and the test has to be the deployment target itself:
++//
++//   :662:22  error: 'UITextCursorView' is only available on iOS 17.0 or newer
++//   :663:15  error: 'UITextCursorDropPositionAnimator' is only available on iOS 17.4 or newer
++//
++// __has_include cannot help here: the 27.2 SDK carries the header, so that test is true at every
++// target, which is how this tree compiles both names into a 16.1 build. 170400 is the later of the
++// two introductions, so one term covers both; 170000 would leave the animator an error. The term
++// covers iOS and macCatalyst, the two targets that compile the header containing those ivars
++// (WKContentViewInteraction.h:2 opens with PLATFORM(IOS_FAMILY), which both of them satisfy). The
++// remaining platforms keep the answer upstream gives them, and watchOS and tvOS were already
++// excluded above.
++#if (!(PLATFORM(IOS) || PLATFORM(MACCATALYST)) || __IPHONE_OS_VERSION_MIN_REQUIRED >= 170400) \
++    && !PLATFORM(APPLETV) && !PLATFORM(WATCHOS) && __has_include(<UIKit/UITextCursorDropPositionAnimator.h>)
+ #define HAVE_UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR 1
+ #endif
+ 
+@@ -1733,7 +1748,18 @@
+ #define HAVE_MATERIAL_HOSTING 1
+ #endif
+ 
+-#if !defined(HAVE_UI_CONVERSATION_CONTEXT) && PLATFORM(IOS)
++// UIConversationContext is iOS 18.4, and it reaches four declarations as a type name rather than a
++// message send, so no runtime test can help:
++//
++//   WKWebViewInternal.h:442:15          error: 'UIConversationContext' is only available on iOS 18.4 or newer
++//   WKContentViewInteraction.h:1061:64  error: 'UIConversationContext' is only available on iOS 18.4 or newer
++//
++// Every declaration and every implementation of the type already sits inside
++// HAVE(UI_CONVERSATION_CONTEXT) -- WKWebViewInternal.h:441, WKContentViewInteraction.h:1060 and
++// .mm:14655, WKExtendedTextInputTraits.h:62 and .mm:105, WKWebViewIOS.mm:4431 -- so this one term
++// is what keeps the name out of a 16.1 build. The public property the same type backs is gated
++// separately in WKWebView.h:686 on __IPHONE_OS_VERSION_MIN_REQUIRED >= 180400, the same boundary.
++#if !defined(HAVE_UI_CONVERSATION_CONTEXT) && (PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180400)
+ #define HAVE_UI_CONVERSATION_CONTEXT 1
+ #endif
+ 

@@ -189,6 +189,7 @@ IMAGEIO_HDR = "docs/ios16-imageio-hdr-surface-gate.md"
 NSURL_ENCODING = "docs/ios16-nsurl-encoding-invalid-characters-gate.md"
 MATERIAL_HOSTING = "docs/ios16-material-hosting-deployment-gate.md"
 UITEXTITEM = "docs/ios16-uitextitem-warning-view-deployment-gate.md"
+WRITING_TOOLS = "docs/ios16-writing-tools-deployment-gate.md"
 
 # The heading each section carries. A renamed or renumbered section fails here, because the manifest
 # is filed under that title.
@@ -210,6 +211,7 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     (NSURL_ENCODING, "7. 工作流的注册位置"),
     (MATERIAL_HOSTING, "7. 工作流里的注册"),
     (UITEXTITEM, "7. 工作流里的注册"),
+    (WRITING_TOOLS, "7. 工作流里的注册"),
 )
 
 
@@ -786,6 +788,105 @@ REGISTRATIONS: tuple[Registration, ...] = (
         "if ! python3 scripts/check-uitextitem-warning-view-gate.py",
         r'^\s*if ! python3 scripts/check-uitextitem-warning-view-gate\.py \\$',
     ),
+    # Writing Tools / text cursor / conversation context: two patches, two flags, two prechecks, two
+    # echoes, two case arms, two rechecks and one step. The step is registered once because one run
+    # over the six files answers both halves.
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "ref_needs_text_cursor_and_conversation_context_gate=0",
+        r"^\s*ref_needs_text_cursor_and_conversation_context_gate=0$",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "ref_needs_writing_tools_gate=0",
+        r"^\s*ref_needs_writing_tools_gate=0$",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "check-writing-tools-gate.py --needs-gate --scope platform-have",
+        r"check-writing-tools-gate\.py --needs-gate --scope platform-have",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "check-writing-tools-gate.py --needs-gate --scope writing-tools",
+        r"check-writing-tools-gate\.py --needs-gate --scope writing-tools",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "::error::check-writing-tools-gate.py cannot read PlatformHave.h",
+        r"::error::check-writing-tools-gate\.py cannot read PlatformHave\.h",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "::error::check-writing-tools-gate.py cannot read PlatformEnableCocoa.h",
+        r"::error::check-writing-tools-gate\.py cannot read PlatformEnableCocoa\.h",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "the text cursor and conversation context gate patch is required in ${WEBKIT_REF}:",
+        r"the text cursor and conversation context gate patch is required in \$\{WEBKIT_REF\}:",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "the Writing Tools gate patch is required in ${WEBKIT_REF}:",
+        r"the Writing Tools gate patch is required in \$\{WEBKIT_REF\}:",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "ios16-text-cursor-and-conversation-context-gate.patch)",
+        r"^\s*ios16-text-cursor-and-conversation-context-gate\.patch\)$",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "ios16-writing-tools-deployment-gate.patch)",
+        r"^\s*ios16-writing-tools-deployment-gate\.patch\)$",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "already keys the text cursor and conversation context macros on a deployment target",
+        r"already keys the text cursor and conversation context macros on a deployment target",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "already keys ENABLE_WRITING_TOOLS on a deployment target",
+        r"already keys ENABLE_WRITING_TOOLS on a deployment target",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        'basename "$p")" = ios16-text-cursor-and-conversation-context-gate.patch',
+        r'basename "\$p"\)" = ios16-text-cursor-and-conversation-context-gate\.patch',
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        'basename "$p")" = ios16-writing-tools-deployment-gate.patch',
+        r'basename "\$p"\)" = ios16-writing-tools-deployment-gate\.patch',
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "check-writing-tools-gate.py --scope platform-have",
+        r"check-writing-tools-gate\.py --scope platform-have \\?$",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "check-writing-tools-gate.py --scope writing-tools",
+        r"check-writing-tools-gate\.py --scope writing-tools",
+    ),
 )
 
 
@@ -843,6 +944,11 @@ STEP_REGISTRATIONS: tuple[StepRegistration, ...] = (
         UITEXTITEM,
         "7. 工作流里的注册",
         "Check the two UITextItem delegate methods are compiled out below iOS 17.0",
+    ),
+    StepRegistration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "Check the Writing Tools, text cursor and conversation context names are out of a 16.1 build",
     ),
 )
 

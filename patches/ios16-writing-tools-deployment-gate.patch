@@ -1,0 +1,126 @@
+diff --git a/Source/WTF/wtf/PlatformEnableCocoa.h b/Source/WTF/wtf/PlatformEnableCocoa.h
+--- a/Source/WTF/wtf/PlatformEnableCocoa.h
++++ b/Source/WTF/wtf/PlatformEnableCocoa.h
+@@ -1093,8 +1093,35 @@
+ #define ENABLE_WK_WEB_EXTENSIONS_IN_WEBDRIVER ENABLE_WK_WEB_EXTENSIONS
+ #endif
+ 
++// Writing Tools is iOS 18.0. Every name in the family -- UIWritingToolsBehavior (18.0) and the nine
++// UIWritingToolsResult/Behavior constants -- is introduced there, and eight of those ten errors are
++// raised by WebCore's PrivateHeader CocoaWritingToolsTypes.h, which is compiled once per include and
++// not per call site:
++//
++//   WKWebViewConfiguration.h:244:23       'UIWritingToolsBehavior' is only available on iOS 18.0
++//   CocoaWritingToolsTypes.h:36,38-41,45-48  nine names, 'only available on iOS 18.0 or newer'
++//
++// The macro is the seam because that whole file opens with #if ENABLE(WRITING_TOOLS), and so does
++// every consumer of the two aliases: WKWebViewInternal.h:639-644, WKContentViewInteraction.mm:14247,
++// WKWebView.mm:2662 and WKWebViewConfiguration.mm:618 all sit inside it. Gating the header instead
++// would delete the aliases while those consumers stayed, and gating them all would repeat the same
++// condition in five files. 18.3.1 spells the condition this way for that reason.
++//
++// The iOS arm needs __IPHONE_OS_VERSION_MIN_REQUIRED, not MAX_ALLOWED. MAX_ALLOWED states what the
++// SDK carries, and the 27.2 SDK carries all ten names, so a MAX_ALLOWED test is true at a 16.1
++// deployment target and clears nothing; 18.3.1's own header test is that shape and would be a no-op
++// here. Measured with clang -target arm64e-apple-ios16.1 -D__IPHONE_OS_VERSION_MAX_ALLOWED=270200
++// -D__IPHONE_OS_VERSION_MIN_REQUIRED=160100: the MAX_ALLOWED form still reports 'UIWritingToolsBehavior'
++// is only available on iOS 18.0 or newer, the MIN_REQUIRED form compiles clean, and it compiles clean
++// at 18.0 as well. visionOS keeps its own answer through PLATFORM(VISION).
++//
++// macOS carries __MAC_OS_X_VERSION_MIN_REQUIRED >= 150000 for the same reason, keyed to the same
++// version WKWebViewConfiguration.h:245 already used for the AppKit arm of writingToolsBehavior. Without
++// it this macro would be 1 on a macOS 14 target where the header drops that property, so the
++// implementation below would reference a type the declaration does not name.
+ #if !defined(ENABLE_WRITING_TOOLS) \
+-    && (PLATFORM(MAC) || PLATFORM(IOS) || PLATFORM(MACCATALYST) || PLATFORM(VISION))
++    && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 150000) || PLATFORM(VISION) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000))
+ #define ENABLE_WRITING_TOOLS 1
+ #endif
+ 
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
+@@ -2659,10 +2659,15 @@ std::optional<WebCore::JSHandleIdentifier> WebKit::jsHandleIdentifierInFrame(con
+     return std::nullopt;
+ }
+ 
+-#if ENABLE(WRITING_TOOLS)
+-
+-#pragma mark - Writing Tools API
+-
++// writingToolsActive is a public property, declared with no guard at WKWebView.h:705, and in this
++// tree its implementation sits inside the ENABLE(WRITING_TOOLS) block below even though the method
++// body tests the same macro again and has an #else that returns NO. That inner #else is only
++// reachable once the outer guard is gone, so the method belongs outside it. It has to be, or a 16.1
++// build leaves the declared property to auto-synthesis: clang would invent an ivar and a getter
++// returning 0, which is the value the #else branch states, but a declared API losing its stated
++// implementation is not something a build should decide by accident. The body keeps its own
++// conditional, so _page->isWritingToolsActive() is compiled only where the page proxy declares it
++// (WebPageProxy.h:2851-2854, itself inside ENABLE(WRITING_TOOLS)).
+ - (BOOL)isWritingToolsActive
+ {
+ #if ENABLE(WRITING_TOOLS)
+@@ -2672,6 +2677,10 @@ std::optional<WebCore::JSHandleIdentifier> WebKit::jsHandleIdentifierInFrame(con
+ #endif
+ }
+ 
++#if ENABLE(WRITING_TOOLS)
++
++#pragma mark - Writing Tools API
++
+ - (void)_clearWritingToolsPreservedNodes
+ {
+ #if ENABLE(WRITING_TOOLS)
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h
+@@ -237,7 +237,19 @@ on the system setting.
+     */
+ @property (nonatomic) BOOL supportsAdaptiveImageGlyph WK_API_AVAILABLE(macos(15.0), ios(18.0), visionos(2.0));
+ 
+-#if TARGET_OS_IOS || (defined(TARGET_OS_VISION) && TARGET_OS_VISION && __VISION_OS_VERSION_MIN_REQUIRED >= 20400)
++// The iOS/iPadOS arm has to test the deployment target, not the SDK. UIWritingToolsBehavior is
++// iOS 18.0 and clang reports the type in this declaration at a 16.1 target:
++//
++//   :244:23  error: 'UIWritingToolsBehavior' is only available on iOS 18.0 or newer
++//
++// 18.3.1 writes __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000 here, but MAX_ALLOWED answers what the SDK
++// carries and the 27.2 SDK carries the type, so that test is true at a 16.1 target and the error
++// stays (measured with clang -D__IPHONE_OS_VERSION_MAX_ALLOWED=270200). MIN_REQUIRED is the test that
++// clears it. macCatalyst needs no separate term: TARGET_OS_IOS is 1 on that platform too, and it
++// lowers the same __IPHONE_OS_VERSION_MIN_REQUIRED, so this arm follows the macro that decides
++// whether the property has an implementation below.
++#if (TARGET_OS_IOS && __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000) \
++    || (defined(TARGET_OS_VISION) && TARGET_OS_VISION && __VISION_OS_VERSION_MIN_REQUIRED >= 20400)
+ /*! @abstract The preferred behavior of Writing Tools.
+     @discussion The default behavior is equivalent to `UIWritingToolsBehaviorLimited`.
+     */
+diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm
+--- a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm
++++ b/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm
+@@ -615,8 +615,13 @@ SUPPRESS_NODELETE static NSString *NODELETE defaultApplicationNameForUserAgent()
+ }
+ #endif
+ 
+-#if ENABLE(WRITING_TOOLS)
+-
++// supportsAdaptiveImageGlyph is a public API introduced in iOS 18.0, not a Writing Tools API, and it
++// is declared unconditionally at WKWebViewConfiguration.h:238. It sits first in the block below in
++// this tree only by accident of ordering, so the Writing Tools gate would delete its implementation
++// and leave the property an empty stored ivar on every iOS 16.1 build. It moves out of the block and
++// keeps its behaviour at every target: the two methods forward to the private
++// _setMultiRepresentationHEICInsertionEnabled, which answers through
++// ENABLE(MULTI_REPRESENTATION_HEIC) at :1559-1573 and returns NO when that macro is 0.
+ - (void)setSupportsAdaptiveImageGlyph:(BOOL)supportsAdaptiveImageGlyph
+ {
+     [self _setMultiRepresentationHEICInsertionEnabled:supportsAdaptiveImageGlyph];
+@@ -627,6 +632,8 @@ SUPPRESS_NODELETE static NSString *NODELETE defaultApplicationNameForUserAgent()
+     return [self _multiRepresentationHEICInsertionEnabled];
+ }
+ 
++#if ENABLE(WRITING_TOOLS)
++
+ - (void)setWritingToolsBehavior:(CocoaWritingToolsBehavior)writingToolsBehavior
+ {
+     _pageConfiguration->setWritingToolsBehavior(WebKit::convertToWebWritingToolsBehavior(writingToolsBehavior));
