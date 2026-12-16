@@ -221,12 +221,17 @@ def main() -> int:
             f"a reworded selector: exits {plain.returncode}/{precheck.returncode}, expected 1/0\n"
             f"{combined}"
         )
-    elif not all(fragment in combined for fragment in
-                 ("an iOS 17 UITextItem name is compiled into the iOS 16.1 build",
-                  "UITextItemContentTypeLink", "UITextItemMenuConfiguration", "needed: ")):
-        failures.append(f"a reworded selector: a fragment is missing from the output\n{combined}")
+    elif not all(name in plain.stdout for name in
+                 ("UITextItemContentTypeLink", "UITextItemMenuConfiguration", "UITextItem ")):
+        # The sites are pinned against the plain run alone. The precheck prints every one of them
+        # too, so a union of both outputs would pass even if the plain run named only the first;
+        # and the fixture is synthetic, so the assertion is on the three names rather than on line
+        # numbers the fixture does not share with the real file.
+        failures.append(f"a reworded selector: plain does not name every site\n{plain.stdout}")
+    elif "needed: " not in precheck.stdout:
+        failures.append(f"a reworded selector: --needs-gate does not ask for the patch\n{precheck.stdout}")
     elif "SKIP" in plain.stdout:
-        failures.append(f"a reworded selector: the plain run skipped the file\n{combined}")
+        failures.append(f"a reworded selector: the plain run skipped the file\n{plain.stdout}")
     else:
         print("PASS a reworded selector fails plain and needs the patch")
 
