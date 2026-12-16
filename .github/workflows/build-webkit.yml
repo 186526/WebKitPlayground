@@ -860,6 +860,7 @@ jobs:
           ref_needs_uikit_scrollbar_color_gate=0
           ref_needs_content_swipe_gesture_recognizer_gate=0
           ref_needs_material_hosting_gate=0
+          ref_needs_uitextitem_warning_view_gate=0
           ref_needs_ui_glass_effect_gate=0
           ref_needs_uitouch_rollangle_gate=0
           ref_needs_coregraphics_gate=0
@@ -1522,6 +1523,31 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-uitextitem-warning-view-deployment-gate.patch gates the two UITextViewDelegate
+          # methods _WKWarningView.mm:526 and :534 declares on the two names UITextItem,
+          # UITextItemContentTypeLink and UITextItemMenuConfiguration, all iOS 17.0, and puts the
+          # 18.3.1 -textView:shouldInteractWithURL:inRange:interaction: delegate in the #else arm.
+          # The 626 file declares both methods with no API_AVAILABLE, so a 16.1 build is four
+          # -Wunguarded-availability-new errors on the declaration itself: build of run 49726369746
+          # stopped at :526:73, :528:33, :534:4 and :534:96. A respondsToSelector: test cannot reach
+          # a type reference, so the fix is a preprocessor one. The fallback is not decoration:
+          # -clickedOnLink: at :569 is the only resolver for the two sentinels the safe-browsing
+          # warning attaches to its links, and HAVE_SAFE_BROWSING is on for every iOS build, so
+          # dropping the methods alone would leave those links to UITextView's default handling. The
+          # 18.3.1 tree has neither method, so the checker prints SKIP and answers 3 there. A ref
+          # whose file already carries the gate and the fallback answers 3 as well. Exit 1 means the
+          # file exists but cannot be read or preprocessed, which must stop the run here instead of
+          # being read as a skip.
+          uitextitem_warning_view_gate_status=0
+          python3 scripts/check-uitextitem-warning-view-gate.py --needs-gate \
+            --source WebKit/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm \
+            || uitextitem_warning_view_gate_status=$?
+          if [ "$uitextitem_warning_view_gate_status" = 0 ]; then
+            ref_needs_uitextitem_warning_view_gate=1
+          elif [ "$uitextitem_warning_view_gate_status" != 3 ]; then
+            echo "::error::check-uitextitem-warning-view-gate.py cannot read or preprocess WebKit/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm, so whether ${WEBKIT_REF} needs patches/ios16-uitextitem-warning-view-deployment-gate.patch cannot be decided."
+            exit 1
+          fi
           # patches/ios16-ui-glass-effect-deployment-gate.patch adds the iOS 26.0 clause that 626
           # dropped from HAVE_UI_GLASS_EFFECT. The 626 tree keys the macro on
           # PLATFORM(IOS), PLATFORM(MACCATALYST) and PLATFORM(APPLETV) alone, so a 16.1 build
@@ -1840,6 +1866,7 @@ jobs:
           echo "the PassKit deferred payments deployment-target gate is required in ${WEBKIT_REF}: ${ref_needs_passkit_deferred_payments_gate}"
           echo "the content swipe gesture recognizer gate patch is required in ${WEBKIT_REF}: ${ref_needs_content_swipe_gesture_recognizer_gate}"
           echo "the material hosting gate patch is required in ${WEBKIT_REF}: ${ref_needs_material_hosting_gate}"
+          echo "the UITextItem warning view gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitextitem_warning_view_gate}"
           echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
           echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
           echo "the CoreGraphics colour-matrix and PDF area-of-interest gate patches are required in ${WEBKIT_REF}: ${ref_needs_coregraphics_gate}"
@@ -2309,6 +2336,21 @@ jobs:
                     exit 1
                   fi
                   ;;
+                ios16-uitextitem-warning-view-deployment-gate.patch)
+                  # A ref whose _WKWarningView.mm declares the iOS 17 UITextItem delegate methods
+                  # needs this patch: at a 16.1 deployment target the declarations themselves are
+                  # -Wunguarded-availability-new errors, which is what run 49726369746 stopped on.
+                  # 18.3.1 has neither method, so the gate answers 3 there and a skip is correct, and
+                  # a ref that already carries the gate and the fallback answers 3 as well. What must
+                  # not pass silently is a ref that still declares the methods bare and whose file no
+                  # longer matches the hunk: that ref keeps the four errors this patch removes.
+                  if [ "$ref_needs_uitextitem_warning_view_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} has no unguarded UITextItem delegate method to gate: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios16-uitouch-rollangle-deployment-gate.patch)
                   # A ref whose HAVE_UITOUCH_ROLLANGLE block names the platform alone needs this
                   # patch: at a 16.1 deployment target the read at
@@ -2695,6 +2737,20 @@ jobs:
               if ! python3 scripts/check-material-hosting-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The UITextItem warning view gate has the same failure shape: a ref whose delegate
+            # methods were reworded while the file stayed otherwise the same can still read as "no
+            # unguarded method", so the gate leaves the flag at 0 and the loop skips a patch the tree
+            # still needs. When the patch does apply, the plain run against the patched file is the
+            # proof it landed: it requires no UITextItem name to survive the 16.1 or macCatalyst 16.1
+            # preprocessing, both methods to survive at 17.0, the deprecated delegate to be reachable
+            # at 16.1 and nowhere else, and -clickedOnLink: to sit under no conditional.
+            if [ "$(basename "$p")" = ios16-uitextitem-warning-view-deployment-gate.patch ]; then
+              if ! python3 scripts/check-uitextitem-warning-view-gate.py \
+                  --source WebKit/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -3268,6 +3324,36 @@ jobs:
           python3 scripts/check-material-hosting-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
+
+      - name: Check the two UITextItem delegate methods are compiled out below iOS 17.0
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-uitextitem-warning-view-deployment-gate.patch is what keeps a 16.1 build
+          # off the iOS 17.0 UITextItem names _WKWarningView.mm names in its delegate declarations.
+          # The 626 file declares two methods with no API_AVAILABLE:
+          #
+          #   :526      -textView:primaryActionForTextItem:defaultAction:   UITextItem
+          #   :528      textItem.contentType == UITextItemContentTypeLink    UITextItemContentType
+          #   :534      -textView:menuConfigurationForTextItem:             UITextItemMenu...
+          #
+          # Build of run 49726369746 stopped on exactly four -Wunguarded-availability-new errors at
+          # :526:73, :528:33, :534:4 and :534:96. The errors are on the type reference in a
+          # declaration, so no respondsToSelector: test can reach them: the fix has to preprocess
+          # the methods out.
+          #
+          # Gating them alone would leave the mobile arm with no link delegate. -clickedOnLink: at
+          # :569 is the only resolver for visitUnsafeWebsiteSentinel() and confirmMalwareSentinel(),
+          # and HAVE_SAFE_BROWSING is on for every iOS build with no deployment-target term
+          # (PlatformHave.h:480-482), so a 16.1 build shows those links. The patch therefore puts the
+          # 18.3.1 -textView:shouldInteractWithURL:inRange:interaction: delegate in the #else arm, so
+          # each target keeps a link path and the two arms never compile together.
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's own post-apply check too. A ref with neither method (the 18.3.1 tree) has
+          # nothing to gate, so the checker prints SKIP and exits 0.
+          python3 scripts/check-uitextitem-warning-view-gate.py \
+            --source WebKit/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm
 
       - name: Check the ImageIO HDR surface is compiled out below its deployment target
         if: success()

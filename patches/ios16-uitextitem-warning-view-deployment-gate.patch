@@ -1,0 +1,52 @@
+diff --git a/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm b/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm
+--- a/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm
++++ b/Source/WebKit/UIProcess/Cocoa/_WKWarningView.mm
+@@ -523,6 +523,30 @@ static RetainPtr<ViewType> makeLabel(NSAttributedString *attributedString)
+     [self layoutText];
+ }
+ 
++// UITextItem, UITextItemContentTypeLink and UITextItemMenuConfiguration are iOS 17.0, and they
++// appear here in the signatures rather than in the bodies, so clang fails the declaration at the
++// 16.1 deployment target and no runtime test can help:
++//
++//   :526:73  'UITextItem' is only available on iOS 17.0 or newer
++//   :528:33  'UITextItemContentTypeLink' is only available on iOS 17.0 or newer
++//   :534:4   'UITextItemMenuConfiguration' is only available on iOS 17.0 or newer
++//   :534:96  'UITextItem' is only available on iOS 17.0 or newer
++//
++// Both methods are optional in UITextViewDelegate, so dropping them below 17.0 keeps the
++// conformance satisfied. The methods cannot simply be dropped, though: they were the only route to
++// -clickedOnLink: on this arm, and that helper is what turns
++// WebKit::BrowsingWarning::visitUnsafeWebsiteSentinel() and confirmMalwareSentinel() into
++// ContinueUnsafeLoad::Yes. HAVE_SAFE_BROWSING is on for every iOS build with no deployment-target
++// term, so a 16.1 build shows those links; without a delegate UITextView would try to open the
++// sentinel URL itself and the user could not get past the warning. The #else arm therefore keeps
++// the -textView:shouldInteractWithURL:inRange:interaction: delegate that the 18.3.1 tree uses and
++// that this tree replaced, so both targets keep a link path.
++//
++// The non-iOS UIKit platforms keep the answer upstream gives them: their SDKs are not what this
++// build lowers to 16.1, so they take the iOS 17 methods as before, and watchOS still drops the
++// menu method through the inner #if.
++#if PLATFORM(WATCHOS) || PLATFORM(APPLETV) || PLATFORM(VISION) \
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170000)
+ - (UIAction *)textView:(UITextView *)textView primaryActionForTextItem:(UITextItem *)textItem defaultAction:(UIAction *)defaultAction
+ {
+     if (textItem.contentType == UITextItemContentTypeLink)
+@@ -538,6 +562,17 @@ static RetainPtr<ViewType> makeLabel(NSAttributedString *attributedString)
+     return nil;
+ }
+ #endif
++#else
++ALLOW_DEPRECATED_DECLARATIONS_BEGIN
++ALLOW_DEPRECATED_IMPLEMENTATIONS_BEGIN
++- (BOOL)textView:(UITextView *)textView shouldInteractWithURL:(NSURL *)URL inRange:(NSRange)characterRange interaction:(UITextItemInteraction)interaction
++ALLOW_DEPRECATED_IMPLEMENTATIONS_END
++ALLOW_DEPRECATED_DECLARATIONS_END
++{
++    [self clickedOnLink:URL];
++    return NO;
++}
++#endif
+ 
+ - (void)didMoveToWindow
+ {
