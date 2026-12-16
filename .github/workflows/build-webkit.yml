@@ -871,6 +871,8 @@ jobs:
           ref_needs_imageio_hdr_gate=0
           ref_needs_avaudioapplication_gate=0
           ref_needs_passkit_deferred_payments_gate=0
+          ref_needs_text_cursor_and_conversation_context_gate=0
+          ref_needs_writing_tools_gate=0
           ref_needs_swift_availability_at_16_1=0
           ref_has_swift_exclusion_list=0
           # Decided once by the step above and read back from the job environment, so the ref gate on
@@ -1594,6 +1596,54 @@ jobs:
               exit 1
             fi
           fi
+          # The two patches ios16-text-cursor-and-conversation-context-gate.patch and
+          # ios16-writing-tools-deployment-gate.patch answer the fourteen
+          # -Wunguarded-availability-new errors Build of run 49838223356 stopped on. Each is decided
+          # by its own --scope, because each owns one half of the tree:
+          #
+          #   platform-have  the HAVE_UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR block (626 keys it on
+          #                  the platform alone, so UITextCursorView at 17.0 and
+          #                  UITextCursorDropPositionAnimator at 17.4 both compile in) and the
+          #                  HAVE_UI_CONVERSATION_CONTEXT block (bare PLATFORM(IOS), UIConversationContext
+          #                  is 18.4)
+          #   writing-tools  the ENABLE_WRITING_TOOLS block plus the header arm it feeds and the two
+          #                  public properties a closed macro would silently delete
+          #
+          # The xcconfig decides whether any of this is an error. 626 lists
+          # -Werror=unguarded-availability at Configurations/CommonBase.xcconfig:119; 18.3.1 does
+          # not at :62, so a 16.1 target there prints diagnostics and stops on nothing, which is why
+          # the checker reads the same file the downgrade gate reads and answers 3 for that ref. A
+          # ref that already carries a gate answers 3 as well, and a ref that defines none of the
+          # three macros (every 16.x and 17.x tag) answers 3. Exit 1 means a file exists but cannot
+          # be read, which must stop the run here instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]; then
+            writing_tools_args=(
+              --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+              --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h
+              --configuration-header WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h
+              --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm
+              --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
+              --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig
+            )
+            text_cursor_status=0
+            python3 scripts/check-writing-tools-gate.py --needs-gate --scope platform-have \
+              "${writing_tools_args[@]}" || text_cursor_status=$?
+            if [ "$text_cursor_status" = 0 ]; then
+              ref_needs_text_cursor_and_conversation_context_gate=1
+            elif [ "$text_cursor_status" != 3 ]; then
+              echo "::error::check-writing-tools-gate.py cannot read PlatformHave.h, WKWebViewConfiguration.h, WKWebView.mm or Configurations/CommonBase.xcconfig, so whether ${WEBKIT_REF} needs patches/ios16-text-cursor-and-conversation-context-gate.patch cannot be decided."
+              exit 1
+            fi
+            writing_tools_status=0
+            python3 scripts/check-writing-tools-gate.py --needs-gate --scope writing-tools \
+              "${writing_tools_args[@]}" || writing_tools_status=$?
+            if [ "$writing_tools_status" = 0 ]; then
+              ref_needs_writing_tools_gate=1
+            elif [ "$writing_tools_status" != 3 ]; then
+              echo "::error::check-writing-tools-gate.py cannot read PlatformEnableCocoa.h, WKWebViewConfiguration.h/.mm, WKWebView.mm or Configurations/CommonBase.xcconfig, so whether ${WEBKIT_REF} needs patches/ios16-writing-tools-deployment-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
 
           # The three patches ios16-cg-path-continuous-rounded-rect-gate.patch,
           # ios16-ctfontmanager-memory-safe-gate.patch and
@@ -1869,6 +1919,8 @@ jobs:
           echo "the UITextItem warning view gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitextitem_warning_view_gate}"
           echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
           echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
+          echo "the text cursor and conversation context gate patch is required in ${WEBKIT_REF}: ${ref_needs_text_cursor_and_conversation_context_gate}"
+          echo "the Writing Tools gate patch is required in ${WEBKIT_REF}: ${ref_needs_writing_tools_gate}"
           echo "the CoreGraphics colour-matrix and PDF area-of-interest gate patches are required in ${WEBKIT_REF}: ${ref_needs_coregraphics_gate}"
           echo "the CoreGraphics SPI allowlist patch is required in ${WEBKIT_REF}: ${ref_needs_coregraphics_spi_allowlist}"
           echo "the secure coding deployment gate patches are required in ${WEBKIT_REF}: ${ref_needs_secure_coding_gates}"
@@ -2484,6 +2536,43 @@ jobs:
                     echo "${WEBKIT_REF} does not take the message number translation: $(git -C WebKit apply --check --unidiff-zero "$PWD/$p" 2>&1 | head -1)"
                   fi
                   ;;
+                ios16-writing-tools-deployment-gate.patch)
+                  # A ref whose ENABLE_WRITING_TOOLS block names the platform alone needs this
+                  # patch: the macro is on for every iOS, macCatalyst, macOS and visionOS build in
+                  # 626, so a 16.1 target compiles WebCore's PrivateHeader
+                  # CocoaWritingToolsTypes.h and its nine iOS 18.0 names, plus
+                  # WKWebViewConfiguration.h:244:23 naming UIWritingToolsBehavior. This is ten of
+                  # the fourteen errors Build of run 49838223356 stopped on. The xcconfig decides
+                  # whether any of them is an error: 18.3.1 leaves the group a warning, so it
+                  # answers 3 and a skip there is correct, and a ref whose block already carries the
+                  # two version terms answers 3 as well. What must not pass silently is a ref the
+                  # checker calls ungated whose lines no longer match the hunk: that ref keeps the
+                  # errors this patch removes.
+                  if [ "$ref_needs_writing_tools_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} already keys ENABLE_WRITING_TOOLS on a deployment target: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
+                ios16-text-cursor-and-conversation-context-gate.patch)
+                  # A ref whose HAVE_UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR and
+                  # HAVE_UI_CONVERSATION_CONTEXT blocks name the platform alone needs this patch: at
+                  # a 16.1 target WKContentViewInteraction.h:662 declares UITextCursorView (17.0),
+                  # :663 declares UITextCursorDropPositionAnimator (17.4), and :1061 together with
+                  # WKWebViewInternal.h:442 declares UIConversationContext (18.4). Those are the
+                  # other four of the fourteen errors in run 49838223356. The same xcconfig rule
+                  # applies: 18.3.1 leaves the group a warning and answers 3, and a ref whose blocks
+                  # are already gated answers 3 too. A ref with neither macro (18.3.1 carries
+                  # HAVE_UI_CONVERSATION_CONTEXT but not the text cursor one, and answers 3 through
+                  # the xcconfig before any block is read) skips.
+                  if [ "$ref_needs_text_cursor_and_conversation_context_gate" != 1 ]; then
+                    echo "${WEBKIT_REF} already keys the text cursor and conversation context macros on a deployment target: $p"
+                  else
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  ;;
                 ios16-swift-availability-at-16.1.patch)
                   # Two skip shapes are correct and one is not, and only the tree can tell them
                   # apart. A ref that holds none of the three files has no Swift availability
@@ -2765,6 +2854,38 @@ jobs:
               if ! python3 scripts/check-ui-glass-effect-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            # The same failure shape covers both of these. --needs-gate reads the tree, so a ref
+            # whose blocks were reworded so the hunk no longer matches reads as "nothing to gate",
+            # the flag stays 0, the loop skips the patch, and the build ships the unguarded shape.
+            # When the patch does apply, the plain run over the patched files is the proof it
+            # landed: each --scope requires its own half to answer 0 at a 16.1 target, and the
+            # writing-tools scope also requires both public properties to keep an implementation
+            # there. Each patch is rechecked on its own half, because the other half may not have
+            # been applied yet in glob order.
+            if [ "$(basename "$p")" = ios16-writing-tools-deployment-gate.patch ]; then
+              if ! python3 scripts/check-writing-tools-gate.py --scope writing-tools \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
+                  --configuration-header WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h \
+                  --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
+                  --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
+                  --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-text-cursor-and-conversation-context-gate.patch ]; then
+              if ! python3 scripts/check-writing-tools-gate.py --scope platform-have \
+                  --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+                  --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
+                  --configuration-header WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h \
+                  --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
+                  --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
+                  --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -3517,6 +3638,49 @@ jobs:
           # because that run skips the post-apply check too.
           python3 scripts/check-uitouch-rollangle-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h
+
+      - name: Check the Writing Tools, text cursor and conversation context names are out of a 16.1 build
+        if: inputs.apply_patch == 'true'
+        run: |
+          set -euo pipefail
+          # patches/ios16-writing-tools-deployment-gate.patch and
+          # patches/ios16-text-cursor-and-conversation-context-gate.patch are what keep the fourteen
+          # -Wunguarded-availability-new sites Build of run 49838223356 stopped on out of a 16.1
+          # build. Every one is a type name in a declaration rather than a message send, so no
+          # respondsToSelector: test can reach any of them and the fix has to be a preprocessor one:
+          #
+          #   the nine CocoaWritingToolsTypes names                                  iOS 18.0
+          #   UITextCursorView                                                       iOS 17.0
+          #   UITextCursorDropPositionAnimator                                       iOS 17.4
+          #   UIConversationContext                                                  iOS 18.4
+          #
+          # The group is an error only because Configurations/CommonBase.xcconfig lists
+          # -Werror=unguarded-availability in WK_COMMON_WARNING_CFLAGS, at :119 in 626. The 18.3.1
+          # tree does not list it at :62, so the same decls are warnings there, the patches' hunks
+          # do not even locate, and the checker prints SKIP rather than reporting a defect that ref
+          # cannot have.
+          #
+          # ENABLE_WRITING_TOOLS is the seam for all ten Writing Tools names, and it closes the nine
+          # declarations in CocoaWritingToolsTypes.h: that file opens with the macro and so does
+          # every consumer of the two aliases. WKWebViewInternal.h:644 declares
+          # allowedWritingToolsResultOptions; WKContentViewInteraction.mm:14352 and :14357 implement
+          # that and writingToolsBehavior; WKWebView.mm:2693-2695 implements writingToolsBehavior;
+          # WKWebViewConfiguration.mm:630 and :635 set and read it. Closing the macro alone would
+          # also delete two public properties their headers declare with no guard, so the patch
+          # hoists -isWritingToolsActive and -setSupportsAdaptiveImageGlyph:/supportsAdaptiveImageGlyph
+          # out of the block before that. A 16.1 build that lost either would not fail: clang would
+          # auto-synthesise the property and return 0 silently. The checker requires both to sit
+          # outside the block, which is what keeps that from returning.
+          #
+          # This step runs whenever apply_patch is true, including a run whose apply loop skipped a
+          # patch, because that run skips the post-apply check too.
+          python3 scripts/check-writing-tools-gate.py \
+            --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
+            --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
+            --configuration-header WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h \
+            --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
+            --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
+            --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig
 
       - name: Check the CoreGraphics macros are off at an iOS 16 deployment target
         if: inputs.apply_patch == 'true'
