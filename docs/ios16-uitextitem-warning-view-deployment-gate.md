@@ -33,7 +33,7 @@ CI 运行 49726369746（head `2972bce`）走到 `Build` 步骤后停止，诊断
 #endif                                                       // :540
 ```
 
-三个名字都带 iOS 17.0 的引入标记：`UITextItem` 与 `UITextItemMenuConfiguration` 在 `WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb` 里都是 `"introduced": "17"`，`UITextItemContentTypeLink` 是 `UITextItem` 内嵌枚举的成员。两个方法的参数与返回类型都写着这些名字，声明本身没有 `API_AVAILABLE` 标注，上游也没有。
+三个名字都带 iOS 17.0 的引入标记：`UITextItem` 与 `UITextItemMenuConfiguration` 在 `WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb` 里都是 `"introduced": "17"`，`UITextItemContentTypeLink` 是同一文件里 17.0 引入的顶层枚举 `UITextItemContentType` 的一个常量，`:528` 用的就是这个名字。两个方法的参数与返回类型都写着这些名字，声明本身没有 `API_AVAILABLE` 标注，上游也没有。
 
 这一点决定了修法。`ios16-uikit-scrollbar-color-spi-deployment-gate.patch` 那类问题报在消息发送上，加一个 `respondsToSelector:` 就够了；这里的错误在类型引用上，运行期判定无法让 clang 停止报错，只能是预处理判定。
 
@@ -112,9 +112,9 @@ git apply --check --unidiff-zero /home/real186/project/ipad-pro-m2/WebKitPlaygro
 
 ## 5. 检查脚本的三种树形态与七种配置
 
-`scripts/check-uitextitem-warning-view-gate.py` 只接受一个 `--source` 参数，指向 `_WKWarningView.mm`。它先按注释剔除后的代码判断树的形态：出现两个 `UITextItem` 方法之一且有 `shouldInteractWithURL:` 是 `patched`；有方法没有回退是 `unpatched`；两者都没有是 `absent`（18.3.1 树）。
+`scripts/check-uitextitem-warning-view-gate.py` 只接受一个 `--source` 参数，指向 `_WKWarningView.mm`。它先按注释剔除后的代码判断树的形态：出现两个 `UITextItem` 方法之一且有 `shouldInteractWithURL:` 是 `patched`；有方法没有回退是 `unpatched`；两者都没有是 `absent`（18.3.1 树）。判定不只看选择器名：clang 报的是声明里的参数与返回类型，所以三个 iOS 17.0 名字只要出现而两个选择器都不在，也算 `unpatched`——那种树被改写了方法名，四个错误一个不少，不能读成 `absent` 而跳过。
 
-`patched` 形态下，脚本把整个文件的预处理结构重放给 clang：每行代码换成一个编号标记，每行指令原样保留，所以只有条件由 `-D` 决定，嵌套关系仍是文件的真实嵌套。七种配置各跑一次，然后断言四件事：
+`patched` 形态下，脚本把整个文件的预处理结构重放给 clang：每行代码换成一个编号标记，每行指令原样保留，所以只有条件由 `-D` 决定，嵌套关系仍是文件的真实嵌套。七种配置各跑一次，然后断言五件事：
 
 | 配置 | `__IPHONE_OS_VERSION_MIN_REQUIRED` | 期望编译出的代理 |
 | --- | --- | --- |
@@ -122,16 +122,16 @@ git apply --check --unidiff-zero /home/real186/project/ipad-pro-m2/WebKitPlaygro
 | iOS 17.0 | 170000 | 两个 `UITextItem` 方法 |
 | macCatalyst 16.1 | 160100 | `shouldInteractWithURL:` |
 | macCatalyst 17.0 | 170000 | 两个 `UITextItem` 方法 |
-| watchOS 9.0 | 90000 | 两个 `UITextItem` 方法（菜单方法走内层判定丢掉） |
+| watchOS 9.0 | 90000 | `primaryActionForTextItem:`（菜单方法走内层判定丢掉） |
 | tvOS 16.1 | 90000 | 两个 `UITextItem` 方法 |
 | visionOS | 未定义 | 两个 `UITextItem` 方法 |
 
-四条断言：
+五条断言：
 
 - 16.1 与 macCatalyst 16.1 的预处理结果里不能出现任何 `UITextItem`、`UITextItemContentTypeLink`、`UITextItemMenuConfiguration`。三个名字按标识符边界匹配，因为 `UITextItemInteraction` 以 `UITextItem` 开头却是 iOS 10 的类型，裸子串匹配会把它算成越界使用，而它正是回退方法的参数类型。
 - 17.0 与 macCatalyst 17.0 必须编译出两个方法，否则说明判定不是在选择分支，而是删掉了上游仍在用的代码。
 - `shouldInteractWithURL:` 在 16.1 必须可达、在 17.0 必须不可达，两支互斥。
-- watchOS、tvOS、visionOS 必须编译出两个方法。这一条是专门防裸版本判定的：那种写法在 iOS 与 macCatalyst 上全部正确，只在三个非 iOS 平台上把方法编译掉，若不单独断言就测不出来。
+- watchOS、tvOS、visionOS 必须编译出 `primaryActionForTextItem:`，其中 tvOS 与 visionOS 还要编译出菜单方法。这一条是专门防裸版本判定的：那种写法在 iOS 与 macCatalyst 上全部正确，只在三个非 iOS 平台上把方法编译掉，若不单独断言就测不出来。watchOS 的菜单方法不在此列，原因见下一段。
 - `-clickedOnLink:` 不能位于任何条件内，因为两支都调用它。
 
 `watchOS` 的菜单方法单独豁免：626 树自己的 `#if !PLATFORM(WATCHOS)` 就会把它丢掉，所以它在那里缺失不是回归。
@@ -149,7 +149,7 @@ git apply --check --unidiff-zero /home/real186/project/ipad-pro-m2/WebKitPlaygro
 
 `--needs-gate` 的三种退出码分开是有意的：0 是需要补丁，3 是不需要，其余是读不出来。把 3 与 1 合并会让一个解析失败被预检读成合法跳过，白跑几小时构建再在编译处停下。
 
-`scripts/test-check-uitextitem-warning-view-gate.py` 用自己写的夹具钉住上述答案，共 22 条用例，不读任何 WebKit 检出。除上面六种读数外还钉住四种错误写法：只加判定不留回退、回退方法写在判定外导致 17.0 两支同时编译、裸版本判定、`-clickedOnLink:` 被条件包住；以及源文件缺失时普通模式与判定模式都退出 1。
+`scripts/test-check-uitextitem-warning-view-gate.py` 用自己写的夹具钉住上述答案，共 23 条用例，不读任何 WebKit 检出。除上面六种读数外还钉住五种错误写法：只加判定不留回退、回退方法写在判定外导致 17.0 两支同时编译、裸版本判定、`-clickedOnLink:` 被条件包住、两个选择器被改名而三个 iOS 17.0 名字仍在；以及源文件缺失时普通模式与判定模式都退出 1。最后那一形态在一条用例里同时要求普通模式退出 1 且指名三处、判定模式退出 0，因为任一种读成「无事可做」都会把树送去构建并撞上同样四个错误。
 
 ## 6. 判定没有改动的部分
 

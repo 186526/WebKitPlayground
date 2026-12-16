@@ -394,7 +394,20 @@ def check(lines: list[str], clang: str, work: Path) -> tuple[list[str], list[str
 
 
 def verdict(lines: list[str]) -> str:
-    """Return the tree's shape: 'patched', 'unpatched' or 'absent'."""
+    """Return the tree's shape: 'patched', 'unpatched' or 'absent'.
+
+    The selector names alone would not decide this. clang reports these four errors on the parameter
+    and return types in the declaration, not on the selector, so a ref that kept the iOS 17 names
+    under a reworded selector would read as 'absent' and the plain run would skip the file it is
+    meant to judge. Any of the three names with neither selector is 'unpatched' for that reason.
+
+    The names are matched on identifier boundaries: UITextItemInteraction is iOS 10 and appears in
+    the 18.3.1 fallback's own signature, so a substring test would mark every 18.3.1 tree unpatched
+    and break the skip that tree is meant to get.
+    """
+    names = [number for name in IOS_17_NAMES for number in identifier_uses(lines, name)]
+    if names and not (uses(lines, PRIMARY_ACTION) or uses(lines, MENU_CONFIGURATION)):
+        return "unpatched"
     if uses(lines, PRIMARY_ACTION) or uses(lines, MENU_CONFIGURATION):
         return "patched" if uses(lines, FALLBACK) else "unpatched"
     return "absent"
@@ -423,8 +436,13 @@ def needs_gate(source: Path, clang: str) -> int:
         print("not needed: the 16.1 arm keeps the deprecated link delegate and the 17.0 arm keeps "
               "both UITextItem methods")
         return NOT_NEEDED
-    print(f"needed: {source} declares {PRIMARY_ACTION} with no deployment-target test and no "
-          f"{FALLBACK} arm")
+    if uses(lines, PRIMARY_ACTION) or uses(lines, MENU_CONFIGURATION):
+        print(f"needed: {source} declares {PRIMARY_ACTION} with no deployment-target test and no "
+              f"{FALLBACK} arm")
+    else:
+        sites = sorted({number for name in IOS_17_NAMES for number in identifier_uses(lines, name)})
+        named = ", ".join(describe(lines, number) for number in sites[:3])
+        print(f"needed: {source} names the iOS 17 types with no deployment-target test: {named}")
     return NEEDED
 
 

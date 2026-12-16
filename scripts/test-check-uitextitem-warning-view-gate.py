@@ -204,6 +204,32 @@ def main() -> int:
     case("the unpatched file needs the patch", UNPATCHED, 0,
          "needed: ", None, "--needs-gate")
 
+    # clang reports these four errors on the parameter and return types in the declaration, not on
+    # the selector, so a tree that reworded the two selectors while keeping the three names carries
+    # every error the patch removes. Both readings are pinned here in one case: plain must fail
+    # naming the sites, and --needs-gate must answer 0, because either one reading "nothing to do"
+    # sends the reworded tree to Build with the same four errors.
+    reworded = replace_once(
+        "reworded", UNPATCHED, "primaryActionForTextItem:", "primaryActionForItem:")
+    reworded = replace_once(
+        "reworded", reworded, "menuConfigurationForTextItem:", "menuConfigurationForItem:")
+    plain = run(reworded)
+    precheck = run(reworded, "--needs-gate")
+    combined = plain.stdout + plain.stderr + precheck.stdout + precheck.stderr
+    if (plain.returncode, precheck.returncode) != (1, 0):
+        failures.append(
+            f"a reworded selector: exits {plain.returncode}/{precheck.returncode}, expected 1/0\n"
+            f"{combined}"
+        )
+    elif not all(fragment in combined for fragment in
+                 ("an iOS 17 UITextItem name is compiled into the iOS 16.1 build",
+                  "UITextItemContentTypeLink", "UITextItemMenuConfiguration", "needed: ")):
+        failures.append(f"a reworded selector: a fragment is missing from the output\n{combined}")
+    elif "SKIP" in plain.stdout:
+        failures.append(f"a reworded selector: the plain run skipped the file\n{combined}")
+    else:
+        print("PASS a reworded selector fails plain and needs the patch")
+
     # A gate with no #else arm compiles, but leaves the 16.1 arm with no link delegate.
     gate_only = replace_once(
         "gate only", PATCHED, f"#else\n{FALLBACK}#endif", "#endif")
