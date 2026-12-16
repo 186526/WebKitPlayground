@@ -212,11 +212,19 @@ def main() -> int:
     # The reworded fixture names the iOS 17 types on these three lines. They are the fixture's own
     # numbers, not the real file's; what is pinned is that every site is reported once per 16.1
     # configuration, which a name-only assertion could not express.
+    # Each of the three lines has to name exactly one iOS 17.0 type, or the line anchor stops being
+    # name-bearing: the menu signature carries both its return type and its parameter type, so
+    # line 20 would be reported for whichever of the two the checker still matched, and dropping
+    # the other from IOS_17_NAMES would leave this case green. The parameter is retyped to id for
+    # that reason alone; the selector list stays the reworded one.
     REWORDED_SITES = (13, 15, 20)
     reworded = replace_once(
         "reworded", UNPATCHED, "primaryActionForTextItem:", "primaryActionForItem:")
     reworded = replace_once(
         "reworded", reworded, "menuConfigurationForTextItem:", "menuConfigurationForItem:")
+    reworded = replace_once(
+        "reworded", reworded, "menuConfigurationForItem:(UITextItem *)textItem",
+        "menuConfigurationForItem:(id)textItem")
     plain = run(reworded)
     precheck = run(reworded, "--needs-gate")
     combined = plain.stdout + plain.stderr + precheck.stdout + precheck.stderr
