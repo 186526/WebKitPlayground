@@ -5,7 +5,7 @@ diff --git a/Source/WTF/wtf/PlatformEnableCocoa.h b/Source/WTF/wtf/PlatformEnabl
  #define ENABLE_WK_WEB_EXTENSIONS_IN_WEBDRIVER ENABLE_WK_WEB_EXTENSIONS
  #endif
  
-+// Writing Tools is iOS 18.0. Every name in the family -- UIWritingToolsBehavior (18.0) and the nine
++// Writing Tools is iOS 18.0. Every name in the family -- UIWritingToolsBehavior (18.0) and the eight
 +// UIWritingToolsResult/Behavior constants -- is introduced there, and nine of those ten errors are
 +// raised by WebCore's PrivateHeader CocoaWritingToolsTypes.h, which is compiled once per include and
 +// not per call site:
