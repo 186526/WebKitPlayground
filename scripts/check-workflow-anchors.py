@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Require every construct a registration section cites to exist in the workflow.
 
-The fifteen documents that register their checker in .github/workflows/build-webkit.yml name the flag
+The sixteen documents that register their checker in .github/workflows/build-webkit.yml name the flag
 initialisation, the precheck call, the echo line, the case arm, the post-apply recheck and the
 standalone gate step. They name them by text: a flag assignment, a script invocation, a message, a
 patch name or a step title. No section quotes a workflow line number or a step position.
@@ -9,7 +9,7 @@ patch name or a step title. No section quotes a workflow line number or a step p
 The manifest is the whole gate, so a document the manifest omits is read by nothing. Every markdown
 document under docs/ is therefore scanned for a heading in the registration family
 (``REGISTRATION_FAMILY``), and a heading there must name a (document, section) pair the manifest
-already refers to. The family is measured from the fifteen sections that exist and names only the words
+already refers to. The family is measured from the sixteen sections that exist and names only the words
 that make a section a registration section, so 「没有执行的部分」 beside one is not one.
 
 A line number cannot hold. Every gate added to the workflow shifts the lines below it, so a number
@@ -187,6 +187,7 @@ PASSKIT_DEFERRED = "docs/ios16-passkit-deferred-payment-gate.md"
 CGALPHAGATE = "docs/ios16-cgalphagate-deployment-gates.md"
 IMAGEIO_HDR = "docs/ios16-imageio-hdr-surface-gate.md"
 NSURL_ENCODING = "docs/ios16-nsurl-encoding-invalid-characters-gate.md"
+MATERIAL_HOSTING = "docs/ios16-material-hosting-deployment-gate.md"
 
 # The heading each section carries. A renamed or renumbered section fails here, because the manifest
 # is filed under that title.
@@ -206,6 +207,7 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     (CGALPHAGATE, "8. 工作流里的注册"),
     (IMAGEIO_HDR, "9. 工作流里的注册"),
     (NSURL_ENCODING, "7. 工作流的注册位置"),
+    (MATERIAL_HOSTING, "7. 工作流里的注册"),
 )
 
 
@@ -678,6 +680,58 @@ REGISTRATIONS: tuple[Registration, ...] = (
         'basename "$p")" = ios16-nsurl-encoding-invalid-characters-gate.patch',
         r'basename "\$p"\)" = ios16-nsurl-encoding-invalid-characters-gate\.patch',
     ),
+    # Material hosting: flag, precheck, its error branch, echo, case arm, skip reason, recheck and
+    # its call. Eight constructs plus the step; the case arm and the skip reason are two lines of one
+    # row, so both are registered. Every cite sits in the section's table, which is why each one is a
+    # construct name rather than prose about the construct.
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "ref_needs_material_hosting_gate=0",
+        r"^\s*ref_needs_material_hosting_gate=0$",
+    ),
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "python3 scripts/check-material-hosting-gate.py --needs-gate",
+        r"python3 scripts/check-material-hosting-gate\.py --needs-gate",
+    ),
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "::error::check-material-hosting-gate.py cannot read",
+        r"::error::check-material-hosting-gate\.py cannot read",
+    ),
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "the material hosting gate patch is required in ${WEBKIT_REF}:",
+        r"the material hosting gate patch is required in \$\{WEBKIT_REF\}:",
+    ),
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "ios16-material-hosting-deployment-gate.patch)",
+        r"^\s*ios16-material-hosting-deployment-gate\.patch\)$",
+    ),
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "has no unguarded HAVE_MATERIAL_HOSTING block to gate",
+        r"has no unguarded HAVE_MATERIAL_HOSTING block to gate",
+    ),
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        'basename "$p")" = ios16-material-hosting-deployment-gate.patch',
+        r'basename "\$p"\)" = ios16-material-hosting-deployment-gate\.patch',
+    ),
+    Registration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "if ! python3 scripts/check-material-hosting-gate.py",
+        r"^\s*if ! python3 scripts/check-material-hosting-gate\.py",
+    ),
 )
 
 
@@ -725,6 +779,11 @@ STEP_REGISTRATIONS: tuple[StepRegistration, ...] = (
         NSURL_ENCODING,
         "7. 工作流的注册位置",
         "Check the NSURL encoding initializer is unreachable from the 16.1 build",
+    ),
+    StepRegistration(
+        MATERIAL_HOSTING,
+        "7. 工作流里的注册",
+        "Check HAVE_MATERIAL_HOSTING is off below iOS 26.0",
     ),
 )
 
@@ -845,7 +904,7 @@ def read_documents(repo_root: Path) -> dict[str, list[str]]:
 def read_citation_documents(repo_root: Path) -> dict[str, list[str]]:
     """Every markdown document under docs/, keyed by its repo-relative path.
 
-    The citation scan covers the whole directory rather than the fifteen registered documents, because
+    The citation scan covers the whole directory rather than the sixteen registered documents, because
     a stale number in any of them is equally wrong and none of them is under the section scans.
     """
     documents: dict[str, list[str]] = {}
@@ -970,7 +1029,7 @@ def workflow_size(workflow_path: Path) -> tuple[int, int]:
 def registered_sections() -> list[tuple[str, str]]:
     """Every (document, section) the manifest refers to, once, in manifest order.
 
-    ``SECTIONS`` names the fifteen registration sections; an entry may cite a section outside that
+    ``SECTIONS`` names the sixteen registration sections; an entry may cite a section outside that
     list, so a missing section is looked up from both or that one would go unreported.
     """
     pairs = list(SECTIONS)
@@ -983,7 +1042,7 @@ def registered_sections() -> list[tuple[str, str]]:
 
 # The title shapes a registration section takes. A document that opens one of these and files no
 # Registration under it is unread: nothing in the manifest names its constructs, so the workflow can
-# lose any of them and the gate stays green. The list is measured from the fifteen sections that
+# lose any of them and the gate stays green. The list is measured from the sixteen sections that
 # exist, and deliberately narrow: it names the words that make a section a registration section, so a
 # neighbouring heading such as 「没有执行的部分」 is not one.
 REGISTRATION_FAMILY: tuple[re.Pattern[str], ...] = (

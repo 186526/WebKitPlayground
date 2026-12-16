@@ -1,0 +1,30 @@
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -1727,9 +1727,25 @@
+ #define HAVE_NWSETTINGS_UNIFIED_HTTP 1
+ #endif
+ 
++/* WKMaterialHostingSupport.swift names SwiftUI API that arrives after the 16.1 deployment target
++   this build ships. _glass at :99, :101, :103, :105 and :107 and materialEffect(_:in:) at :138 are
++   iOS 26.0, and CAHostingLayer at :184 and :197 is iOS 18.0. The strictest of the three sets the
++   floor, so the test is 260000 and not 180000: a gate at 18.0 would still compile the five _glass
++   arms and the materialEffect call into a 16.1 build. The file carries no @available annotation and
++   no inner availability condition, so the only thing that holds it back is the macro its whole body
++   sits under at :24. Turning that macro off at 16.1 leaves no dangling reference: the Objective-C
++   surface in WKMaterialHostingSupport.h:31-73 is wrapped in #if HAVE(MATERIAL_HOSTING), and both
++   callers sit in the same block -- RemoteLayerTreePropertyApplier.mm:67, :346, :651, :675 and :727,
++   and RemoteLayerTreeHost.mm:482-489 -- so the host process never asks for a symbol the Swift file
++   would have provided. AppleVisualEffect.h:46-53 defines its five glass cases under this macro too,
++   so the switch arms that name them preprocess out with it; the one in
++   RemoteLayerTreePropertyApplier.mm:173-179 at most loses cases. The test goes on the iOS and
++   macCatalyst arm together, because HAVE_MATERIAL_HOSTING was the macro for both; the macOS arm
++   keeps the 16.0 test upstream gives it. This is the gate that ends run 49618991221, whose Build
++   step stopped with exit 65 on these eight sites. */
+ #if !defined(HAVE_MATERIAL_HOSTING) \
+     && ((PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 160000) \
+-    || PLATFORM(IOS) || PLATFORM(MACCATALYST))
++    || ((PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000))
+ #define HAVE_MATERIAL_HOSTING 1
+ #endif
+ 

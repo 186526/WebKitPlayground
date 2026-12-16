@@ -451,7 +451,7 @@ Gates worth knowing before changing a patch, in the order a run meets them:
   `Verify the packaged deb and its source`, this time in `--deb` mode over the packaged archive.
 
 `scripts/check-workflow-anchors.py` reads `.github/workflows/build-webkit.yml` and `README.md` rather than
-a WebKit tree. It holds what the fifteen registration sections of `docs/` cite — flag assignments, checker
+a WebKit tree. It holds what the sixteen registration sections of `docs/` cite — flag assignments, checker
 invocations, messages, `case` arms, patch-name rechecks and step titles — and fails when one is gone or
 ambiguous, when a section stops citing a construct the manifest lists, or when a section quotes a line, a
 step position or an absolute step or `run:` block total. Comments never count, whole-line or trailing, and
@@ -467,11 +467,11 @@ is not read. A bare `:NNN` stays out of scope. Run this after an edit above a ci
 
 ## Patches
 
-`patches/` holds 64 files: 62 incremental patches against a WebKit checkout and 2 worktree dumps. Each
+`patches/` holds 65 files: 63 incremental patches against a WebKit checkout and 2 worktree dumps. Each
 incremental patch either applies or is skipped by name, and a skip is allowed only where a flag read
 from the checkout says the ref needs nothing from it.
 
-`ios16-*` — 41 patches for the runtime differences a 16.1 UI process causes. The two message-number
+`ios16-*` — 42 patches for the runtime differences a 16.1 UI process causes. The two message-number
 translation files share one row because one file serves each tree shape:
 
 | Patch | Fault it prevents |
@@ -516,9 +516,9 @@ translation files share one row because one file serves each tree shape:
 | `ios16-webcore-unguarded-availability-downgrade` | appends `-Wno-error=unguarded-availability` to `Source/WebCore/Configurations/Base.xcconfig:90`, the same downgrade the two `ios27-*` patches make for ANGLE and WebGPU; 626 hands the group to every target as an error through `Configurations/CommonBase.xcconfig:119`, while 18.3.1 sets no such group at `:62` and logs 2839 diagnostics across 114 file:line sites with no error; the eight sites this patch is written for (`CoreMLSoftLink.h:32`/`:33`, `PassKitSoftLink.h:81`, `AVFoundationSPI.h:257`, `CDMInstanceFairPlayStreamingAVFObjC.mm:1637`, `GradientRendererCG.cpp:693`, `IOSurface.mm:620`, `VideoMediaSampleRenderer.mm:59`) all fire inside WebCore-target compilations at 18.3.1 and those WebCore instances are covered by the WebCore flag list; `PassKitSoftLink.h:81` also fires under `WebKit`, `WebKitPlatform` and `TestIPC`, and `AVFoundationSPI.h:257` under `PAL` and `WebKit`, and those non-WebCore instances are not covered because each target sets its own `WARNING_CFLAGS`; on 626 target `PAL` reports none of these diagnostics; the four soft-link headers wrap their declarations in `#if !__has_feature(modules)` and every PAL unit carries `-fmodules`, but a local clang drops `-fmodules` when `-fno-cxx-modules` appears on the same command line (626 PAL carries both), so the counts are recorded here without a confirmed cause |
 | `ios16-xpc-bootstrap-compat` | `XPCServiceMain` reads `ContainerEnvironmentVariables` from the bootstrap dictionary without a null check; on a 16.1 dictionary `xpc_dictionary_apply(NULL, ...)` gets the helper SIGKILLed |
 | `ios16-xpc-service-bundle-identifier` | drops the `.Service` suffix from the three service bundle identifiers, without which launchd never selects the service the UI process asks for |
+| `ios16-material-hosting-deployment-gate` | puts a `__IPHONE_OS_VERSION_MIN_REQUIRED >= 260000` test on the iOS and macCatalyst arm of `HAVE_MATERIAL_HOSTING`; 626 keys it on the platform alone, so a 16.1 build compiles `WKMaterialHostingSupport.swift`, whose whole body sits under `#if HAVE_MATERIAL_HOSTING` with no `@available` annotation, and its five `Material._glass` sites and its `materialEffect(_:in:)` call are iOS 26.0 while its two `CAHostingLayer` sites are iOS 18.0; run 49618991221 stopped `Build` at exit 65 on those eight sites, and 26.0 rather than 18.0 is the floor because the strictest family sets it |
 
-`ios18-public-sdk-*` — 17 patches for building an 18.3 or 626 tree against the public SDK at deployment
-target 16.1:
+`ios18-public-sdk-*` — 17 patches for building an 18.3 or 626 tree against the public SDK at 16.1:
 
 | Patch | Fault it prevents |
 | --- | --- |
@@ -579,7 +579,7 @@ patch list:
 
 ## Documentation
 
-`docs/` holds 55 records, grouped by what they answer.
+`docs/` holds 56 records, grouped by what they answer.
 
 Using and installing the override (6):
 
@@ -655,7 +655,7 @@ Runtime dependencies and API surface (4):
 - [`ios16-host-generation-pin-20261203.md`](docs/ios16-host-generation-pin-20261203.md) — the three
   dependency paths and where each one fails today.
 
-Building (23):
+Building (24):
 
 - [`ios16-coregraphics-deployment-gates.md`](docs/ios16-coregraphics-deployment-gates.md) — 626
   defines `HAVE_CGSTYLE_COLORMATRIX_BLUR` and `HAVE_COREGRAPHICS_WITH_PDF_AREA_OF_INTEREST_SUPPORT`
@@ -707,6 +707,10 @@ Building (23):
 - [`ios16-content-swipe-gesture-recognizer-gate.md`](docs/ios16-content-swipe-gesture-recognizer-gate.md)
   — the two `contentSwipeGestureRecognizer` sends a 16.1 build compiles, and why
   `HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER` belongs at a 26.0 deployment target.
+- [`ios16-material-hosting-deployment-gate.md`](docs/ios16-material-hosting-deployment-gate.md) — the
+  eight `WKMaterialHostingSupport.swift` sites run 49618991221 stopped `Build` on, why the floor
+  is 26.0 rather than the 18.0 the two `CAHostingLayer` sites alone would justify, and the three
+  surfaces the one macro turns off together.
 - [`ios16-imageio-hdr-surface-gate.md`](docs/ios16-imageio-hdr-surface-gate.md) — the 23 ImageIO and
   CoreGraphics names a 16.1 build imports, the two `PlatformHave.h` macros that let them in, and the
   three narrower macros the patch adds for the names that arrive before 26.0.
@@ -718,19 +722,16 @@ Building (23):
   has no exception block, the proof that the merged window-scene geometry gate already carries the
   `respondsToSelector:` guard, why no second patch can exist beside it, and the polarity hole
   `check-interactive-resize-guard.py` closes.
-- [`ios16-registered-port-spawn-gate.md`](docs/ios16-registered-port-spawn-gate.md) — the three
-  registered-port patches `scripts/check-registered-port-spawn.py` pins by digest and golden text,
-  what each pinned region proves, the `#if USE(EXTENSIONKIT)` enclosure the pin cannot cover, and why
-  a digest has to move with any edit to those patches.
+- [`ios16-registered-port-spawn-gate.md`](docs/ios16-registered-port-spawn-gate.md) — the three registered-port
+  patches `scripts/check-registered-port-spawn.py` pins by digest and golden text, what each pinned region proves, the
+  `#if USE(EXTENSIONKIT)` enclosure the pin cannot cover, and why a digest has to move with any edit to those patches.
 
 - [`ios16-secure-coding-deployment-gates.md`](docs/ios16-secure-coding-deployment-gates.md) — the two
   `WK_SECURE_CODING_*` macros 626 leaves on for every Cocoa platform, the tail block at
-  `PlatformHave.h:1841` that defeats the protection-space version clause, and the checker's
-  six states.
-- [`ios16-cgalphagate-deployment-gates.md`](docs/ios16-cgalphagate-deployment-gates.md) — the four
-  CoreGraphics, CoreText and IOSurface symbols a 16.1 device does not export and the three
-  `PlatformHave.h` switches that have to stay off until 18.0 or 26.0, with the allowlist
-  `requires` clauses the same patches add.
+  `PlatformHave.h:1841` that defeats the protection-space version clause, and the checker's six states.
+- [`ios16-cgalphagate-deployment-gates.md`](docs/ios16-cgalphagate-deployment-gates.md) — the four CoreGraphics,
+  CoreText and IOSurface symbols a 16.1 device does not export and the three `PlatformHave.h` switches that have
+  to stay off until 18.0 or 26.0, with the allowlist `requires` clauses the same patches add.
 - [`ios16-swift-feature-exclusions.md`](docs/ios16-swift-feature-exclusions.md) — the seven and then
   the eleven availability errors runs 49226264239 and 49403564801 stopped the `Build` step on, the
   two feature macros that own the first three Swift files, the one patch the other three need, and
@@ -745,10 +746,9 @@ What CI executes (2):
 - [`pages-detector-suites-ci-gate.md`](docs/pages-detector-suites-ci-gate.md) — the three suites the
   step runs, two over `pages/detectors.js` and one over `pages/matcher.js`, what each pins, why
   `node-version` is pinned to 24.22.3, and why a run that skips every case exits non-zero.
-- [`ios16-workflow-context-availability.md`](docs/ios16-workflow-context-availability.md) — the
-  Context availability table the checker enforces row by row, the job-level `runner.temp` that made
-  GitHub reject a workflow at load time, and why the table is parsed in Python instead of by
-  actionlint.
+- [`ios16-workflow-context-availability.md`](docs/ios16-workflow-context-availability.md) — the Context
+  availability table the checker enforces row by row, the job-level `runner.temp` that made GitHub
+  reject a workflow at load time, and why the table is parsed in Python instead of by actionlint.
 
 ## Known limitations and troubleshooting
 
