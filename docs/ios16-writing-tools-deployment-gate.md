@@ -32,7 +32,7 @@ CI 运行 49838223356 走到 `Build` 步骤后停止，clang 以 `-target arm64e
 `-Wunguarded-availability` 要成为 error，前提是 `Configurations/CommonBase.xcconfig` 的 `WK_COMMON_WARNING_CFLAGS` 里带 `-Werror=unguarded-availability`：
 
 - 626 树有，在 `Configurations/CommonBase.xcconfig:119`。
-- 18.3.1 树没有，它的 `:62` 只写 `-Wall -Wextra -Wvla`，全树 grep `-Werror=unguarded-availability` 只有 `ScreenCaptureKitCaptureSource.mm:50` 一条 `#pragma`。
+- 18.3.1 树没有，它的 `:62` 是 `WK_COMMON_WARNING_CFLAGS = -Wall -Wc99-designator -Wconditional-uninitialized -Wextra -Wdeprecated-enum-enum-conversion -Wdeprecated-enum-float-conversion -Wenum-float-conversion -Wfinal-dtor-non-final-class -Wformat=2 -Wmisleading-indentation -Wreorder-init-list -Wundef -Wvla;`，整行不含 `-Werror=unguarded-availability`。全树 grep 这个串命中 0 处；带 `-unguarded-availability` 的只有五处，其中唯一被源码处理的是 `ScreenCaptureKitCaptureSource.mm:50` 的 `#pragma clang diagnostic ignored "-Wunguarded-availability-new"`，方向是压制警告，而 `Compiler.h:521` 的 `IGNORE_CLANG_WARNINGS_BEGIN("unguarded-availability-new")` 同样只是压制，另有三处 ANGLE 与 skia 的 `-Wno-unguarded-availability` 编译选项。
 
 所以在 18.3.1 上同一批声明只是警告，构建不会停，这两个补丁的 hunk 在那个树上也一条都落不下去（实测 `git apply --check --unidiff-zero` 两个补丁全部失败）。检查脚本因此读这个 xcconfig 文件，而不是按 ref 名字下结论：18.3.1 返回 3，工作流据此跳过补丁。仓库既有的 `ios16-webcore-unguarded-availability-downgrade` 门禁读的也是同一行，`.github/workflows/build-webkit.yml` 的注释里写着同一个对比。
 
@@ -149,7 +149,7 @@ python3 scripts/check-writing-tools-gate.py \
 
 `--scope` 把测量按两个补丁的边界切开，`platform-have` 只管那两个 `HAVE_*` 块，`writing-tools` 只管 `ENABLE_WRITING_TOOLS` 加头文件臂加两个被提出来的实现。两个补丁各有一个工作流标志，就是因为这个切分：一个只落了一半的树，另一半必须仍然被要求。
 
-脚本按 `#define` 锚定取出宏所在的 `#if` 块，用 clang `-E` 在十四个配置下求值（三个宏各一组，合计 42 个断言值），并在探针里加标记判断宏落在条件哪一侧。`__has_include` 在探针里被固定为 1，因为 Linux 宿主没有 UIKit 头文件，不固定会把三个宏块全部读成 0。
+脚本按 `#define` 锚定取出宏所在的 `#if` 块，用 clang `-E` 在 19 个不同配置下求值（`HAVE_UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR` 10 个、`HAVE_UI_CONVERSATION_CONTEXT` 9 个、`ENABLE_WRITING_TOOLS` 12 个，合计 31 个断言值），并在探针里加标记判断宏落在条件哪一侧。`__has_include` 在探针里被固定为 1，因为 Linux 宿主没有 UIKit 头文件，不固定会把三个宏块全部读成 0。头文件的 UIKit 臂与 AppKit 臂另走 `HEADER_CASES` 的 8 个配置，两臂各求值一次，共 16 次求值，不计入上面那 31 个宏断言。
 
 头文件的两个臂分开测：UIKit 臂要跟着宏走，AppKit 臂必须在 macOS 15 上仍为 1。两个被提出来的实现另用 frame 扫描断言，只有正的 `ENABLE(WRITING_TOOLS)` 条件才算「在块内」，`#if !ENABLE(WRITING_TOOLS)` 那一支不报——那正是提出来的目的。
 
@@ -198,5 +198,18 @@ python3 scripts/check-writing-tools-gate.py \
 ## 8. 没有验证的部分
 
 - 打上补丁后没有跑过任何构建。本机没有 Xcode 与 iOS SDK，十四个错误是否消失只有 CI 用打过补丁的树构建才能证明。
-- 预处理矩阵证明的是三个宏在十四个配置下的取值，不是编译结果。它替代不了第 4.3 节与第 5 节那些条件在真实 `-Wunguarded-availability-new` 下的表现，只证明条件算得对。
-- 全量叠加测试是在 `/home/real186/project/ipad-pro-m2/.tmp/m180-work/verify3/WebKit` 上做的：103 个补丁文件里 63 个应用、5 个跳过，我的四个文件与单独应用的结果逐字节相同，`WKWebView.mm` 的差异只有 `ios16-liquid-glass-deployment-gate.patch` 带来的四行，`PlatformHave.h` 的三个宏块与单独应用的结果完全相同。没有在 626 树上直接打补丁（那棵树只读）。
+- 预处理矩阵证明的是三个宏在 19 个配置下的取值，不是编译结果。它替代不了第 4.3 节与第 5 节那些条件在真实 `-Wunguarded-availability-new` 下的表现，只证明条件算得对。
+- 全量叠加测试在仓库根的 `.tmp/m180/verify` 重建：从 626 树按 `patches/*.patch` 里出现的 `--- a/` 路径复制 103 个文件、提交成基线，再按 glob 顺序逐个 `git apply --unidiff-zero` 两份 worktree dump 之外的补丁。`patches/` 的 68 个补丁文件里，两份 worktree dump（`webkit_iOS_16.3.1-worktree-20260412-004539.patch`、`webkit_iOS_16.4.1-worktree-20260411-143740.patch`）不参与循环，其余 66 张增量补丁 63 个应用、3 个跳过。跳过的是 `ios16-ipc-message-number-translation.patch`、`ios16-xpc-bootstrap-compat.patch`、`ios18-public-sdk-text-extraction-availability.patch`。前两份是因为上下文对不上被 `git apply` 拒绝：`ios16-ipc-message-number-translation.patch` 在 `Connection.cpp:30` 与 `Connection.h:452` 匹配不到，它另有一份 `-626.patch` 按树形状二选一；`ios16-xpc-bootstrap-compat.patch` 在 `AuxiliaryProcess.h:213` 与 `XPCServiceEntryPoint.h:93` 匹配不到。第三份要的 `Source/WebKit/WebKitSwift/TextExtraction/WKTextExtractionItem.swift` 在 626 树里不存在。
+
+```sh
+W=.tmp/m180/verify
+mkdir -p "$W" && git -C "$W" init -q .
+# 把 patches/*.patch 里每个 --- a/<path> 对应的 .tmp626/<path> 复制进 $W，然后提交成基线
+git -C "$W" add -A -f && git -C "$W" -c user.name=b -c user.email=b@b commit -q -m baseline
+for p in "$PWD"/patches/*.patch; do
+  case "$(basename "$p")" in webkit_iOS_*-worktree-*) continue;; esac
+  git -C "$W" apply --unidiff-zero "$p" || echo "skip $(basename "$p")"
+done
+```
+
+单独应用的结果与这一份全量叠加逐文件比对：`PlatformEnableCocoa.h`、`WKWebViewConfiguration.h`、`WKWebViewConfiguration.mm` 三份逐字节相同；`WKWebView.mm` 的差异只有 `ios16-liquid-glass-deployment-gate.patch` 的四行（两处 `#else` 改成 `#elif HAVE(LIQUID_GLASS)`、一处加 `#if HAVE(LIQUID_GLASS)` 与 `#endif`）；`PlatformHave.h` 里本文那两个宏块与单独应用的结果完全相同，其余差异来自 `ios16-iosurface-alpha-channel-mode-gate.patch` 与 `ios16-passkit-deferred-payment-gate.patch`。没有在 626 树上直接打补丁（那棵树只读）。
