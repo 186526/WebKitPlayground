@@ -19,6 +19,7 @@ Usage: python3 scripts/test-check-uitextitem-warning-view-gate.py
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -216,7 +217,9 @@ def main() -> int:
     # name-bearing: the menu signature carries both its return type and its parameter type, so
     # line 20 would be reported for whichever of the two the checker still matched, and dropping
     # the other from IOS_17_NAMES would leave this case green. The parameter is retyped to id for
-    # that reason alone; the selector list stays the reworded one.
+    # that reason alone; the selector list stays the reworded one. The loop below asserts that
+    # property against the fixture, so the retype cannot be dropped silently: with it gone, line 20
+    # names two types and the case fails on the fixture instead of passing on a stale anchor.
     REWORDED_SITES = (13, 15, 20)
     reworded = replace_once(
         "reworded", UNPATCHED, "primaryActionForTextItem:", "primaryActionForItem:")
@@ -227,6 +230,14 @@ def main() -> int:
         "menuConfigurationForItem:(id)textItem")
     plain = run(reworded)
     precheck = run(reworded, "--needs-gate")
+    lines_of = reworded.splitlines()
+    for site in REWORDED_SITES:
+        named = [name for name in
+                 ("UITextItem", "UITextItemContentTypeLink", "UITextItemMenuConfiguration")
+                 if re.search(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])", lines_of[site - 1])]
+        if len(named) != 1:
+            failures.append(
+                f"fixture: line {site} names {named}, expected exactly one iOS 17.0 type")
     combined = plain.stdout + plain.stderr + precheck.stdout + precheck.stderr
     if (plain.returncode, precheck.returncode) != (1, 0):
         failures.append(
