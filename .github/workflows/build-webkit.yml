@@ -2540,8 +2540,8 @@ jobs:
                   # A ref whose ENABLE_WRITING_TOOLS block names the platform alone needs this
                   # patch: the macro is on for every iOS, macCatalyst, macOS and visionOS build in
                   # 626, so a 16.1 target compiles WebCore's PrivateHeader
-                  # CocoaWritingToolsTypes.h and its nine iOS 18.0 constants, plus
-                  # WKWebViewConfiguration.h:244:23 naming UIWritingToolsBehavior. This is eight of
+                  # CocoaWritingToolsTypes.h and its nine iOS 18.0 names, plus
+                  # WKWebViewConfiguration.h:244:23 naming UIWritingToolsBehavior. This is ten of
                   # the fourteen errors Build of run 49838223356 stopped on. The xcconfig decides
                   # whether any of them is an error: 18.3.1 leaves the group a warning, so it
                   # answers 3 and a skip there is correct, and a ref whose block already carries the
@@ -2561,7 +2561,7 @@ jobs:
                   # a 16.1 target WKContentViewInteraction.h:662 declares UITextCursorView (17.0),
                   # :663 declares UITextCursorDropPositionAnimator (17.4), and :1061 together with
                   # WKWebViewInternal.h:442 declares UIConversationContext (18.4). Those are the
-                  # other six of the fourteen errors in run 49838223356. The same xcconfig rule
+                  # other four of the fourteen errors in run 49838223356. The same xcconfig rule
                   # applies: 18.3.1 leaves the group a warning and answers 3, and a ref whose blocks
                   # are already gated answers 3 too. A ref with neither macro (18.3.1 carries
                   # HAVE_UI_CONVERSATION_CONTEXT but not the text cursor one, and answers 3 through
@@ -3649,7 +3649,7 @@ jobs:
           # build. Every one is a type name in a declaration rather than a message send, so no
           # respondsToSelector: test can reach any of them and the fix has to be a preprocessor one:
           #
-          #   UIWritingToolsBehavior and the nine CocoaWritingToolsTypes constants   iOS 18.0
+          #   the nine CocoaWritingToolsTypes names                                  iOS 18.0
           #   UITextCursorView                                                       iOS 17.0
           #   UITextCursorDropPositionAnimator                                       iOS 17.4
           #   UIConversationContext                                                  iOS 18.4
@@ -3660,17 +3660,17 @@ jobs:
           # do not even locate, and the checker prints SKIP rather than reporting a defect that ref
           # cannot have.
           #
-          # ENABLE_WRITING_TOOLS is the seam for the ten Writing Tools names, not a gate on the nine
-          # constants: CocoaWritingToolsTypes.h opens with that macro and so does every consumer of
-          # the two aliases. WKWebViewInternal.h:644 declares allowedWritingToolsResultOptions;
-          # WKContentViewInteraction.mm:14352 and :14357 implement that and writingToolsBehavior;
-          # WKWebView.mm:2693-2695 implements writingToolsBehavior; WKWebViewConfiguration.mm:630 and
-          # :635 set and read it. Closing the macro alone would also delete two public properties
-          # their headers declare with no guard, so the patch hoists -isWritingToolsActive and
-          # -setSupportsAdaptiveImageGlyph:/supportsAdaptiveImageGlyph out of the block first. A 16.1
-          # build that lost either would not fail: clang would auto-synthesise the property and
-          # return 0 silently. The checker requires both to sit outside the block, which is what
-          # keeps that from returning.
+          # ENABLE_WRITING_TOOLS is the seam for all ten Writing Tools names, and it closes the nine
+          # declarations in CocoaWritingToolsTypes.h: that file opens with the macro and so does
+          # every consumer of the two aliases. WKWebViewInternal.h:644 declares
+          # allowedWritingToolsResultOptions; WKContentViewInteraction.mm:14352 and :14357 implement
+          # that and writingToolsBehavior; WKWebView.mm:2693-2695 implements writingToolsBehavior;
+          # WKWebViewConfiguration.mm:630 and :635 set and read it. Closing the macro alone would
+          # also delete two public properties their headers declare with no guard, so the patch
+          # hoists -isWritingToolsActive and -setSupportsAdaptiveImageGlyph:/supportsAdaptiveImageGlyph
+          # out of the block before that. A 16.1 build that lost either would not fail: clang would
+          # auto-synthesise the property and return 0 silently. The checker requires both to sit
+          # outside the block, which is what keeps that from returning.
           #
           # This step runs whenever apply_patch is true, including a run whose apply loop skipped a
           # patch, because that run skips the post-apply check too.

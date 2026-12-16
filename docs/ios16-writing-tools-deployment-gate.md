@@ -71,7 +71,7 @@ tower 已在 mission Notes 里把这条字面要求改判为「用能真正消�
 
 `patches/ios16-writing-tools-deployment-gate.patch` 改四个文件、六个 hunk。
 
-### 4.1 为什么是宏，不是那九行常量各自加条件
+### 4.1 为什么是宏，不是那九行声明各自加条件
 
 十个 Writing Tools 名字里有九个在 WebCore 的 PrivateHeader `CocoaWritingToolsTypes.h`。这个文件每个 include 它的翻译单元都会重新报一遍，逐个调用点加条件到不了这些声明。而两者的边界正好重合：该文件开头就是 `#if ENABLE(WRITING_TOOLS)`，两个别名的消费者也全部在自己的 `ENABLE(WRITING_TOOLS)` 块里。
 
