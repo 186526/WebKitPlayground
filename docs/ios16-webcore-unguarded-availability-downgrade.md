@@ -303,4 +303,4 @@ print("extra", sorted(set(linked) - set(on_disk)))
 PY
 ```
 
-读数是 `declared 51 on_disk 51 linked 51`，缺失与多余两组都是空列表。
+读数是 `declared 56 on_disk 56 linked 56`，缺失与多余两组都是空列表。
