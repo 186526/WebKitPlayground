@@ -1,12 +1,12 @@
 diff --git a/Source/WTF/wtf/PlatformEnableCocoa.h b/Source/WTF/wtf/PlatformEnableCocoa.h
 --- a/Source/WTF/wtf/PlatformEnableCocoa.h
 +++ b/Source/WTF/wtf/PlatformEnableCocoa.h
-@@ -1093,8 +1093,35 @@
+@@ -1093,8 +1093,38 @@
  #define ENABLE_WK_WEB_EXTENSIONS_IN_WEBDRIVER ENABLE_WK_WEB_EXTENSIONS
  #endif
  
 +// Writing Tools is iOS 18.0. Every name in the family -- UIWritingToolsBehavior (18.0) and the nine
-+// UIWritingToolsResult/Behavior constants -- is introduced there, and eight of those ten errors are
++// UIWritingToolsResult/Behavior constants -- is introduced there, and nine of those ten errors are
 +// raised by WebCore's PrivateHeader CocoaWritingToolsTypes.h, which is compiled once per include and
 +// not per call site:
 +//
@@ -14,10 +14,13 @@ diff --git a/Source/WTF/wtf/PlatformEnableCocoa.h b/Source/WTF/wtf/PlatformEnabl
 +//   CocoaWritingToolsTypes.h:36,38-41,45-48  nine names, 'only available on iOS 18.0 or newer'
 +//
 +// The macro is the seam because that whole file opens with #if ENABLE(WRITING_TOOLS), and so does
-+// every consumer of the two aliases: WKWebViewInternal.h:639-644, WKContentViewInteraction.mm:14247,
-+// WKWebView.mm:2662 and WKWebViewConfiguration.mm:618 all sit inside it. Gating the header instead
-+// would delete the aliases while those consumers stayed, and gating them all would repeat the same
-+// condition in five files. 18.3.1 spells the condition this way for that reason.
++// every consumer of the two aliases: WKWebViewInternal.h:644 declares
++// allowedWritingToolsResultOptions (block at :639), WKContentViewInteraction.mm:14352 and :14357
++// implement that accessor and writingToolsBehavior (block at :14247), WKWebView.mm:2693-2695 and
++// WKWebViewConfiguration.mm:630 and :635 do the same for the behaviour getter and setter (blocks at
++// :2662 and :618). Gating the header instead would delete the aliases while those consumers
++// stayed, and gating them all would repeat the same condition in five files. 18.3.1 spells the
++// condition this way for that reason.
 +//
 +// The iOS arm needs __IPHONE_OS_VERSION_MIN_REQUIRED, not MAX_ALLOWED. MAX_ALLOWED states what the
 +// SDK carries, and the 27.2 SDK carries all ten names, so a MAX_ALLOWED test is true at a 16.1
