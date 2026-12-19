@@ -862,6 +862,7 @@ jobs:
           ref_needs_material_hosting_gate=0
           ref_needs_uitextitem_warning_view_gate=0
           ref_needs_ui_glass_effect_gate=0
+          ref_needs_pdf_page_number_indicator_gate=0
           ref_needs_uitouch_rollangle_gate=0
           ref_needs_coregraphics_gate=0
           ref_needs_coregraphics_spi_allowlist=0
@@ -1573,6 +1574,29 @@ jobs:
               exit 1
             fi
           fi
+          # patches/ios16-pdf-page-number-indicator-flush-updates-gate.patch keeps
+          # UIViewAnimationOptionFlushUpdates, an iOS 26.0 constant, out of a 16.1 build. 626 sends
+          # it inside -[WKPDFPageNumberIndicator hide:] at
+          # WebKit/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm:167 with no deployment
+          # target test, so a 16.1 build stops there on -Werror,-Wunguarded-availability-new. The
+          # decision is the checker's, not a grep for the constant: it preprocesses the file for each
+          # platform and deployment target in turn, so a ref that already guards the call answers 3
+          # and is skipped, and a ref that never compiles the file -- the 18.3.1 tree has no such
+          # file under UIProcess/PDF -- answers 3 as well. Exit 1 means the file exists but cannot be
+          # read or preprocessed, which must stop the run here instead of being read as a skip.
+          if [ -f WebKit/Source/WTF/wtf/PlatformEnableCocoa.h ]; then
+            pdf_page_number_indicator_gate_status=0
+            python3 scripts/check-pdf-page-number-indicator-gate.py --needs-gate \
+              --source WebKit/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm \
+              --enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
+              || pdf_page_number_indicator_gate_status=$?
+            if [ "$pdf_page_number_indicator_gate_status" = 0 ]; then
+              ref_needs_pdf_page_number_indicator_gate=1
+            elif [ "$pdf_page_number_indicator_gate_status" != 3 ]; then
+              echo "::error::check-pdf-page-number-indicator-gate.py cannot read or preprocess WebKit/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm, so whether ${WEBKIT_REF} needs patches/ios16-pdf-page-number-indicator-flush-updates-gate.patch cannot be decided."
+              exit 1
+            fi
+          fi
           # patches/ios16-uitouch-rollangle-deployment-gate.patch adds an iOS 17.5 clause to
           # HAVE_UITOUCH_ROLLANGLE, which 626 keys on the platform alone. At a 16.1 deployment
           # target the unpatched block compiles `return touch.rollAngle;` at
@@ -1918,6 +1942,7 @@ jobs:
           echo "the material hosting gate patch is required in ${WEBKIT_REF}: ${ref_needs_material_hosting_gate}"
           echo "the UITextItem warning view gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitextitem_warning_view_gate}"
           echo "the UI glass effect gate patch is required in ${WEBKIT_REF}: ${ref_needs_ui_glass_effect_gate}"
+          echo "the PDF page number indicator flush-updates gate patch is required in ${WEBKIT_REF}: ${ref_needs_pdf_page_number_indicator_gate}"
           echo "the UITouch rollAngle gate patch is required in ${WEBKIT_REF}: ${ref_needs_uitouch_rollangle_gate}"
           echo "the text cursor and conversation context gate patch is required in ${WEBKIT_REF}: ${ref_needs_text_cursor_and_conversation_context_gate}"
           echo "the Writing Tools gate patch is required in ${WEBKIT_REF}: ${ref_needs_writing_tools_gate}"
@@ -2355,6 +2380,21 @@ jobs:
                     exit 1
                   fi
                   echo "${WEBKIT_REF} already keys HAVE_UI_GLASS_EFFECT on a deployment target: $p"
+                  ;;
+                ios16-pdf-page-number-indicator-flush-updates-gate.patch)
+                  # A ref that sends UIViewAnimationOptionFlushUpdates with no deployment-target
+                  # test needs this patch: at a 16.1 target the call at
+                  # WKPDFPageNumberIndicator.mm:167 stops the compile with
+                  # -Werror,-Wunguarded-availability-new, and the constant is an enum value, so no
+                  # runtime test can reach it. 18.3.1 has no such file under UIProcess/PDF, so the
+                  # checker answers 3 and a skip there is correct. What must not pass silently is a
+                  # ref that still sends the bare constant while the line no longer matches the
+                  # hunk: that ref stops the build on the line the patch exists to gate.
+                  if [ "$ref_needs_pdf_page_number_indicator_gate" = 1 ]; then
+                    echo "REQUIRED PATCH DOES NOT APPLY: $p"
+                    exit 1
+                  fi
+                  echo "${WEBKIT_REF} already keeps the PDF page number indicator's flush option behind a deployment target: $p"
                   ;;
                 ios16-content-swipe-gesture-recognizer-deployment-gate.patch)
                   # A ref whose PlatformHave.h defines HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER for
@@ -2854,6 +2894,14 @@ jobs:
               if ! python3 scripts/check-ui-glass-effect-gate.py \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --source-root WebKit/Source; then
+                echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
+                exit 1
+              fi
+            fi
+            if [ "$(basename "$p")" = ios16-pdf-page-number-indicator-flush-updates-gate.patch ]; then
+              if ! python3 scripts/check-pdf-page-number-indicator-gate.py \
+                  --source WebKit/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm \
+                  --enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -3587,6 +3635,29 @@ jobs:
           python3 scripts/check-ui-glass-effect-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --source-root WebKit/Source
+      - name: Check the PDF page number indicator flush option is behind an iOS 26 deployment target
+        if: success()
+        run: |
+          set -euo pipefail
+          # patches/ios16-pdf-page-number-indicator-flush-updates-gate.patch is what keeps
+          # UIViewAnimationOptionFlushUpdates out of a 16.1 build. The 626 tree sends it at
+          # Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm:167 with no deployment-target
+          # test, so the compile stops with:
+          #
+          #   WKPDFPageNumberIndicator.mm:167:84: error: 'UIViewAnimationOptionFlushUpdates' is only
+          #   available on iOS 26.0 or newer [-Werror,-Wunguarded-availability-new]
+          #
+          # The constant is an enum value, so the availability annotation is read by clang and only a
+          # preprocessor test clears it. WebKitLibraries/SDKDBs/iphoneos/UIKitCore.partial.sdkdb
+          # records it at :5715 and :26339 with "introduced": "26".
+          #
+          # This step runs whatever apply_patch says, because a run that skips the patch skips the
+          # apply loop's own post-apply check too. A ref that never compiles the file (18.3.1 has no
+          # WKPDFPageNumberIndicator.mm under UIProcess/PDF) has nothing to gate, so the checker
+          # prints SKIP and exits 0.
+          python3 scripts/check-pdf-page-number-indicator-gate.py \
+            --source WebKit/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm \
+            --enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h
       - name: Check the AVAudioApplication API is behind a 17.0 iOS deployment target
         if: success()
         run: |

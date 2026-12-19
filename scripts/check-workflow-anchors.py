@@ -180,6 +180,7 @@ ADVANCED_PRIVACY = "docs/ios16-advanced-privacy-protections-deployment-gate.md"
 VECTOR_DATA = "docs/ios16-vector-data-private-data.md"
 UITOUCH_ROLLANGLE = "docs/ios16-uitouch-rollangle-gate.md"
 UI_GLASS_EFFECT = "docs/ios16-ui-glass-effect-gate.md"
+PDF_PAGE_NUMBER_INDICATOR = "docs/ios16-pdf-page-number-indicator-flush-updates-gate.md"
 CONTENT_SWIPE = "docs/ios16-content-swipe-gesture-recognizer-gate.md"
 CM_TAGGED = "docs/ios16-cm-tagged-buffer-group-gates.md"
 IPC_TRANSLATION = "docs/ios16-ipc-message-number-translation.md"
@@ -202,6 +203,7 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     (VECTOR_DATA, "7. 工作流的两个判定条件与各树的答案"),
     (UITOUCH_ROLLANGLE, "6. 工作流在四个点注册"),
     (UI_GLASS_EFFECT, "9. 工作流中的四个注册点"),
+    (PDF_PAGE_NUMBER_INDICATOR, "8. 工作流的注册位置"),
     (CONTENT_SWIPE, "8. 工作流接入点"),
     (CM_TAGGED, "8. 工作流的注册方式"),
     (IPC_TRANSLATION, "4.2.1 工作流对补丁落盘结果的三条断言"),
@@ -504,6 +506,37 @@ REGISTRATIONS: tuple[Registration, ...] = (
         "9. 工作流中的四个注册点",
         "ios16-ui-glass-effect-deployment-gate.patch)",
         r"^\s*ios16-ui-glass-effect-deployment-gate\.patch\)$",
+    ),
+    # PDF page number indicator: flag, precheck, echo, case arm, post-apply recheck, step.
+    Registration(
+        PDF_PAGE_NUMBER_INDICATOR,
+        "8. 工作流的注册位置",
+        "ref_needs_pdf_page_number_indicator_gate=0",
+        r"^\s*ref_needs_pdf_page_number_indicator_gate=0$",
+    ),
+    Registration(
+        PDF_PAGE_NUMBER_INDICATOR,
+        "8. 工作流的注册位置",
+        "check-pdf-page-number-indicator-gate.py --needs-gate",
+        r"check-pdf-page-number-indicator-gate\.py --needs-gate",
+    ),
+    Registration(
+        PDF_PAGE_NUMBER_INDICATOR,
+        "8. 工作流的注册位置",
+        "the PDF page number indicator flush-updates gate patch is required",
+        r"the PDF page number indicator flush-updates gate patch is required",
+    ),
+    Registration(
+        PDF_PAGE_NUMBER_INDICATOR,
+        "8. 工作流的注册位置",
+        "ios16-pdf-page-number-indicator-flush-updates-gate.patch)",
+        r"^\s*ios16-pdf-page-number-indicator-flush-updates-gate\.patch\)$",
+    ),
+    Registration(
+        PDF_PAGE_NUMBER_INDICATOR,
+        "8. 工作流的注册位置",
+        'basename "$p")" = ios16-pdf-page-number-indicator-flush-updates-gate.patch',
+        r'basename "\$p"\)" = ios16-pdf-page-number-indicator-flush-updates-gate\.patch',
     ),
     # Content swipe: flag, case arm, step.
     Registration(
@@ -928,6 +961,7 @@ STEP_REGISTRATIONS: tuple[StepRegistration, ...] = (
     StepRegistration(ADVANCED_PRIVACY, "8. 工作流的注册位置与跳过条件", "Check the WebCore SPI allowlist gates the six legacy names behind iOS 17.0"),
     StepRegistration(UITOUCH_ROLLANGLE, "6. 工作流在四个点注册", "Check HAVE(UITOUCH_ROLLANGLE) is off below iOS 17.5"),
     StepRegistration(UI_GLASS_EFFECT, "9. 工作流中的四个注册点", "Check the UI glass effect macro is off below an iOS 26 deployment target"),
+    StepRegistration(PDF_PAGE_NUMBER_INDICATOR, "8. 工作流的注册位置", "Check the PDF page number indicator flush option is behind an iOS 26 deployment target"),
     StepRegistration(CONTENT_SWIPE, "8. 工作流接入点", "Check HAVE_CONTENT_SWIPE_GESTURE_RECOGNIZER is off below iOS 26.0"),
     StepRegistration(
         PASSKIT_DEFERRED,
