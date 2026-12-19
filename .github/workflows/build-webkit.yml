@@ -2878,6 +2878,8 @@ jobs:
                   --allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml
                 )
               fi
+              # The guard around the expansion is required: bash 3.2, the /bin/bash on the runner,
+              # reads an empty array under `set -u` as an unbound variable.
               if ! python3 scripts/check-writing-tools-gate.py --scope writing-tools \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
@@ -2885,7 +2887,7 @@ jobs:
                   --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
                   --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
                   --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig \
-                  "${writing_tools_allowed_spi[@]}"; then
+                  ${writing_tools_allowed_spi[@]+"${writing_tools_allowed_spi[@]}"}; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -3699,6 +3701,9 @@ jobs:
           if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI.toml ]; then
             allowed_spi_args=(--allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml)
           fi
+          # The guard around the expansion is required: bash 3.2, the /bin/bash on the runner,
+          # reads an empty array under `set -u` as an unbound variable, and a ref without the file
+          # leaves this array empty.
           python3 scripts/check-writing-tools-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
@@ -3706,7 +3711,7 @@ jobs:
             --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
             --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
             --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig \
-            "${allowed_spi_args[@]}"
+            ${allowed_spi_args[@]+"${allowed_spi_args[@]}"}
 
       - name: Check the CoreGraphics macros are off at an iOS 16 deployment target
         if: inputs.apply_patch == 'true'
