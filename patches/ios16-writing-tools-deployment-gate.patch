@@ -127,3 +127,25 @@ diff --git a/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm b/Sourc
  - (void)setWritingToolsBehavior:(CocoaWritingToolsBehavior)writingToolsBehavior
  {
      _pageConfiguration->setWritingToolsBehavior(WebKit::convertToWebWritingToolsBehavior(writingToolsBehavior));
+diff --git a/Source/WebCore/Configurations/AllowedSPI.toml b/Source/WebCore/Configurations/AllowedSPI.toml
+index 2ec059e..0ffdb23 100644
+--- a/Source/WebCore/Configurations/AllowedSPI.toml
++++ b/Source/WebCore/Configurations/AllowedSPI.toml
+@@ -186,6 +186,17 @@
+ [[temporary-usage]]
+ request = "rdar://165789536"
+ cleanup = "rdar://173046822"
++# The two Writing Tools classes are soft-linked only inside #if ENABLE(WRITING_TOOLS)
++# (WritingToolsUISoftLink.mm:28 holds the guard, :35-36 the two class declarations), and the first
++# hunk of this patch is what lowers that macro to a 18.0 deployment-target test. A 16.1 build then
++# compiles neither reference: SOFT_LINK_CLASS_FOR_SOURCE_INTERNAL at SoftLinking.h:485-511 spells the
++# name only as #className, passed to objc_getClass, and that body belongs to the file the guard
++# drops. The audit finds no importer for either name and PhaseScriptExecution "Audit SPI use"
++# reports both as allowed classes that are not used.
++# The gate is the macro itself rather than requires-os: generate-platform-args writes every truthy
++# ENABLE_ macro into platform-enabled-swift-args.<arch>.resp, and audit-spi reads that back through
++# an @file, so the audit sees the value the compiler saw.
++requires = [ "ENABLE_WRITING_TOOLS" ]
+ classes = [
+     "_WTTextEffectManager",
+     "_WTTextPreview",

@@ -17,6 +17,12 @@ thing rather than merely passing on a well-formed tree:
   * an `#if !ENABLE(WRITING_TOOLS)` arm is not reported, and neither is an unconditional
     supportsAdaptiveImageGlyph declaration -- the two shapes the patches produce;
   * a conditional supportsAdaptiveImageGlyph declaration is reported;
+  * the SPI allowlist entry passes with requires = [ "ENABLE_WRITING_TOOLS" ], and fails when that
+    clause is missing, names another macro, is negated, or is joined by requires-os or requires-sdk;
+  * the two classes leaving one block, losing a name, or appearing twice fail;
+  * an allowlist that cannot be parsed, or that names a table array this reader does not know, fails
+    closed rather than passing;
+  * leaving --allowed-spi out passes, because a ref without the file runs no SPI audit;
   * a tree that leaves -Wunguarded-availability a warning skips --needs-gate: the 18.3.1 shape;
   * a missing file fails closed instead of skipping.
 
@@ -151,6 +157,39 @@ WEB_VIEW_SOURCE = """\
 @end
 """
 
+# The Writing Tools entry from AllowedSPI.toml, one block among others so that a case can show the
+# reader walking past a table whose names this check does not read.
+ALLOWED_SPI = """\
+# SPI used by WebCore on iOS.
+# More info: https://github.com/WebKit/WebKit/wiki/Using-SPI-on-Apple-platforms
+
+[[temporary-usage]]
+request = "rdar://141698311"
+cleanup = "rdar://157890302"
+classes = ["AXRemoteElement"]
+selectors = [
+    { name = "setOnClientSide:", class = "?" },
+]
+
+[[temporary-usage]]
+request = "rdar://165789536"
+cleanup = "rdar://173046822"
+# Writing Tools is compiled only inside #if ENABLE(WRITING_TOOLS).
+requires = [ "ENABLE_WRITING_TOOLS" ]
+classes = [
+    "_WTTextEffectManager",
+    "_WTTextPreview",
+]
+
+[[staging]]
+request = "rdar://161241270"
+cleanup = "rdar://161241477"
+symbols = [
+    "CTFontGetUIFontType",
+]
+requires-sdk = ["iOS <= 26.4"]
+"""
+
 failures: list[str] = []
 
 
@@ -164,9 +203,13 @@ def replace_once(label: str, source: str, old: str, new: str) -> str:
 def run(*, platform_have: str = PLATFORM_HAVE, platform_enable: str = PLATFORM_ENABLE,
         configuration_header: str = CONFIGURATION_HEADER,
         configuration_source: str = CONFIGURATION_SOURCE, web_view_source: str = WEB_VIEW_SOURCE,
-        common_base: str = COMMON_BASE, arguments: tuple[str, ...] = (),
-        omit: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Write one fixture tree and run the checker against it."""
+        common_base: str = COMMON_BASE, allowed_spi: str | None = None,
+        arguments: tuple[str, ...] = (), omit: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Write one fixture tree and run the checker against it.
+
+    `allowed_spi` is written and passed only when a case gives one, because the flag is optional on
+    every ref that has no SPI audit.
+    """
     with tempfile.TemporaryDirectory(prefix="writing-tools-gate-test-") as directory:
         root = Path(directory)
         files = {
@@ -177,6 +220,8 @@ def run(*, platform_have: str = PLATFORM_HAVE, platform_enable: str = PLATFORM_E
             "WKWebView.mm": (web_view_source, "--web-view-source"),
             "CommonBase.xcconfig": (common_base, "--common-base-xcconfig"),
         }
+        if allowed_spi is not None:
+            files["AllowedSPI.toml"] = (allowed_spi, "--allowed-spi")
         arguments_list: list[str] = []
         for name, (text, flag) in files.items():
             path = root / name
@@ -515,6 +560,92 @@ def main() -> int:
          platform_enable=old_tree_header, configuration_header=old_tree_header,
          configuration_source=old_tree_header, web_view_source=old_tree_header)
 
+    # --- the SPI allowlist entry -------------------------------------------------------------------
+    # ENABLE_WRITING_TOOLS is the same switch the SPI audit reads, so the entry has to carry it. All
+    # these cases run with the patched macro blocks, so a finding is about the allowlist alone.
+    case("the gated allowlist entry passes", 0,
+         ("Result: PASS", "the SPI allowlist entry carries requires = [ \"ENABLE_WRITING_TOOLS\" ]"),
+         "Result: FAIL", allowed_spi=ALLOWED_SPI)
+
+    no_requires = replace_once("no requires", ALLOWED_SPI,
+                               'requires = [ "ENABLE_WRITING_TOOLS" ]\n', "")
+    case("an entry with no requires clause fails", 1,
+         "carries requires None", "Result: PASS", allowed_spi=no_requires)
+
+    # A clause naming another macro is a gate the compiler turns on for a different reason, and the
+    # two names stay unused whenever ENABLE_WRITING_TOOLS itself is 0.
+    other_macro = replace_once("other macro", ALLOWED_SPI, 'requires = [ "ENABLE_WRITING_TOOLS" ]',
+                               'requires = [ "HAVE_UI_CONVERSATION_CONTEXT" ]')
+    case("an entry gated on another macro fails", 1,
+         "carries requires ['HAVE_UI_CONVERSATION_CONTEXT']", "Result: PASS", allowed_spi=other_macro)
+
+    # 18.3.1 writes MAX_ALLOWED for the same reason, and the audit reads a negated clause as "the
+    # macro is 0", which would keep the entries active at 18.0.
+    negated = replace_once("negated", ALLOWED_SPI, 'requires = [ "ENABLE_WRITING_TOOLS" ]',
+                           'requires = [ "!ENABLE_WRITING_TOOLS" ]')
+    case("an entry gated on !ENABLE_WRITING_TOOLS fails", 1,
+         "carries requires ['!ENABLE_WRITING_TOOLS']", "Result: PASS", allowed_spi=negated)
+
+    # sdkdb.py adds a condition per requires entry, so a second clause keys on something other than
+    # the macro and can outlive it.
+    with_version = replace_once("with version", ALLOWED_SPI,
+                                'requires = [ "ENABLE_WRITING_TOOLS" ]',
+                                'requires = [ "ENABLE_WRITING_TOOLS" ]\nrequires-os = ["iOS >= 16.1"]')
+    case("an entry that also carries requires-os fails", 1,
+         "also carries requires-os = ['iOS >= 16.1']", "Result: PASS", allowed_spi=with_version)
+
+    with_sdk = replace_once("with sdk", ALLOWED_SPI, 'requires = [ "ENABLE_WRITING_TOOLS" ]',
+                            'requires = [ "ENABLE_WRITING_TOOLS" ]\nrequires-sdk = ["iOS <= 26.4"]')
+    case("an entry that also carries requires-sdk fails", 1,
+         "also carries requires-sdk = ['iOS <= 26.4']", "Result: PASS", allowed_spi=with_sdk)
+
+    # One name drifting to the next block leaves two entries, and the clause can only gate one.
+    split = replace_once(
+        "split", ALLOWED_SPI,
+        """classes = [
+    "_WTTextEffectManager",
+    "_WTTextPreview",
+]
+""",
+        """classes = [
+    "_WTTextEffectManager",
+]
+
+[[temporary-usage]]
+request = "rdar://165789536"
+cleanup = "rdar://173046822"
+classes = [
+    "_WTTextPreview",
+]
+""")
+    case("the two classes split across blocks fails", 1,
+         "sits in block", "Result: PASS", allowed_spi=split)
+
+    # A name moved to symbols or selectors leaves the audit reading it against a different kind of
+    # declaration, and classes no longer holds both.
+    drifted = replace_once("drifted", ALLOWED_SPI,
+                           '    "_WTTextPreview",\n]', '    "_WTTextPreview",\n]\nsymbols = ["_WTTextPreview"]')
+    case("a class listed a second time in symbols fails", 1,
+         "appears 2 times", "Result: PASS", allowed_spi=drifted)
+
+    # The entry still owns both names and still sits in one block, but classes lost one of them: the
+    # audit reads classes, so the name filed under another key leaves the entry describing one class
+    # where two are used.
+    dropped = replace_once("dropped", ALLOWED_SPI,
+                           '    "_WTTextPreview",\n]', ']\nsymbols = ["_WTTextPreview"]')
+    case("an entry that lost one class fails", 1,
+         "lists classes ['_WTTextEffectManager']", "Result: PASS", allowed_spi=dropped)
+
+    # The file the workflow points at can exist and still fail to parse; that is not a reason to
+    # pass, because the next audit reads it and stops the build.
+    case("an allowlist that cannot be parsed fails", 1,
+         "is not a key assignment", "Result: PASS",
+         allowed_spi=replace_once("unparseable", ALLOWED_SPI, 'classes = ["AXRemoteElement"]',
+                                  "classes = AXRemoteElement"))
+    case("an allowlist naming an unknown table fails", 1,
+         "is not one this reader knows", "Result: PASS",
+         allowed_spi=ALLOWED_SPI.replace("[[staging]]", "[[future-table]]", 1))
+
     # --- files the workflow points at but the ref does not have -----------------------------------
     case("a missing source fails closed", 1,
          "does not exist, so the gate cannot be checked", "Result: PASS",
@@ -524,6 +655,12 @@ def main() -> int:
          omit="PlatformHave.h", arguments=("--needs-gate",))
     case("a missing web view source fails closed", 1,
          "does not exist, so the gate cannot be checked", "Result: PASS", omit="WKWebView.mm")
+    case("a missing allowlist fails closed", 1,
+         "does not exist, so whether the audit can still see", "Result: PASS",
+         allowed_spi=ALLOWED_SPI, omit="AllowedSPI.toml")
+    # Leaving the flag out is not a failure: a ref without the file runs no SPI audit over these two
+    # names, which is why the workflow passes it only when the file is there.
+    case("leaving --allowed-spi out passes", 0, "Result: PASS", "allowlist")
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)
