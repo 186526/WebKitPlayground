@@ -69,7 +69,7 @@ tower 已在 mission Notes 里把这条字面要求改判为「用能真正消�
 
 ## 4. 补丁一：Writing Tools 走 `ENABLE_WRITING_TOOLS`，并保住两个公开属性
 
-`patches/ios16-writing-tools-deployment-gate.patch` 改四个文件、六个 hunk。
+`patches/ios16-writing-tools-deployment-gate.patch` 改五个文件、七个 hunk。
 
 ### 4.1 为什么是宏，不是那九行声明各自加条件
 
@@ -112,6 +112,34 @@ macOS 臂多加的 `__MAC_OS_X_VERSION_MIN_REQUIRED >= 150000` 不是装饰。`W
 
 没有加 `!TARGET_OS_MACCATALYST`。Catalyst 上 `TARGET_OS_IOS` 也是 1，并且降低的是同一个 `__IPHONE_OS_VERSION_MIN_REQUIRED`，加排除会在 Catalyst 18.0 上删掉这个 API，方向相反。macOS 的 `#elif` 臂逐字保留。
 
+### 4.4 同一张补丁的第五个文件：SPI 审计的 allowlist 条目
+
+关掉宏还有一个下游后果，比编译错误晚一个阶段。WebCore 的 SPI 审计读 `Source/WebCore/Configurations/AllowedSPI.toml`，而这两个类在同一条 `[[temporary-usage]]` 里被允许：
+
+```toml
+[[temporary-usage]]
+request = "rdar://165789536"
+cleanup = "rdar://173046822"
+classes = [
+    "_WTTextEffectManager",
+    "_WTTextPreview",
+]
+```
+
+这两行是 `WritingToolsUISoftLink.mm:35-36` 的 `SOFT_LINK_CLASS_FOR_SOURCE_WITH_EXPORT`，整个文件体在 `:28` 的 `#if ENABLE(WRITING_TOOLS)` 里。名字只以 `#className` 的形式出现在 `SoftLinking.h:485-511` 的 `objc_getClass(auditedClassName)` 上，宏为 0 时那个文件体不参与编译，于是审计找不到任何导入，按 `sdkdb.py:577-583` 产出 `UnusedAllowedName`，`reporter.py:71` 格式化成 `allowed class "..." is not used`，`PhaseScriptExecution "Audit SPI use"` 停下。这正是 mission 里记下的两条报错。
+
+补丁在同一个块里 `classes` 之前插一段注释和一行：
+
+```toml
+requires = [ "ENABLE_WRITING_TOOLS" ]
+```
+
+用 `requires` 而不是 `requires-os`，理由是审计与编译器看的是同一个量。`generate-platform-args` 把所有为真的 `ENABLE_*`、`HAVE_*` 写进 `platform-enabled-swift-args.<arch>.resp`，`audit-spi-if-needed.sh:46` 把这份文件以 `@` 响应文件传给 `audit-spi`，`program.py:308-309` 再把它灌进 `db.add_conditions`，`sdkdb.py:385-399` 为每个 `requires` 项编一条 `condition_chain`。`requires-os` 比对的是被审计二进制的 minos，也就是部署目标，跟着 `IPHONEOS_DEPLOYMENT_TARGET` 走而不是跟着宏走；一个 18.0 目标、手传 `-DENABLE_WRITING_TOOLS=0` 的构建会因此在条目仍活跃时把两个名字报成未使用。
+
+这段不新建补丁文件，因为仓库已有两处同样做法：`ios16-imageio-hdr-surface-gate.patch` 与自己降低 `HAVE_SUPPORT_HDR_DISPLAY_APIS` 的 hunk 同处一张补丁，`ios16-ctfontmanager-memory-safe-gate.patch` 对自己降低的 `HAVE_CTFONTMANAGER_CREATEMEMORYSAFEFONTDESCRIPTORFROMDATA` 也一样。`requires` 跟着改变开关的那张补丁走，三者形状一致。
+
+glob 顺序上这张补丁排在另外三张改 `AllowedSPI.toml` 的补丁之后（`ios16-ctfontmanager-memory-safe-gate`、`ios16-imageio-hdr-surface-gate`、`ios16-iosurface-alpha-channel-mode-gate` 依次在前面各有一次插入），所以本 hunk 的上下文锚在块头三行，行号仍写 626 的 `186`，由 `git apply` 按上下文找到移位后的位置。四张补丁按 `LC_ALL=C sort` 依次应用时退出码全为 0，结果是该块带 `requires` 行。
+
 ## 5. 补丁二：两个 `HAVE_*` 宏各加一个部署目标条件
 
 `patches/ios16-text-cursor-and-conversation-context-gate.patch` 只改 `Source/WTF/wtf/PlatformHave.h` 两处。
@@ -139,7 +167,7 @@ macOS 臂多加的 `__MAC_OS_X_VERSION_MIN_REQUIRED >= 150000` 不是装饰。`W
 
 ## 6. 检查脚本：三个宏、两条半边、四种树形态
 
-`scripts/check-writing-tools-gate.py` 读六个文件，全部必填：
+`scripts/check-writing-tools-gate.py` 读六个文件，全部必填，另有一个可选的 `--allowed-spi`：
 
 ```bash
 python3 scripts/check-writing-tools-gate.py \
@@ -148,10 +176,13 @@ python3 scripts/check-writing-tools-gate.py \
   --configuration-header <tree>/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h \
   --configuration-source <tree>/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
   --web-view-source <tree>/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
-  --common-base-xcconfig <tree>/Configurations/CommonBase.xcconfig
+  --common-base-xcconfig <tree>/Configurations/CommonBase.xcconfig \
+  --allowed-spi <tree>/Source/WebCore/Configurations/AllowedSPI.toml
 ```
 
-`--scope` 把测量按两个补丁的边界切开，`platform-have` 只管那两个 `HAVE_*` 块，`writing-tools` 只管 `ENABLE_WRITING_TOOLS` 加头文件臂加两个被提出来的实现。两个补丁各有一个工作流标志，就是因为这个切分：一个只落了一半的树，另一半必须仍然被要求。
+`--allowed-spi` 省略时不检查 allowlist：没有这个文件的树本就不跑这条 SPI 审计。给出时该文件必须可读，否则退出 1，读不出与缺失都算失败——下一阶段的审计读的是同一个文件。它断言 4.4 节那一块：两个类各出现一次、都在 `classes`、都在同一块；该块的 `requires` 恰为 `[ "ENABLE_WRITING_TOOLS" ]`；该块不带 `requires-os` 与 `requires-sdk`。三个表数组名按 `temporary-usage`、`staging`、`not-web-essential` 白名单解析，出现别的表名或别的写法一律退出 1，不当作跳过。解析器是手写的，理由与相邻几个检查器相同：CI runner 的 python3 是 3.9，`tomllib` 要到 3.11。
+
+`--scope` 把测量按两个补丁的边界切开，`platform-have` 只管那两个 `HAVE_*` 块，`writing-tools` 只管 `ENABLE_WRITING_TOOLS` 加头文件臂加两个被提出来的实现。两个补丁各有一个工作流标志，就是因为这个切分：一个只落了一半的树，另一半必须仍然被要求。allowlist 断言只挂在 `writing-tools` 那一半：那张补丁才带着它。
 
 脚本按 `#define` 锚定取出宏所在的 `#if` 块，用 clang `-E` 在 19 个不同配置下求值（`HAVE_UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR` 10 个、`HAVE_UI_CONVERSATION_CONTEXT` 9 个、`ENABLE_WRITING_TOOLS` 12 个，合计 31 个断言值），并在探针里加标记判断宏落在条件哪一侧。`__has_include` 在探针里被固定为 1，因为 Linux 宿主没有 UIKit 头文件，不固定会把三个宏块全部读成 0。头文件的 UIKit 臂与 AppKit 臂另走 `HEADER_CASES` 的 8 个配置，两臂各求值一次，共 16 次求值，不计入上面那 31 个宏断言。
 
@@ -167,7 +198,7 @@ python3 scripts/check-writing-tools-gate.py \
 
 18.3.1 的普通模式也跳过，而不是报十六个失败。那棵树没有任何东西能让构建停下（第 2 节），报失败等于要求它修一个它不可能有的问题。这一条与 `--needs-gate` 共用同一个判定函数，两处不会给出互相矛盾的答案。
 
-`scripts/test-check-writing-tools-gate.py` 用自造夹具钉住 37 条用例，不读任何 WebKit 检出。除上表六种读数外，逐条覆盖：每个名字仍无条件、`HAVE_UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR` 被写成 `MAX_ALLOWED`、text cursor 的版本项被删或被降到 17.0、conversation context 的版本项被删或被降到 18.0、`ENABLE_WRITING_TOOLS` 无条件或被写成 `MAX_ALLOWED` 或掉了 macOS 版本项、头文件 iOS 臂无版本项或被写成 `MAX_ALLOWED`、AppKit 臂被删、UIKit 声明整个消失、`supportsAdaptiveImageGlyph` 的实现挪回块内、`isWritingToolsActive` 挪回块内、`supportsAdaptiveImageGlyph` 的声明被任何条件包住、`#if !ENABLE(WRITING_TOOLS)` 臂不误报、`--scope` 两个半边的不同答案，以及六个文件中任一缺失时普通模式与判定模式都退出 1。
+`scripts/test-check-writing-tools-gate.py` 用自造夹具钉住 50 条用例，不读任何 WebKit 检出。除上表六种读数外，逐条覆盖：每个名字仍无条件、`HAVE_UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR` 被写成 `MAX_ALLOWED`、text cursor 的版本项被删或被降到 17.0、conversation context 的版本项被删或被降到 18.0、`ENABLE_WRITING_TOOLS` 无条件或被写成 `MAX_ALLOWED` 或掉了 macOS 版本项、头文件 iOS 臂无版本项或被写成 `MAX_ALLOWED`、AppKit 臂被删、UIKit 声明整个消失、`supportsAdaptiveImageGlyph` 的实现挪回块内、`isWritingToolsActive` 挪回块内、`supportsAdaptiveImageGlyph` 的声明被任何条件包住、`#if !ENABLE(WRITING_TOOLS)` 臂不误报、`--scope` 两个半边的不同答案、allowlist 条目缺 `requires`／挂别的宏／写成取反／多带 `requires-os` 或 `requires-sdk`／两个类被拆到两块／一个类多列一次／丢一个类／文件解析不了或表名不认识、省略 `--allowed-spi` 时通过、给出时文件不存在则普通模式退出 1，以及六个必填文件中任一缺失时普通模式与判定模式都退出 1。
 
 ## 7. 工作流里的注册
 
@@ -191,9 +222,13 @@ python3 scripts/check-writing-tools-gate.py \
 | 应用成功后的复检 | `basename "$p")" = ios16-writing-tools-deployment-gate.patch` |
 | 复检的调用 | `check-writing-tools-gate.py --scope platform-have` |
 | 复检的调用 | `check-writing-tools-gate.py --scope writing-tools` |
+| 复检的 allowlist 实参 | `writing_tools_allowed_spi=()` |
+| 独立 gate 步骤的 allowlist 实参 | `allowed_spi_args=(--allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml)` |
 | 独立 gate 步骤 | 步骤标题 `Check the Writing Tools, text cursor and conversation context names are out of a 16.1 build` |
 
 两个预检都包在 `if [ -f WebKit/Source/WTF/wtf/PlatformHave.h ]` 里，与相邻几个门禁一致：脚本自己会因为文件缺失退出 1，外层判定只是把明显不存在的树提前放过。退出码按第 6 节的三分法解释：0 记标志为 1，3 视为不需要，其余打 `::error::` 并终止。
+
+`--allowed-spi` 不进预检，只进复检与独立步骤，而且两处都先判 `AllowedSPI.toml` 是否存在，存在才把这个实参加进数组。理由有两条：18.3.1 这类树没有该文件，本就不跑这条 SPI 审计；而把它放进预检会让「宏块已带版本项、条目却还没加 `requires`」的树读成需要补丁，可那张补丁的 hunk 在那棵树上不一定落得下。
 
 复检与预检是两道不同的保险。`--needs-gate` 决定是否应用；普通模式在补丁真的落盘后验证树确实变了样。一个块的锚点行被改写时，预检可能读成「已经不需要」而把标志留在 0，补丁被跳过；补丁真打上的那次，复检才会报 `PATCH APPLIED BUT HAS NO EFFECT`。复检按 `--scope` 各查自己那半边，因为 glob 顺序里另一边的补丁可能还没应用。
 

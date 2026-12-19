@@ -70,13 +70,39 @@ Losing either would not be a compile error: clang would auto-synthesise the decl
 an ivar and a getter that return 0. That is a silent behaviour change, which is why it is asserted
 here rather than left to the build.
 
+Closing the macro has a second effect one stage later. WebCore's SPI audit reads
+Configurations/AllowedSPI.toml, where the same two classes are allowed in a [[temporary-usage]] block
+with no condition, and webkitapipy answers "allowed class ... is not used" for an allowed name that no
+compiled unit imports (sdkdb.py:577-583 yields UnusedAllowedName, reporter.py:71 formats it, and
+program.py has --errors on by default). Both references spell the name only as #className inside
+objc_getClass at SoftLinking.h:485-511, inside the file body #if ENABLE(WRITING_TOOLS) at
+WritingToolsUISoftLink.mm:28 drops, so a 16.1 build imports neither. The patch therefore puts
+requires = [ "ENABLE_WRITING_TOOLS" ] on that block, and --allowed-spi asserts it:
+
+  * both names sit once each, in classes, in the same block;
+  * that block's requires is exactly [ "ENABLE_WRITING_TOOLS" ];
+  * it carries no requires-os and no requires-sdk.
+
+The gate is the macro rather than a version, because the audit reads ENABLE_* from the same
+preprocessor defines the compiler saw: generate-platform-args writes every truthy macro into
+platform-enabled-swift-args.<arch>.resp and audit-spi reads that back through an @file. A requires-os
+clause keys on the audited binary's minos, which follows the deployment target rather than the macro,
+so it would stay active on an 18.0 build that passed -DENABLE_WRITING_TOOLS=0 and report both names
+unused there. A repeat is rejected because allow.py refuses an item already mentioned under the same
+requires list.
+
 Usage:
   scripts/check-writing-tools-gate.py \\
       --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \\
       --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \\
       --configuration-header WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h \\
       --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \\
-      --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm
+      --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \\
+      --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig \\
+      --allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml
+
+  # --allowed-spi is optional: a ref without that file runs no audit over these two names. When it
+  # is given it has to be readable, and the workflow passes it only when the file exists.
 
   # exit 0: every case holds, or the tree defines none of the three macros and has no hoisted
   #         implementation to check (SKIP -- the 18.3.1 tree, which carries neither
@@ -668,7 +694,142 @@ def check(
     ):
         failures += hoisted_findings(read_lines(path), selector, label)
 
+    # --allowed-spi is left out on a ref without the file, because such a ref runs no audit over these
+    # names. When the workflow passes it the file exists, and an unreadable one is a finding rather
+    # than a skip: it is the same file the audit reads, so silence there would hide the entries.
+    if args.allowed_spi is not None:
+        failures += allowed_spi_findings(args.allowed_spi)
+
     return failures, notes, present
+
+
+ALLOWED_SPI_BLOCK = re.compile(r"^\s*\[\[([A-Za-z][A-Za-z0-9_-]*)\]\]\s*$")
+# The only table kinds this file uses. An array of any other name is a shape the audit would read and
+# this reader cannot, so it fails closed instead of being walked past.
+ALLOWED_SPI_TABLES = {"temporary-usage", "staging", "not-web-essential"}
+ALLOWED_SPI_KEY = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*=\s*\[(.*)$")
+ALLOWED_SPI_SCALAR = re.compile(r'^\s*[A-Za-z][A-Za-z0-9-]*\s*=\s*"[^"]*"\s*$')
+ALLOWED_SPI_QUOTED = re.compile(r'"([^"]*)"')
+ALLOWED_SPI_GATE = "ENABLE_WRITING_TOOLS"
+WRITING_TOOLS_CLASSES = ("_WTTextEffectManager", "_WTTextPreview")
+
+
+def allowed_spi_blocks(lines: list[str]) -> list[dict[str, list[str]]]:
+    """Read the flat table arrays of AllowedSPI.toml into one dict of string lists per table.
+
+    Written by hand rather than with tomllib because the CI runner's python3 is 3.9 and tomllib
+    arrived in 3.11. Only the shapes this file uses are understood: a table header, and keys assigned
+    a bracketed list of quoted strings. Anything else raises ValueError, so a shape this reader does
+    not understand fails closed instead of being skipped over.
+    """
+    blocks: list[dict[str, list[str]]] = []
+    index = 0
+    while index < len(lines):
+        header = ALLOWED_SPI_BLOCK.match(lines[index])
+        if header is None:
+            index += 1
+            continue
+        if header.group(1) not in ALLOWED_SPI_TABLES:
+            raise ValueError(
+                f"line {index + 1}: table array {header.group(1)!r} is not one this reader knows")
+        block: dict[str, list[str]] = {}
+        index += 1
+        while index < len(lines) and not ALLOWED_SPI_BLOCK.match(lines[index]):
+            line = lines[index]
+            if not line.strip() or line.lstrip().startswith("#"):
+                index += 1
+                continue
+            assignment = ALLOWED_SPI_KEY.match(line)
+            if assignment is None:
+                # request and cleanup are plain strings in every block; they say nothing this check
+                # reads, so they are accepted and dropped. Anything else is a shape the reader does
+                # not understand, and fails closed.
+                if ALLOWED_SPI_SCALAR.match(line):
+                    index += 1
+                    continue
+                raise ValueError(f"line {index + 1}: {line.strip()!r} is not a key assignment")
+            key, rest = assignment.group(1), assignment.group(2)
+            depth = 1 + rest.count("[") - rest.count("]")
+            body = [rest]
+            end = index
+            while depth > 0:
+                end += 1
+                if end >= len(lines):
+                    raise ValueError(f"line {index + 1}: list {key} is never closed")
+                body.append(lines[end].split("#", 1)[0])
+                depth += body[-1].count("[") - body[-1].count("]")
+            block[key] = ALLOWED_SPI_QUOTED.findall(" ".join(body))
+            index = end + 1
+        blocks.append(block)
+    return blocks
+
+
+def allowed_spi_findings(toml: Path) -> list[str]:
+    """Return every requirement the two Writing Tools entries break, empty when the block is gated.
+
+    The audit answers "allowed class ... is not used" for an allowed name that no compiled unit
+    imports, so a 16.1 build that compiles neither reference fails PhaseScriptExecution "Audit SPI
+    use" unless the entry says which builds it applies to. Both names therefore have to sit once
+    each, in classes, in one block whose requires is exactly [ "ENABLE_WRITING_TOOLS" ], and that
+    block must carry neither requires-os nor requires-sdk: those key on other quantities, and a
+    version clause would leave the entry active on a build that turned the macro off by hand.
+    """
+    try:
+        lines = toml.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return [f"cannot read {toml}: {error.strerror or error}"]
+    try:
+        blocks = allowed_spi_blocks(lines)
+    except ValueError as error:
+        return [f"{toml}: cannot read the table arrays: {error}"]
+
+    owners: dict[str, list[tuple[int, str]]] = {name: [] for name in WRITING_TOOLS_CLASSES}
+    for ordinal, block in enumerate(blocks):
+        for key in ("classes", "selectors", "symbols"):
+            for item in block.get(key, ()):
+                if item in owners:
+                    owners[item].append((ordinal, key))
+
+    failures: list[str] = []
+    for name, sites in owners.items():
+        if not sites:
+            failures.append(
+                f"{toml}: {name} appears in no allowed table; either the patch was not applied, or "
+                f"the entry was dropped instead of gated")
+        elif len(sites) > 1:
+            where = ", ".join(f"block {ordinal + 1} ({key})" for ordinal, key in sites)
+            failures.append(
+                f"{toml}: {name} appears {len(sites)} times ({where}); allow.py refuses an item "
+                f"already mentioned under the same requires list, and a second ungated copy is the "
+                f"entry the audit reports as not used")
+    if failures:
+        return failures
+
+    ordinal = owners[WRITING_TOOLS_CLASSES[0]][0][0]
+    other = owners[WRITING_TOOLS_CLASSES[1]][0][0]
+    if other != ordinal:
+        failures.append(
+            f"{toml}: {WRITING_TOOLS_CLASSES[0]} sits in block {ordinal + 1} and "
+            f"{WRITING_TOOLS_CLASSES[1]} in block {other + 1}; one requires clause cannot gate both, "
+            f"and allow.py would see two separate entries")
+        return failures
+    block = blocks[ordinal]
+    if block.get("classes") != list(WRITING_TOOLS_CLASSES):
+        failures.append(
+            f"{toml}: block {ordinal + 1} lists classes {block.get('classes')!r}, not "
+            f"{list(WRITING_TOOLS_CLASSES)!r}; the two names belong to one entry")
+    if block.get("requires") != [ALLOWED_SPI_GATE]:
+        failures.append(
+            f"{toml}: block {ordinal + 1} carries requires {block.get('requires')!r}, not "
+            f"{[ALLOWED_SPI_GATE]!r}; without it the audit reports both classes as not used at a "
+            f"16.1 target")
+    for key in ("requires-os", "requires-sdk"):
+        if key in block:
+            failures.append(
+                f"{toml}: block {ordinal + 1} also carries {key} = {block[key]!r}; that clause keys "
+                f"on something other than the macro the compiler read, so the entry would stay "
+                f"active on a build that passed -DENABLE_WRITING_TOOLS=0")
+    return failures
 
 
 def promotes_unguarded_availability(lines: list[str]) -> bool:
@@ -736,6 +897,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Configurations/CommonBase.xcconfig, which decides whether the group is an error",
     )
     parser.add_argument(
+        "--allowed-spi",
+        type=Path,
+        help=(
+            "Source/WebCore/Configurations/AllowedSPI.toml, whose Writing Tools entry has to carry "
+            "requires = [ \"ENABLE_WRITING_TOOLS\" ]; omit it on a ref without that file"
+        ),
+    )
+    parser.add_argument(
         "--needs-gate",
         action="store_true",
         help="decide whether an unpatched tree needs the patches, for the workflow's precheck",
@@ -759,6 +928,13 @@ def main(argv: list[str] | None = None) -> int:
         if not path.is_file():
             print(f"FAIL: {path} does not exist, so the gate cannot be checked", file=sys.stderr)
             return 1
+    if args.allowed_spi is not None and not args.allowed_spi.is_file():
+        print(
+            f"FAIL: {args.allowed_spi} does not exist, so whether the audit can still see the two "
+            f"Writing Tools classes cannot be checked",
+            file=sys.stderr,
+        )
+        return 1
 
     clang = find_clang()
     if args.needs_gate:
@@ -800,8 +976,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.scope != "platform-have":
         print(
             "ok   ENABLE_WRITING_TOOLS answers 0 at an iOS 16.1 target and 1 at 18.0, the "
-            "writingToolsBehavior declaration follows it, and both public properties keep an "
+            "writingToolsBehavior declaration follows it, both public properties keep an "
             "implementation at 16.1"
+            + (
+                ", and the SPI allowlist entry carries requires = [ \"ENABLE_WRITING_TOOLS\" ]"
+                if args.allowed_spi is not None
+                else ""
+            )
         )
     print("\nResult: PASS")
     return 0

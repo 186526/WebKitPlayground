@@ -887,6 +887,20 @@ REGISTRATIONS: tuple[Registration, ...] = (
         "check-writing-tools-gate.py --scope writing-tools",
         r"check-writing-tools-gate\.py --scope writing-tools",
     ),
+    # The SPI allowlist half: the patch's fifth file is the Writing Tools entry in AllowedSPI.toml,
+    # and both call sites pass the flag only when that file exists, so each names its own array.
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "writing_tools_allowed_spi=()",
+        r"^\s*writing_tools_allowed_spi=\(\)$",
+    ),
+    Registration(
+        WRITING_TOOLS,
+        "7. 工作流里的注册",
+        "allowed_spi_args=(--allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml)",
+        r"^\s*allowed_spi_args=\(--allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI\.toml\)$",
+    ),
 )
 
 

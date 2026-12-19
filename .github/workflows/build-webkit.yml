@@ -2867,13 +2867,27 @@ jobs:
             # there. Each patch is rechecked on its own half, because the other half may not have
             # been applied yet in glob order.
             if [ "$(basename "$p")" = ios16-writing-tools-deployment-gate.patch ]; then
+              # The patch's fifth file is the Writing Tools entry in AllowedSPI.toml. A ref without
+              # that file runs no audit over the two classes, so the flag is passed only when it is
+              # there. It stays out of the --needs-gate precheck for the same reason plus one more:
+              # a ref whose entry already carries the clause would otherwise read as needing a
+              # patch whose macro block is present and already gated.
+              writing_tools_allowed_spi=()
+              if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI.toml ]; then
+                writing_tools_allowed_spi=(
+                  --allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml
+                )
+              fi
+              # The guard around the expansion is required: bash 3.2, the /bin/bash on the runner,
+              # reads an empty array under `set -u` as an unbound variable.
               if ! python3 scripts/check-writing-tools-gate.py --scope writing-tools \
                   --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
                   --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
                   --configuration-header WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h \
                   --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
                   --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
-                  --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig; then
+                  --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig \
+                  ${writing_tools_allowed_spi[@]+"${writing_tools_allowed_spi[@]}"}; then
                 echo "PATCH APPLIED BUT HAS NO EFFECT: $p"
                 exit 1
               fi
@@ -3674,13 +3688,30 @@ jobs:
           #
           # This step runs whenever apply_patch is true, including a run whose apply loop skipped a
           # patch, because that run skips the post-apply check too.
+          #
+          # The fifth file the Writing Tools patch changes is the [[temporary-usage]] block in
+          # Source/WebCore/Configurations/AllowedSPI.toml that allows _WTTextEffectManager and
+          # _WTTextPreview. Both references sit inside WritingToolsUISoftLink.mm's
+          # #if ENABLE(WRITING_TOOLS), so once the macro is 0 no compiled unit imports either name
+          # and the SPI audit reports both as allowed classes that are not used. The patch adds
+          # requires = [ "ENABLE_WRITING_TOOLS" ] to that block, which the audit reads from the
+          # same preprocessor defines the compiler saw. A ref without the file runs no audit over
+          # these names, so the flag is passed only when the file exists.
+          allowed_spi_args=()
+          if [ -f WebKit/Source/WebCore/Configurations/AllowedSPI.toml ]; then
+            allowed_spi_args=(--allowed-spi WebKit/Source/WebCore/Configurations/AllowedSPI.toml)
+          fi
+          # The guard around the expansion is required: bash 3.2, the /bin/bash on the runner,
+          # reads an empty array under `set -u` as an unbound variable, and a ref without the file
+          # leaves this array empty.
           python3 scripts/check-writing-tools-gate.py \
             --platform-have WebKit/Source/WTF/wtf/PlatformHave.h \
             --platform-enable WebKit/Source/WTF/wtf/PlatformEnableCocoa.h \
             --configuration-header WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h \
             --configuration-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.mm \
             --web-view-source WebKit/Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm \
-            --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig
+            --common-base-xcconfig WebKit/Configurations/CommonBase.xcconfig \
+            ${allowed_spi_args[@]+"${allowed_spi_args[@]}"}
 
       - name: Check the CoreGraphics macros are off at an iOS 16 deployment target
         if: inputs.apply_patch == 'true'
