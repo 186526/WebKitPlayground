@@ -57,7 +57,7 @@ grep -rn 'UIViewAnimationOptionFlushUpdates' Source/
 
 ## 4. 补丁的形状：就地守卫，不新增 `HAVE_` 宏
 
-同一批的五个 iOS 26 门都写在 `Source/WTF/wtf/PlatformHave.h` 里，那是因为它们各自要让一个声明或整个 SPI 头随宏一起消失。这一处不满足那个前提：全树只有 `:167` 一个读者，新宏会有一个唯一使用者，并给一个每个门都要编辑的表头再加一块。文件本身已经带就地版本判定的先例，`:68` 与 `:79` 的两处 `#if HAVE(UI_GLASS_EFFECT)` 就在这个文件里。另外守卫若写成 `PLATFORM(IOS_FAMILY)`，visionOS 会被一起卷进来，还要额外补一个平台分支。
+同一批的八个 iOS 26 门都写在 `Source/WTF/wtf/PlatformHave.h` 里，那是因为它们各自要让一个声明或整个 SPI 头随宏一起消失。这一处不满足那个前提：全树只有 `:167` 一个读者，新宏会有一个唯一使用者，并给一个每个门都要编辑的表头再加一块。文件本身已经带就地版本判定的先例，`:68` 与 `:79` 的两处 `#if HAVE(UI_GLASS_EFFECT)` 就在这个文件里。另外守卫若写成 `PLATFORM(IOS_FAMILY)`，visionOS 会被一起卷进来，还要额外补一个平台分支。
 
 补丁改后的块：
 

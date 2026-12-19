@@ -187,9 +187,10 @@ def main() -> int:
     case("the guard removed entirely needs the patch", unguarded, ENABLE_626, 0,
          ["needed: iOS 16.1: the surviving fade-out call still names"], None, "--needs-gate")
 
-    # The 26.0 arm losing the option. Both arms then carry options:0, so the first finding is the one
-    # below 26.0 rather than at 26.0; the checker reports the constant as missing from every arm that
-    # has to name it.
+    # The 26.0 arm losing the option. Both arms then carry options:0, and the checker reports the
+    # constant as missing from every configuration that has to name it: iOS and macCatalyst at 26.0,
+    # plus tvOS, watchOS and visionOS, whose deployment targets are not pinned below 26.0. The
+    # below-26.0 configurations are unaffected, because they expect the options:0 arm either way.
     lost = replace_once(PATCHED, FLUSH_LINE, ZERO_LINE, "lost-option")
     case("the 26.0 arm without the option is a finding", lost, ENABLE_626, 1,
          ["iOS 26.0: the surviving fade-out call lost UIViewAnimationOptionFlushUpdates",

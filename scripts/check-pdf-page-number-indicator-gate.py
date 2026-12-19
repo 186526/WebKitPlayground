@@ -25,7 +25,7 @@ The file necessarily compiles at a 16.1 target. Its whole body sits inside
 ENABLE(UNIFIED_PDF) && PLATFORM(IOS_FAMILY), and :740-742 defines ENABLE_UNIFIED_PDF for
 PLATFORM(COCOA) with no version term on either.
 
-The patch guards the one call rather than adding a HAVE_* macro. The tree's five iOS 26 gates that
+The patch guards the one call rather than adding a HAVE_* macro. The tree's eight iOS 26 gates that
 live in PlatformHave.h each exist because a declaration or an SPI header has to disappear with the
 macro; here nothing else in the tree names the constant, so a macro would have exactly one reader and
 its own block in a header that is edited by every other gate. The file already carries a local
