@@ -1,0 +1,32 @@
+diff --git a/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm b/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm
+index aa7275f..93f89ab 100644
+--- a/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm
++++ b/Source/WebKit/UIProcess/PDF/WKPDFPageNumberIndicator.mm
+@@ -159,17 +159,27 @@ static constexpr Seconds indicatorMoveDuration { 0.3_s };
+     // FIXME: <rdar://162795344> Remove this workaround and directly setAlpha:0 after rdar://154649008.
+     static constexpr auto effectivelyTransparentAlpha = 0.0101;
+     auto animations = [view = retainPtr(self)] {
+         [view setAlpha:effectivelyTransparentAlpha];
+     };
+     auto completion = [view = retainPtr(self)](BOOL) {
+         [view setAlpha:0];
+     };
++    // UIViewAnimationOptionFlushUpdates is iOS 26: UIKitCore.partial.sdkdb records it as introduced
++    // 26, and 626 sends it at every deployment target, so a 16.1 build stops with
++    // -Werror,-Wunguarded-availability-new on the options: argument. The arm below is the same call
++    // with an empty option set, so the fade keeps its duration, its delay, its animations block and
++    // the completion block that sets the alpha to 0. Only the iOS and macCatalyst arms below 26.0
++    // take it; every other platform keeps the 626 expression unchanged.
++#if (PLATFORM(IOS) || PLATFORM(MACCATALYST)) && __IPHONE_OS_VERSION_MIN_REQUIRED < 260000
++    [UIView animateWithDuration:indicatorFadeOutDuration.seconds() delay:0 options:0 animations:animations completion:completion];
++#else
+     [UIView animateWithDuration:indicatorFadeOutDuration.seconds() delay:0 options:UIViewAnimationOptionFlushUpdates animations:animations completion:completion];
++#endif
+ 
+     [std::exchange(_timer, nil) invalidate];
+ }
+ 
+ - (void)_moveToPoint:(CGPoint)point animated:(BOOL)animated completionHandler:(WTF::CompletionHandler<void(bool, bool)>&&)completionHandler
+ {
+     point.x += indicatorMargin;
+     point.y += indicatorMargin;
